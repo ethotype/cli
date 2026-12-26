@@ -3,6 +3,8 @@ use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    /// An Ethereum service does not have the block that a read names, or not as part of its chain.
+    Behind,
     /// Wrong input or data that failed a check. Most errors.
     Invalid,
     /// IPFS, a gateway or Kubo.

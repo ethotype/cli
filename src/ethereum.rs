@@ -1,14 +1,21 @@
 //! Resolve one contract and share its pinned observations across a wallet check.
 use crate::{
     content,
-    error::Result,
+    error::{Error, Kind, Result},
     http, invalid, json,
     lean::runtime::{MAX_RUNTIME, read_runtime},
     need,
     uint::U256,
 };
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, sync::OnceLock};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::OnceLock,
+    thread,
+    time::{Duration, Instant},
+};
 
 /// Ethereum mainnet, four independent operators without registration. ETH_RPC_URL replaces them.
 pub const PUBLIC: [&str; 4] = [
@@ -20,6 +27,13 @@ pub const PUBLIC: [&str; 4] = [
 
 /// The public service that this command uses.
 static CHOSEN: OnceLock<&str> = OnceLock::new();
+
+/// How often a read at a block is asked once more, if the service does not have the block there.
+const AGAIN: u32 = 3;
+/// The wait before each of these.
+const PAUSE: Duration = Duration::from_millis(250);
+/// All such waits of one command end this long after the first such answer.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 /// What to check: a contract on the chain, or a file with runtime bytecode.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +93,10 @@ fn result(method: &str, mut answer: Value) -> Result<Value> {
         // Name the reason, for example a refused call or a request limit. Never print control characters.
         return Err(match error.get("message") {
             None | Some(Value::Null) => invalid!("{method} failed"),
-            Some(Value::String(text)) => invalid!("{method} failed: {}", http::escaped(text, 100)),
+            Some(Value::String(text)) => {
+                let kind = if behind(method, text) { Kind::Behind } else { Kind::Invalid };
+                Error::new(kind, format!("{method} failed: {}", http::escaped(text, 100)))
+            }
             Some(other) => invalid!("{method} failed: {}", http::escaped(&other.to_string(), 100)),
         });
     }
@@ -89,11 +106,65 @@ fn result(method: &str, mut answer: Value) -> Result<Value> {
     Ok(result)
 }
 
+/// Whether a service says that it does not have the block of a read, or not as part of its chain.
+///
+/// A public service is many machines. One names the newest block, and a moment later another one has not seen
+/// that block or has not made it its head. geth then says "hash is not currently canonical" or "header for hash
+/// not found". Other programs word it differently, so this takes every refusal that calls a block, a header or
+/// a hash not canonical, not found or unknown. A block that the chain has left gets the same answers, and no wait
+/// brings that one back.
+///
+/// Only the two reads at a block hash can be meant. Taking another refusal for one of these costs a few seconds
+/// and no verdict: the read is asked again as it is.
+fn behind(method: &str, said: &str) -> bool {
+    let said = said.to_ascii_lowercase();
+    let any = |words: &[&str]| words.iter().any(|word| said.contains(word));
+    let lost = any(&["not currently canonical", "not canonical"])
+        || any(&["not found", "not be found", "unknown"]) && any(&["block", "header", "hash"]);
+    matches!(method, "eth_getCode" | "eth_getStorageAt") && lost
+}
+
+/// The time that one command has for a service whose machines are out of step.
+struct Waiting {
+    pause: Duration,
+    patience: Duration,
+    /// When the service first said that it does not have a block.
+    since: OnceLock<Instant>,
+}
+
+impl Waiting {
+    const fn new(pause: Duration, patience: Duration) -> Self {
+        Self { pause, patience, since: OnceLock::new() }
+    }
+
+    /// Wait before the same question is asked again. False if that would take more time than the command has.
+    fn pause(&self) -> bool {
+        let over = self.since.get_or_init(Instant::now).elapsed() + self.pause > self.patience;
+        if !over {
+            thread::sleep(self.pause);
+        }
+        !over
+    }
+}
+
 /// One request to the chain that a snapshot belongs to.
 type Call<'a> = &'a dyn Fn(&str, Value) -> Result<Value>;
 
+/// One request. If the service does not have the block there, the same request is sent again after a pause, a
+/// few times. So an answer is always about the block that was asked for.
+fn patient(call: Call, waiting: &Waiting, method: &str, params: Value) -> Result<Value> {
+    let mut left = AGAIN;
+    loop {
+        match call(method, params.clone()) {
+            Err(err) if err.kind == Kind::Behind && left > 0 && waiting.pause() => left -= 1,
+            answer => return answer,
+        }
+    }
+}
+
 fn chain(method: &str, params: Value) -> Result<Value> {
-    rpc(method, params, None)
+    static WAITING: Waiting = Waiting::new(PAUSE, PATIENCE);
+    patient(&|method, params| rpc(method, params, None), &WAITING, method, params)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -179,8 +250,13 @@ pub fn subject(target: &Target) -> Result<Snapshot> {
 
 fn latest(address: &str, call: Call) -> Result<Snapshot> {
     validate(address)?;
-    let head = call("eth_getBlockByNumber", json!(["latest", false]))?;
-    deployed(address, head["number"].as_str(), head["hash"].as_str(), call)
+    let read = || {
+        let head = call("eth_getBlockByNumber", json!(["latest", false]))?;
+        deployed(address, head["number"].as_str(), head["hash"].as_str(), call)
+    };
+    // The service does not have the block that it named, also after the waits of `patient`. Nothing else was read
+    // at that block, so the one that is newest now serves as well. This happens once.
+    read().or_else(|err| if err.kind == Kind::Behind { read() } else { Err(err) })
 }
 
 fn deployed(address: &str, block: Option<&str>, hash: Option<&str>, call: Call) -> Result<Snapshot> {
@@ -246,6 +322,18 @@ mod tests {
 
     const ADDRESS: &str = "0x00000000000000000000000000000000000000aA";
     const HASH: &str = "0x0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
+    const NEWER: &str = "0x0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b";
+    /// What geth says about a block that it does not have as part of its chain.
+    const LOST: &str = "hash is not currently canonical";
+
+    fn refusal(method: &str, said: &str) -> Error {
+        result(method, json!({"error": {"code": -32000, "message": said}})).unwrap_err()
+    }
+
+    /// Pauses that take no time, and room for many of them.
+    fn waiting() -> Waiting {
+        Waiting::new(Duration::from_millis(1), Duration::from_secs(60))
+    }
 
     fn snapshot() -> Snapshot {
         let call = |method: &str, _| Ok(json!(if method == "eth_getCode" { "0x6001" } else { "" }));
@@ -369,6 +457,178 @@ mod tests {
             assert!(run(bad, json!("0x10"), json!(HASH), "0x00").is_err(), "{bad}");
             assert!(calls.borrow().is_empty());
         }
+    }
+
+    #[test]
+    fn a_service_says_that_it_lacks_the_block() {
+        let digits = &HASH[2..];
+        for said in [
+            LOST.to_string(),
+            "header for hash not found".into(),
+            format!("hash {digits} is not currently canonical"),
+            format!("block {digits} not found"),
+            format!("block not found: canonical hash {HASH}"),
+            format!("Block {HASH} could not be found"),
+            format!("{HASH} is not canonical"),
+            "Unknown block".into(),
+        ] {
+            for method in ["eth_getCode", "eth_getStorageAt"] {
+                let err = refusal(method, &said);
+                assert_eq!((err.kind, err.text), (Kind::Behind, format!("{method} failed: {said}")));
+            }
+            // Only a read at a block hash is asked again.
+            for method in ["eth_getBlockByNumber", "eth_chainId", "eth_call"] {
+                assert_eq!(refusal(method, &said).kind, Kind::Invalid, "{method}: {said}");
+            }
+        }
+        for said in [
+            "execution reverted",
+            "Method not found",
+            "the method eth_getCode does not exist/is not available",
+            "invalid argument 1: blockHash is not supported",
+            "rate limit exceeded",
+            "",
+        ] {
+            assert_eq!(refusal("eth_getCode", said).kind, Kind::Invalid, "{said}");
+        }
+        let odd = result("eth_getCode", json!({"error": {"message": [LOST]}})).unwrap_err();
+        assert_eq!(odd.kind, Kind::Invalid);
+    }
+
+    #[test]
+    fn a_read_is_asked_again_at_its_block() {
+        let (asked, fails) = (RefCell::new(vec![]), Cell::new(0));
+        let call = |method: &str, params: Value| {
+            asked.borrow_mut().push((method.to_string(), params));
+            if fails.get() == 0 {
+                return Ok(json!("0x6001"));
+            }
+            fails.set(fails.get() - 1);
+            Err(refusal(method, LOST))
+        };
+        let pinned = json!([ADDRESS, {"blockHash": HASH, "requireCanonical": true}]);
+        let read = |failures: u32, waiting: &Waiting| {
+            fails.set(failures);
+            let answer = patient(&call, waiting, "eth_getCode", pinned.clone());
+            let asks = asked.take();
+            // The same question each time: nothing else can be the answer to it.
+            assert!(asks.iter().all(|ask| *ask == ("eth_getCode".to_string(), pinned.clone())));
+            (answer.map_err(|err| err.kind), asks.len())
+        };
+        for (failures, asks) in [(0, 1), (1, 2), (3, 4)] {
+            assert_eq!(read(failures, &waiting()), (Ok(json!("0x6001")), asks));
+        }
+        assert_eq!(read(4, &waiting()), (Err(Kind::Behind), 4));
+        assert_eq!(read(99, &waiting()), (Err(Kind::Behind), 4));
+        // Any other refusal stands at once.
+        let refused = |method: &str, _| Err(refusal(method, "execution reverted"));
+        let count = Cell::new(0);
+        let counted = |method: &str, params: Value| {
+            count.set(count.get() + 1);
+            refused(method, params)
+        };
+        assert_eq!(patient(&counted, &waiting(), "eth_getCode", pinned.clone()).unwrap_err().kind, Kind::Invalid);
+        assert_eq!(count.get(), 1);
+        // All reads of a command share its time for this. A pause that would end after it is not begun.
+        let short = Waiting::new(Duration::from_millis(40), Duration::from_millis(100));
+        let started = Instant::now();
+        let (answer, asks) = read(99, &short);
+        assert!(answer.is_err() && (1..=3).contains(&asks), "{asks}");
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(read(99, &short), (Err(Kind::Behind), 1));
+        assert_eq!(read(1, &short), (Err(Kind::Behind), 1));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let none = Waiting::new(Duration::from_millis(2), Duration::from_millis(1));
+        assert_eq!(read(1, &none), (Err(Kind::Behind), 1));
+        // The real one: three more questions for a read, and three seconds for a command.
+        assert_eq!((AGAIN, PAUSE * AGAIN < PATIENCE, PATIENCE), (3, true, Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn a_lost_block_is_given_up_for_the_newest_once() {
+        let calls = RefCell::new(vec![]);
+        // The blocks that the service names as its newest, one after the other, and those that it then lacks.
+        let run = |heads: &[&str], lost: &[&str], code: &str| {
+            calls.borrow_mut().clear();
+            let named = Cell::new(0);
+            latest(ADDRESS, &|method, params| {
+                let hash = params[1]["blockHash"].as_str().unwrap_or_default().to_string();
+                calls.borrow_mut().push((method.to_string(), hash.clone()));
+                match method {
+                    "eth_getBlockByNumber" => {
+                        named.set(named.get() + 1);
+                        Ok(json!({"number": format!("0x{:x}", 15 + named.get()), "hash": heads[named.get() - 1]}))
+                    }
+                    "eth_getCode" if lost.contains(&&hash[..]) => Err(refusal(method, LOST)),
+                    "eth_getCode" => Ok(json!(code)),
+                    _ => panic!("{method}"),
+                }
+            })
+        };
+        let asked = |hashes: &[&str]| {
+            let head = ("eth_getBlockByNumber".to_string(), String::new());
+            hashes.iter().flat_map(|hash| [head.clone(), ("eth_getCode".to_string(), hash.to_string())]).collect()
+        };
+        let found = run(&[HASH, NEWER], &[HASH], "0x00ff").unwrap();
+        assert_eq!((found.block.as_deref(), found.block_hash.as_deref()), (Some("0x11"), Some(NEWER)));
+        assert_eq!((&found.code[..], &*calls.borrow()), (&[0, 255][..], &asked(&[HASH, NEWER])));
+        // The service may name the same block again. Then it is asked there once more.
+        let found = run(&[HASH, HASH], &[], "0x00ff").unwrap();
+        assert_eq!((found.block.as_deref(), &*calls.borrow()), (Some("0x10"), &asked(&[HASH])));
+        // No third block, and no second one after another kind of error.
+        assert_eq!(run(&[HASH, NEWER], &[HASH, NEWER], "0x00ff").unwrap_err().kind, Kind::Behind);
+        assert_eq!(*calls.borrow(), asked(&[HASH, NEWER]));
+        assert!(run(&[HASH, NEWER], &[], "0x").unwrap_err().text.starts_with("No deployed code"));
+        assert_eq!(*calls.borrow(), asked(&[HASH]));
+    }
+
+    #[test]
+    fn every_read_of_a_snapshot_is_at_one_block() {
+        let reply = |body: String| answer("200 OK", "", body.as_bytes());
+        let head = |number: &str, hash: &str| {
+            reply(format!(r#"{{"jsonrpc":"2.0","id":1,"result":{{"number":"{number}","hash":"{hash}"}}}}"#))
+        };
+        let lost = || reply(format!(r#"{{"jsonrpc":"2.0","id":1,"error":{{"code":-32000,"message":"{LOST}"}}}}"#));
+        let value = |text: &str| reply(format!(r#"{{"jsonrpc":"2.0","id":1,"result":"{text}"}}"#));
+        let word = format!("0x{:064x}", 7);
+        // One machine names a block that no other one gets to see. The next block reaches them late.
+        let (address, asked) = serve(vec![
+            head("0x10", HASH),
+            lost(),
+            lost(),
+            lost(),
+            lost(),
+            head("0x11", NEWER),
+            lost(),
+            value("0x6001"),
+            lost(),
+            lost(),
+            value(&word),
+        ]);
+        let (url, waiting) = (format!("http://{address}"), waiting());
+        let ask = |method: &str, params: Value| exchange(&url, method, params);
+        let call = |method: &str, params: Value| patient(&ask, &waiting, method, params);
+        let snapshot = latest(ADDRESS, &call).unwrap();
+        assert_eq!((&snapshot.code[..], snapshot.block.as_deref()), (&[0x60, 1][..], Some("0x11")));
+        assert_eq!(snapshot.block_hash.as_deref(), Some(NEWER));
+        assert_eq!(snapshot.observe_with("storage:1", &call).unwrap(), U256::from(7));
+        let sent: Vec<_> = asked
+            .try_iter()
+            .map(|request| {
+                let sent = json::parse(request.split_once("\r\n\r\n").unwrap().1.as_bytes()).unwrap();
+                let block = sent["params"].as_array().unwrap().last().unwrap()["blockHash"].as_str();
+                (sent["method"].as_str().unwrap().to_string(), block.unwrap_or_default().to_string())
+            })
+            .collect();
+        let read = |method: &str, hash: &str, times| vec![(method.to_string(), hash.to_string()); times];
+        let expected = [
+            read("eth_getBlockByNumber", "", 1),
+            read("eth_getCode", HASH, 4),
+            read("eth_getBlockByNumber", "", 1),
+            read("eth_getCode", NEWER, 2),
+            read("eth_getStorageAt", NEWER, 3),
+        ];
+        assert_eq!(sent, expected.concat());
     }
 
     #[test]

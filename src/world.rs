@@ -147,7 +147,7 @@ pub mod fake {
         identity, invalid,
     };
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         collections::{BTreeMap, VecDeque},
     };
 
@@ -198,6 +198,10 @@ pub mod fake {
         /// Values and dependencies by address and source.
         pub values: BTreeMap<(String, String), U256>,
         pub links: BTreeMap<(String, String), String>,
+        /// How many times the service loses the block before it answers a read of a value.
+        pub lost: Cell<u32>,
+        /// How many blocks it has lost. A snapshot after that is of a newer block.
+        pub newer: Cell<u32>,
         pub saved: Vec<(PathBuf, Vec<u8>)>,
         /// One verdict for each call of verify. Then it is unknown.
         pub verdicts: RefCell<VecDeque<Verdict>>,
@@ -352,7 +356,12 @@ pub mod fake {
             match target {
                 Target::Address(address) => {
                     self.call(format!("subject {address}"));
-                    self.contracts.get(address).cloned().ok_or_else(|| invalid!("No contract at {address}"))
+                    let found = self.contracts.get(address).cloned();
+                    let mut found = found.ok_or_else(|| invalid!("No contract at {address}"))?;
+                    if self.newer.get() > 0 {
+                        found.block_hash = found.block_hash.map(|hash| format!("{hash}{}", self.newer.get()));
+                    }
+                    Ok(found)
                 }
                 Target::File(path) => Ok(Snapshot::local(lean::runtime::read_runtime(path)?)),
             }
@@ -365,6 +374,11 @@ pub mod fake {
         fn observe(&self, snapshot: &Snapshot, source: &str) -> Result<U256> {
             let key = Self::key(snapshot, source);
             self.call(format!("observe {} {source}", key.0));
+            if self.lost.get() > 0 {
+                self.lost.set(self.lost.get() - 1);
+                self.newer.set(self.newer.get() + 1);
+                return Err(Error::new(Kind::Behind, "eth_getStorageAt failed: hash is not currently canonical"));
+            }
             self.values.get(&key).copied().ok_or_else(|| invalid!("Cannot observe {source}"))
         }
 

@@ -192,6 +192,8 @@ struct Given<'a> {
     source: Option<&'a str>,
     wallet: &'a Wallet,
     proof: Option<&'a Proof>,
+    /// Whether other rules are answered at the same block, as in a check of a whole catalog.
+    shared: bool,
 }
 
 /// One rule to check.
@@ -289,9 +291,22 @@ impl<'a> Question<'a> {
 
     /// One outcome per snapshot. record receives what is known about the first one.
     fn verdicts(&self, snapshots: &[Snapshot], record: &mut Record) -> Result<Vec<Outcome>> {
-        let (world, first) = (self.world, &snapshots[0]);
+        let world = self.world;
         let names = inputs::names(&self.rule)?;
-        let Observed { codes, addresses, rows } = resolver::observe(world, snapshots, &names, self.given.wallet)?;
+        let observe = |snapshots: &[Snapshot]| resolver::observe(world, snapshots, &names, self.given.wallet);
+        let mut renewed = vec![];
+        let observed = match observe(snapshots) {
+            // The service lost the block between two reads. One answer never has values of two blocks, so
+            // everything is read again at the newest block, once. Rules that share a block stay at it.
+            Err(err) if err.kind == Kind::Behind && !self.given.shared => {
+                renewed = again(world, snapshots).ok_or(err)??;
+                observe(&renewed)?
+            }
+            observed => observed?,
+        };
+        let snapshots = if renewed.is_empty() { snapshots } else { &renewed[..] };
+        let first = &snapshots[0];
+        let Observed { codes, addresses, rows } = observed;
         record.observed = Some(display::observations(world, first, &rows[0], &names));
         need!(
             codes.len() == 1 || !matches!(self.given.proof, Some(Proof::Block(_))),
@@ -380,6 +395,20 @@ impl<'a> Question<'a> {
     }
 }
 
+/// The same contracts at the block that is newest now. None for a contract that is not on a chain.
+fn again(world: &dyn World, snapshots: &[Snapshot]) -> Option<Result<Vec<Snapshot>>> {
+    let addresses = snapshots.iter().map(|snapshot| snapshot.address.clone()).collect::<Option<Vec<_>>>()?;
+    let (first, others) = addresses.split_first()?;
+    let read = || {
+        let mut found = vec![world.subject(&Target::Address(first.clone()))?];
+        for address in others {
+            found.push(world.at(&found[0], address)?);
+        }
+        Ok(found)
+    };
+    Some(read())
+}
+
 /// Check one rule for one target.
 fn check(
     world: &dyn World,
@@ -448,7 +477,7 @@ fn check_all(world: &dyn World, source: Option<&str>, target: &Target, wallet: &
             let mut ask = || {
                 let local = terms.as_mut().and_then(|terms| terms.remove(label));
                 let source = sources.get(label).map(String::as_str);
-                let given = Given { reference: Some(label), source, wallet, proof: None };
+                let given = Given { reference: Some(label), source, wallet, proof: None, shared: true };
                 let question = Question::new(world, prop, local, given)?;
                 used.extend(question.labels()?);
                 question.verdict(&snapshot, &mut Record::default(), false)
@@ -713,7 +742,7 @@ fn check_command(world: &dyn World, args: &Args) -> Result<i32> {
     need!(valid(&prop, Codec::Dag), "Expected a property CID. Use --catalog for a catalog CID");
     let sources = if local.is_none() { saved_sources(world) } else { BTreeMap::new() };
     let source = sources.get(&reference).map(String::as_str);
-    let given = Given { reference: Some(&reference), source, wallet: &wallet, proof: proof.as_ref() };
+    let given = Given { reference: Some(&reference), source, wallet: &wallet, proof: proof.as_ref(), shared: false };
     if also.is_empty() {
         return check(world, &prop, local, &target, given, args.has("--json"));
     }
@@ -1478,6 +1507,59 @@ mod tests {
         // Other bytes would need another proof.
         contract(&mut world, SECOND, b"\x02");
         assert_eq!(run(&world, &["check", &prop, FIRST, "--also", SECOND]).0, 2);
+    }
+
+    #[test]
+    fn a_lost_block_starts_all_reads_again() {
+        let mut world = Fake::new();
+        let prop = world.publish(&Rule::plain(TERM.replacen("v1", "v1 storage:0", 1)));
+        world.offer(&prop, b"\x01", &deflate(b"proof", 9));
+        for address in [FIRST, SECOND] {
+            contract(&mut world, address, b"\x01");
+            world.values.insert((address.into(), "storage:0".into()), 7.into());
+        }
+        let reads = |world: &Fake| {
+            let calls = world.calls.take();
+            let count = |word: &str| calls.iter().filter(|call| call.starts_with(word)).count();
+            [count("subject"), count("at"), count("observe")]
+        };
+        // The service loses the block after the code was read. The answer is about the newer block, and the
+        // code and the value are both read there.
+        world.lost.set(1);
+        world.verdicts.borrow_mut().push_back(Pass);
+        let (status, out, _) = run(&world, &["check", &prop, FIRST]);
+        assert_eq!(status, 0);
+        assert!(out.starts_with("PASS source=ethereum") && out.ends_with(" block_hash=0xef1\n"), "{out}");
+        assert_eq!(reads(&world), [2, 0, 2]);
+        world.lost.set(1);
+        world.verdicts.borrow_mut().push_back(Pass);
+        let (_, out, _) = run(&world, &["check", &prop, FIRST, "--json"]);
+        assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["block_hash"], "0xef2");
+        assert_eq!(reads(&world), [2, 0, 2]);
+        // A batch is read again as a whole.
+        world.lost.set(1);
+        world.verdicts.borrow_mut().push_back(Pass);
+        let (status, out, _) = run(&world, &["check", &prop, FIRST, "--also", SECOND]);
+        assert_eq!((status, out.matches(" block_hash=0xef3\n").count()), (0, 2), "{out}");
+        assert_eq!(reads(&world), [2, 2, 3]);
+        // This happens once. A service that loses the newer block too gets no third question.
+        world.lost.set(2);
+        let (status, out, _) = run(&world, &["check", &prop, FIRST]);
+        assert_eq!((status, &out[..]), (2, "UNKNOWN eth_getStorageAt failed: hash is not currently canonical\n"));
+        assert_eq!((reads(&world), world.verified.take().len()), ([2, 0, 2], 3));
+        // The rules of a catalog share one block, so none of them moves to another one. The rule whose value
+        // could not be read has no answer, and the others have theirs.
+        let plain = world.publish(&term());
+        world.offer(&plain, b"\x01", &deflate(b"proof", 9));
+        let source = world.block(&catalog(&[("a", &prop), ("b", &plain)]).raw(), Codec::Raw);
+        world.lost.set(1);
+        world.verdicts.borrow_mut().push_back(Pass);
+        let (status, out, _) = run(&world, &["check", "--catalog", &source, FIRST]);
+        assert_eq!(status, 2);
+        let lines: Vec<_> = out.lines().collect();
+        assert!(lines[0].starts_with("a UNKNOWN source=ethereum eth_getStorageAt failed: hash is not"), "{out}");
+        assert!(lines[1].starts_with("b PASS source=ethereum") && lines[1].contains(" block_hash=0xef5 "), "{out}");
+        assert_eq!(reads(&world), [1, 0, 1]);
     }
 
     #[test]
