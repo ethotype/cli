@@ -220,13 +220,62 @@ proof-v3 EVAL 117 21f1…c9bc bafyrei… 7
 
 The wallet fetches the libraries like the blocks of a model, from [a folder that it is given](#blocks-from-a-folder), the gateways, its block folder or Kubo. A [saved copy](saving.md) of a rule does not hold them. The wallet compares every block with its CID and every index with the one spelling, and it follows `base` down to the model. If that is not the model of the rule, the answer is UNKNOWN. Then Lean works in this order:
 
-1. It loads the model, reads the rule and checks that the rule uses only what the model and `Init` and `Std` declare. The kernel checks the statement about this contract. Now the question is fixed, and nothing of a library has been read.
-2. It loads each library from the lowest one upwards. The kernel checks every declaration. A library may use everything below it, and it declares only names that are new. So it cannot change a definition of the model, of Lean or of another library, and it cannot define a name of the rule. It cannot add an axiom, a constant without a visible definition or anything that Lean calls unsafe, and none of its names begins with `_pcc`.
+1. It loads the model, reads the rule and checks that the rule uses only what the model and `Init` and `Std` declare, and the [types that it brings](#rules-that-bring-types). The kernel checks the statement about this contract. Now the question is fixed, and nothing of a library has been read.
+2. It loads each library from the lowest one upwards. The kernel checks every declaration. A library may use everything below it, and it declares only names that are new. So it cannot change a definition of the model, of Lean or of another library, and it cannot define a name of the rule. A type that the rule brings can be in a library too, under the same name and only as the same type. It cannot add an axiom, a constant without a visible definition or anything that Lean calls unsafe, and none of its names begins with `_pcc`.
 3. The kernel checks the proof, which may name what the libraries declare. The checker then reads everything that the proof uses, down through the theorems of the libraries, and allows the same three axioms as always. Lean has the axiom `sorryAx` for unfinished proofs, and a library can name it. A proof that rests on such a theorem gets UNKNOWN. A library with such a theorem is still good for the proofs that do not use it.
 
 A check with libraries can use 150 seconds of processor time and 8192 MB. Like every check, it ends after 240 seconds. The kernel has 120,000,000 steps for each library. The model, the rule and the proof have the budgets that they have without a library. These limits are about three times what the proof of a real wallet contract needed when they were chosen: one library of 92.8 MB in 15 parts, 38,621,304 steps of the kernel, 48 seconds and 2.7 GB.
 
 A `proof-v2` names no library and is checked without one, as before. A rule on Bytecode, on ExitModel or on a model in one or two blocks has no proofs with libraries. A proof with a library answers a rule about one contract, with or without scalar inputs. It cannot be a [linked proof](#discover-a-proof-graph) or a premise of one yet. Versions of Ethotype before this format answer UNKNOWN for a `proof-v3`.
+
+### Rules that bring types
+
+A table writes out every definition that a rule uses and its model lacks. A structure or an inductive type has no body that could be written out. So a rule about [plain bytes](authoring.md#rules-about-plain-bytes) that uses such a type of its own brings it: its table begins with `predicate-v3` and declares the type in a row `t`. Everything else is a `predicate-v2` table, and the root of the rule still links one model and one table.
+
+```
+predicate-v3
+c ByteArray
+c Nat
+s 0
+p 1 2
+p 0 3
+…
+c Rule.t220f4aa7d47767aeca747a4da34432f601ab1253ff4ab298966436547b9b8afb
+…
+t 2 220f4aa7d47767aeca747a4da34432f601ab1253ff4ab298966436547b9b8afb 4 31
+…
+```
+
+A row `t PARAMS NAME TYPE CONSTRUCTOR…` declares one inductive type: the number of its parameters, the 64 hex digits of its name, the row of its type and the rows of the types of its constructors, in their order. Types that refer to each other are declared together, in one row, with ` / NAME TYPE CONSTRUCTOR…` for each further one. The type is named `Rule.t` and the digits, and its constructors `c0`, `c1`, … under that name. The kernel derives the recursor `rec` under it, as for every type. The rows of a type name the type itself with a row `c`, like any constant. A table has at most 64 rows `t`. They declare types and nothing else: no row declares a definition, a theorem or an axiom. A type with universe parameters cannot be brought yet, and neither can a type of a rule about `Demo.Code`.
+
+**The name of a type is the SHA-256 of its shape.** The shape is this text:
+
+```
+type-v1 PARAMS TYPES
+ROW
+…
+INDICES TYPE CONSTRUCTOR…
+…
+PLACE
+```
+
+`TYPES` is the number of types that are declared together, mostly 1. The rows are the terms of the types and of the types of their constructors, written anew as rows of a table: `a`, `l`, `p`, `d`, `b`, `n`, `s`, `j` and `c` as in every table. A row is written when its term is first reached, its parts before it and from left to right, and no row is written twice. The terms are taken type by type, and for each type first its own type and then its constructors. One row is new: `m 0`, `m 1`, … stands for a type of the group by its place, so the text does not have the names that it gives. After the rows comes one line for each type: the number of its indices, the row of its type and the rows of its constructors. The name of a type is the hash of all of that and a last line with the place of the type in the group.
+
+So the name covers the number of parameters and indices, the type of the type and the types of the constructors in their order, down to every constant of the model that they name. A definition of the author is written out in these terms, as in the term of a rule, and another type that the rule brings is there under its own hash. The name covers no name that the author chose: not the name of the type, of a constructor or of a field, no name of a variable, and not whether an argument is written in braces. The rule's CID is the same whatever its author called these. Another type of a field, another order of the fields or of the constructors, or one constructor more is another shape and another rule. The order of types that are declared together counts too.
+
+The checker computes the hash itself, with SHA-256 written in [its own Lean](../lean/PccCodec.lean). It lets the kernel add the types of a row `t` to the model and then reads from the kernel what was added: the parameters, the indices, the types. A type whose name is not the hash of that is refused, with its rule. Names that begin with `Rule.t` and 64 hex digits are for these types alone:
+
+- A model declares no such name.
+- A rule names such a type, a constructor or a recursor only if one of its own rows `t` brings the type.
+- A library can declare such a type, so that its theorems can speak about the types of a rule. The checker accepts the declaration only if the name is the hash of the shape, with the constructors named `c0`, `c1`, … It accepts nothing else under such a name: no definition, no theorem, and no constructor beyond those of the type.
+
+With a library, Lean works in the order [above](#libraries-of-theorems), with two additions. In step 1 the kernel adds the types of the rule to the model, and the rule and the statement are checked on that. In step 2 the libraries are loaded on the model alone, without the types of the rule, so a kept library does not depend on the rule. Before step 3 the types of the rule meet the libraries. A type that no library declares is added by the kernel, from the rows of the rule. A type that a library declares must be the same type: the checker computes the hash again from what the kernel has there, and it compares everything that the kernel derived from the type on the model, the constructors and the recursors with their rules, with what is there.
+
+So a library still cannot change what a rule means. The statement uses names of the model, of `Init` and `Std`, and of the types that the rule brings. A library declares no name of the first two kinds again. A name of the third kind says what its type is: the same name is the same text, the text has every term of the type, and the constants in those terms are of the model, which no library changes. Two rules that bring the same type bring it under the same name, and a library with theorems for both declares it once.
+
+What the author called a type, its constructors and its fields is in no block. `lean-export --author` writes it to a file beside the table, `TABLE.names`, for programs that show a rule to a reader. It is no part of the rule, and nobody has to believe it: `ethotype show` prints the types of a rule under the names of their shapes.
+
+A [library](authoring.md#proofs-with-a-library) for the proofs of such a rule is written with `--for TABLE` before `--define-library`. The author's file declares the types under the author's names, and the library gets them under the names of their shapes, in every term. What Lean makes for a type, like `casesOn`, `noConfusion` and the function for a field of a structure, is an ordinary definition that uses the recursor. It stays under the author's name in the library, or is written out in a proof table, and none of it is in the block of the rule. Versions of Ethotype before this format refuse a `predicate-v3` table and answer UNKNOWN.
 
 ### Checked once, then kept
 

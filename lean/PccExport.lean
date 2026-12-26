@@ -1,5 +1,6 @@
 import PccPack
 import PccModel
+import Predicate
 import Lean.Data.Json
 
 /- Offline producer. Write what a model file defines, and what that needs, as data for a model in several
@@ -7,7 +8,13 @@ import Lean.Data.Json
    base declares is left out, because the checker has the same base. See PCC.Model.base.
 
    A library is written the same way, from the declarations that are named and with the proofs of its theorems.
-   It also leaves out what the model and the libraries below it declare. -/
+   It also leaves out what the model and the libraries below it declare.
+
+   A library for the proofs of a rule that brings types declares those types as the rule does: under the names of
+   their shapes and with exactly the terms of the rule. The author's own types that have these shapes are
+   written as them everywhere, with their constructors and their recursors. Everything else that Lean made for
+   such a type of the author, like `casesOn` and the functions for its fields, is a definition like any other
+   and keeps its name. -/
 open Lean PCC.Producer
 namespace PCC.Export
 
@@ -21,6 +28,10 @@ structure Context where
   out : IO.FS.Handle
   /-- The recursors of each inductive type. Lean derives them, and the rows of a type list them. -/
   recursors : NameMap NameSet
+  /-- For the author's types that rules bring, their constructors and recursors: the names of their shapes. -/
+  shaped : NameMap Name := {}
+  /-- `below` with the types that the rules bring, as the kernel derives them from the tables of the rules. -/
+  shapes : Environment
 
 structure State where
   names : Std.HashMap Name Nat := {(.anonymous, 0)}
@@ -93,6 +104,11 @@ private def levelParams (ns : List Name) : Export Json := do
   ns.forM fun n => discard <| level (.param n)
   return found
 
+/-- A term as it is written: without metadata, and with the names of their shapes for the types that rules bring. -/
+def tidy (ctx : Context) (e : Expr) : Expr :=
+  let e := PCC.Model.bare e
+  if ctx.shaped.isEmpty then e else PCC.renamed ctx.shaped e
+
 mutual
 
 /-- Everything that a term needs comes before the row that uses it. -/
@@ -102,6 +118,15 @@ partial def needs (e : Expr) : Export Unit := do
 partial def constant (c : Name) : Export Unit := do
   if (← get).done.contains c then return
   let ctx ← read
+  -- A type that a rule brings is written as the rule has it, not as the author declared it.
+  if let some shape := ctx.shaped.find? c then return ← constant shape
+  if (PCC.shapeType? c).isSome then
+    if (ctx.below.find? c).isSome then return
+    match ctx.shapes.find? c with
+    | some (.inductInfo v) => return ← family v ctx.shapes
+    | some (.ctorInfo v) => return ← constant v.induct
+    | some (.recInfo v) => return ← v.all.forM constant
+    | _ => throw <| IO.userError s!"missing {c}"
   let some info := ctx.env.find? c | throw <| IO.userError s!"missing {c}"
   if ctx.base.contains c then
     -- The checker has this one. One of the author's with the same name must never turn into it.
@@ -115,10 +140,10 @@ partial def constant (c : Name) : Export Unit := do
   match info with
   | .ctorInfo v => constant v.induct
   | .recInfo v => v.all.forM constant
-  | .inductInfo v => family v
+  | .inductInfo v => family v ctx.env
   | .defnInfo v =>
     modify fun s => { s with done := s.done.insert c }
-    let (type, value) := (PCC.Model.bare v.type, PCC.Model.bare v.value)
+    let (type, value) := (tidy ctx v.type, tidy ctx v.value)
     needs type
     needs value
     let hints : Json := match v.hints with
@@ -129,7 +154,7 @@ partial def constant (c : Name) : Export Unit := do
       ("type", ← expr type), ("value", ← expr value), ("hints", hints), ("safety", "safe"), ("all", ← names v.all)])]
   | .thmInfo v =>
     modify fun s => { s with done := s.done.insert c }
-    let (type, value) := (PCC.Model.bare v.type, PCC.Model.bare v.value)
+    let (type, value) := (tidy ctx v.type, tidy ctx v.value)
     needs type
     needs value
     emit <| Json.mkObj [("thm", Json.mkObj [("name", ← name c), ("levelParams", ← levelParams v.levelParams),
@@ -140,8 +165,9 @@ partial def constant (c : Name) : Export Unit := do
   | .quotInfo _ => throw <| IO.userError s!"{c} is not in Lean. A {ctx.kind} cannot add it"
 
 /-- The types that are defined together, their constructors and their recursors, as one row. -/
-partial def family (first : InductiveVal) : Export Unit := do
-  let { env, recursors, kind, .. } ← read
+partial def family (first : InductiveVal) (env : Environment) : Export Unit := do
+  let ctx ← read
+  let (recursors, kind) := (ctx.recursors, ctx.kind)
   let find := fun (n : Name) => match env.find? n with
     | some info => pure info
     | none => throw <| IO.userError s!"missing {n}"
@@ -159,7 +185,7 @@ partial def family (first : InductiveVal) : Export Unit := do
     let some info := env.find? n | continue
     if info.isUnsafe then throw <| IO.userError s!"{n} is unsafe. A {kind} cannot use it"
     modify fun s => { s with done := s.done.insert n }
-  let bare := PCC.Model.bare
+  let bare := tidy ctx
   for type in types.map (·.type) ++ ctors.map (·.type) ++ recs.map (·.type) do needs (bare type)
   for rule in recs.flatMap (·.rules) do needs (bare rule.rhs)
   let types ← types.mapM fun v => return Json.mkObj [("name", ← name v.name),
@@ -182,31 +208,61 @@ end
 
 end PCC.Export
 
+/-- The tables of the rules that a library is for, each after `--for`. -/
+private def takeRules : List String → List String × List String
+  | "--for" :: rule :: rest => let (rules, rest) := takeRules rest; (rule :: rules, rest)
+  | args => ([], args)
+
 open PCC.Export in
 /-- `Model path` writes the definitions of a model file. After the model and the libraries that it rests on, as
     the checker gets them, `library Module path Root…` writes a library: what the named declarations of the
-    module need, with the proofs of theorems. -/
+    module need, with the proofs of theorems. Before `library`, `--for predicate.expr` names the table of a rule
+    whose proofs the library is for. The library then has the types that this rule brings as the rule has them. -/
 def main (args : List String) : IO Unit := do
   initSearchPath (← findSysroot)
   let (rests, args) ← PCC.Model.Source.take args
+  let (rules, args) := takeRules args
   let (module, path, roots) ← match rests, args with
     | none, [model, path] => pure (model, path, [])
     | some _, "library" :: module :: path :: root :: roots => pure (module, path, (root :: roots).map (·.toName))
     | _, _ => throw <| IO.userError "expected a model and an output path, or a library, an output path and names"
+  if rests.isNone && !rules.isEmpty then throw <| IO.userError "Only a library is for the proofs of a rule"
   let env ← importModules #[{module := module.toName}] {}
   let base ← PCC.Model.base
-  let (below, kind, start) ← match rests with
-    | some source => pure (← source.stack env.toKernelEnv, "library", roots)
-    | none => pure (base.toKernelEnv, "model", (← defined env module.toName).map (·.name))
-  let recursors := env.constants.fold (init := ({} : NameMap NameSet)) fun found n info => match info with
+  let mut brought := #[]
+  for rule in rules do
+    let (header, rows) ← PCC.readTable rule
+    let some (_, found) := PCC.decodeTyped rows (typed := (← PCC.inputShape header).typed)
+      | throw <| IO.userError s!"invalid predicate table {rule}"
+    brought := brought ++ found
+  -- A library below can declare types under the names of their shapes too, for these rules or for others. The
+  -- author's types with those shapes are written as them as well.
+  let own := fun found => PCC.renamed (PCC.ownTypes env (fun _ => false) (brought ++ found)).1
+  let (below, lower, kind, start) ← match rests with
+    | some source => do
+      let (below, lower) ← source.stackWith env.toKernelEnv (some own)
+      pure (below, lower, "library", roots)
+    | none => pure (base.toKernelEnv, #[], "model", (← defined env module.toName).map (·.name))
+  brought := brought ++ lower
+  -- The types that the rules bring, as the kernel has them on what the library rests on.
+  let mut shapes := below
+  for types in brought do
+    if (types.types.head?.bind (shapes.find? ·.name)).isNone then
+      match PCC.bring shapes types with
+      | .ok (next, _) => shapes := next
+      | .error reason => throw <| IO.userError s!"invalid type of a rule that this library is for: {reason}"
+  let shaped := (PCC.ownTypes env (fun n => base.contains n || (below.find? n).isSome) brought).1
+  let listed := fun (found : NameMap NameSet) (n : Name) (info : ConstantInfo) => match info with
     | .recInfo v => v.all.foldl (fun found type => found.insert type ((found.find? type).getD {} |>.insert n)) found
     | _ => found
+  let recursors := (PCC.added below shapes).foldl (fun found info => listed found info.name info) (env.constants.fold (init := {}) listed)
   IO.FS.withFile path .write fun out => do
     out.putStrLn <| Json.compress <| Json.mkObj [("meta", Json.mkObj [
       ("exporter", Json.mkObj [("name", "ethotype"), ("version", "1")]),
       ("format", Json.mkObj [("version", "3.1.0")]),
       ("lean", Json.mkObj [("githash", Lean.githash), ("version", Lean.versionString)])])]
-    let (_, state) ← ((start.forM constant).run { env, base, below, kind, out, recursors }).run {}
+    let context := { env, base, below, kind, out, recursors, shaped, shapes := Environment.ofKernelEnv shapes }
+    let (_, state) ← ((start.forM constant).run context).run {}
     -- A file whose definitions are all Lean's own would give a model without a single row.
     if state.done.isEmpty then
       throw <| IO.userError <| if rests.isSome then "These names need nothing that the layers below do not declare"
