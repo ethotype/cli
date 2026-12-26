@@ -3,7 +3,7 @@
 use crate::{
     cache,
     content::{Codec, cid, link_target, valid},
-    error::Result,
+    error::{Error, Result},
     http, invalid, limits, need, sys,
 };
 use std::{
@@ -168,9 +168,21 @@ pub fn given(key: &str, codec: Codec, limit: usize) -> Result<Option<Vec<u8>>> {
     }
 }
 
+/// Why the folder that ETHOTYPE_BLOCKS names has not answered. Empty without the setting.
+fn lacking(folder: Option<&Path>, key: &str, limit: usize) -> String {
+    let Some(folder) = folder else { return String::new() };
+    let file = folder.join(key);
+    if cache::load_given(folder, key, limit).is_some() {
+        format!("{} is not this block: its bytes do not match the CID. ", file.display())
+    } else if file.exists() {
+        format!("{} cannot be read as a block of at most {limit} bytes. ", file.display())
+    } else {
+        "The folder in ETHOTYPE_BLOCKS has no such block. ".into()
+    }
+}
+
 /// What a command says about a block if it may ask no gateway.
-fn unasked(key: &str, folder: bool) -> String {
-    let folder = if folder { "The folder in ETHOTYPE_BLOCKS has no such block, and " } else { "" };
+fn unasked(key: &str, folder: &str) -> String {
     format!("Could not retrieve {key}. {folder}ETHOTYPE_GATEWAYS is {NONE}, so no gateway was asked.")
 }
 
@@ -183,11 +195,14 @@ pub fn read(key: &str, codec: Option<Codec>, limit: usize) -> Result<Vec<u8>> {
     {
         return Ok(data);
     }
+    // A name is in no folder.
+    let given = codec.and_then(|_| sys::setting("BLOCKS"));
+    let lacking = || lacking(given.as_deref().map(Path::new), key, limit);
     let ask = || {
-        // A name is in no folder.
-        need!(!hosts.is_empty(), "{}", unasked(key, codec.is_some() && sys::setting("BLOCKS").is_some()));
+        need!(!hosts.is_empty(), "{}", unasked(key, &lacking()));
         let wanted = key.to_string();
         race(&hosts, key, HEAD_START, Arc::new(move |host| fetch(host, &wanted, codec, limit)), &over_limit)
+            .map_err(|err| Error::new(err.kind, format!("{err} {}", lacking()).trim_end().to_string()))
     };
     match codec {
         Some(codec) if sys::setting("NO_CACHE").as_deref() != Some("1") => {
@@ -367,11 +382,8 @@ mod tests {
         assert_eq!(origins("none").unwrap(), [""; 0]);
         let key = cid(BLOCK, Codec::Raw);
         assert_eq!(
-            unasked(&key, false),
+            unasked(&key, ""),
             format!("Could not retrieve {key}. ETHOTYPE_GATEWAYS is none, so no gateway was asked.")
-        );
-        assert!(
-            unasked(&key, true).contains(". The folder in ETHOTYPE_BLOCKS has no such block, and ETHOTYPE_GATEWAYS is")
         );
         for bad in [
             "",
@@ -424,7 +436,17 @@ mod tests {
         for wrong in [&b"blocK"[..], b"", b"block\n", &[0; 9]] {
             std::fs::write(folder.join(&other), wrong).unwrap();
             assert_eq!(read(&other, Codec::Raw, 99), None, "{wrong:?}");
+            // Whoever put it there learns that it is the file, and not that there is none.
+            let reason = lacking(Some(&folder), &other, 99);
+            assert!(
+                reason.ends_with(&format!("{other} is not this block: its bytes do not match the CID. ")),
+                "{reason}"
+            );
         }
+        assert!(lacking(Some(&folder), &other, 8).ends_with(" cannot be read as a block of at most 8 bytes. "));
+        let absent = cid(b"absent", Codec::Raw);
+        assert_eq!(lacking(Some(&folder), &absent, 99), "The folder in ETHOTYPE_BLOCKS has no such block. ");
+        assert_eq!(lacking(None, &absent, 99), "");
         // Only a CID is asked for. No other name is read, also not one that exists.
         std::fs::write(home.path().join("secret"), BLOCK).unwrap();
         std::fs::write(folder.join("plain"), BLOCK).unwrap();

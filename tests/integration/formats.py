@@ -1,6 +1,10 @@
-"""The published formats of Ethotype, written a second time.
+"""The published formats of Ethotype, written a second time from docs/format.md.
 
 The tests compare the program with this module. It must never import or start the program.
+
+A term is a tuple here, with the letter of its row first: ("c", "Eq", 1), ("a", function, argument, …),
+("l", type, body), ("p", type, body), ("d", type, value, body), ("b", index), ("n", number), ("s", level),
+("j", type name, field, structure) and in a proof ("r",).
 """
 from base64 import b32decode, b32encode
 from hashlib import sha256
@@ -10,13 +14,11 @@ import re
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
-RAW, DAG, PB = 0x55, 0x71, 0x70
-# The Lean definitions that come with the program, as compressed blocks in decompression order.
-MODELS = {"Bytecode": {"model": "bytecode/model.zlib"},
-          "ExitModel": {"model": "exit/model.zlib", "tail": "exit/tail.zlib"}}
-# A model in several parts: the Lean whose Init and Std it leaves out, and its limits.
+RAW, DAG = 0x55, 0x71
+# The Lean whose modules Init and Std every model rests on.
 LEAN = "4.37.1"
-MAX_BLOCK, MAX_PARTS, MAX_LARGE = 1 << 20, 16, 96 << 20
+ENCODING = "pcc-ndjson-zlib-v1"
+MAX_BLOCK, MAX_PARTS, MAX_TEXT = 1 << 20, 16, 96 << 20
 
 
 class Link(str):
@@ -64,31 +66,15 @@ def dag_cbor(value):
     return head(5, len(value)) + b"".join(dag_cbor(key) + dag_cbor(value[key]) for key in keys)
 
 
-def model_of(table):
-    """The installed model for a predicate table."""
-    return "ExitModel" if re.search(rb"^[cj] Exit\.", table, re.M) else "Bytecode"
-
-
-def model_blocks(name):
-    return {part: (ROOT / "lean" / file).read_bytes() for part, file in MODELS[name].items()}
-
-
-def model_block(name):
-    links = {part: Link(cid(block)) for part, block in model_blocks(name).items()}
-    return dag_cbor({**links, "encoding": "pcc-ndjson-zlib-v0"})
-
-
-def model_cid(name):
-    return cid(model_block(name), DAG)
-
+# Models and libraries
 
 def cut(text):
-    """The parts of the export of a model, before they are compressed.
+    """The parts of the text of a model or a library, before they are compressed.
 
     A part takes whole lines of at most 1 MiB together. If that gives more than 16 parts it is 2 MiB, and so on
     up to 6 MiB. A longer line is a part of its own.
     """
-    if not text.endswith(b"\n") or len(text) > MAX_LARGE:
+    if not text.endswith(b"\n") or len(text) > MAX_TEXT:
         raise ValueError("Expected at most 96 MiB in whole lines")
     for step in range(1 << 20, (6 << 20) + 1, 1 << 20):
         parts, start, end = [], 0, 0
@@ -104,67 +90,100 @@ def cut(text):
     raise ValueError("More than 16 parts")
 
 
-def large_blocks(text):
-    """The blocks of a model in several parts."""
+def text_blocks(text):
+    """The blocks of the parts of a text."""
     blocks = [zlib.compress(part, 9) for part in cut(text)]
     if any(len(block) > MAX_BLOCK for block in blocks):
         raise ValueError("A part exceeds 1 MiB")
     return blocks
 
 
-def large_model_block(blocks, lean=LEAN):
-    return dag_cbor({"lean": lean, "parts": [Link(cid(block)) for block in blocks], "encoding": "pcc-ndjson-zlib-v1"})
+def model_block(blocks=(), lean=LEAN, encoding=ENCODING):
+    """The list of links of a model. Without parts it is the model that is Init and Std and nothing else."""
+    return dag_cbor({"lean": lean, "parts": [Link(cid(block)) for block in blocks], "encoding": encoding})
 
 
-def library_block(base, blocks, encoding="pcc-ndjson-zlib-v1"):
-    """The list of links of a library: what it rests on, a model in several parts or another library, and its parts.
-
-    A library is cut and compressed like such a model, see large_blocks. A proof-v3 names the CID of this block.
-    """
+def library_block(base, blocks, encoding=ENCODING):
+    """The list of links of a library: what it rests on, a model or another library, and its parts."""
     return dag_cbor({"base": Link(base), "parts": [Link(cid(block)) for block in blocks], "encoding": encoding})
 
 
+class Text:
+    """The text of a model or a library, in the format of lean4export, with declarations made of terms."""
+
+    def __init__(self):
+        self.rows, self.names, self.levels, self.exprs = [{"meta": {"format": {"version": "3.1.0"}}}], {"": 0}, {0: 0}, {}
+
+    def name(self, name):
+        if name not in self.names:
+            before, _, last = name.rpartition(".")
+            row = {"str": {"pre": self.name(before), "str": last}}
+            self.names[name] = len(self.names)
+            self.rows.append({"in": self.names[name], **row})
+        return self.names[name]
+
+    def level(self, level):
+        if level not in self.levels:
+            row = {"succ": self.level(level - 1)}
+            self.levels[level] = len(self.levels)
+            self.rows.append({"il": self.levels[level], **row})
+        return self.levels[level]
+
+    def expr(self, term):
+        if term in self.exprs:
+            return self.exprs[term]
+        kind, *parts = term
+        if kind == "a" and len(parts) > 2:
+            return self.expr(("a", ("a", *parts[:-1]), parts[-1]))
+        if kind == "a":
+            row = {"app": {"fn": self.expr(parts[0]), "arg": self.expr(parts[1])}}
+        elif kind in "lp":
+            row = {{"l": "lam", "p": "forallE"}[kind]: {"name": self.name("x"), "type": self.expr(parts[0]),
+                                                      "body": self.expr(parts[1]), "binderInfo": "default"}}
+        elif kind == "d":
+            row = {"letE": {"name": self.name("x"), "type": self.expr(parts[0]), "value": self.expr(parts[1]),
+                            "body": self.expr(parts[2]), "nondep": False}}
+        elif kind == "c":
+            row = {"const": {"name": self.name(parts[0]), "us": [self.level(level) for level in parts[1:]]}}
+        elif kind == "j":
+            row = {"proj": {"typeName": self.name(parts[0]), "idx": parts[1], "struct": self.expr(parts[2])}}
+        else:
+            row = {"b": lambda i: {"bvar": i}, "n": lambda n: {"natVal": str(n)},
+                   "s": lambda level: {"sort": self.level(level)}}[kind](*parts)
+        self.exprs[term] = len(self.exprs)
+        self.rows.append({"ie": self.exprs[term], **row})
+        return self.exprs[term]
+
+    def constant(self, name, type):
+        return {"name": self.name(name), "levelParams": [], "type": self.expr(type)}
+
+    def define(self, name, type, value):
+        self.rows.append({"def": {**self.constant(name, type), "value": self.expr(value), "hints": {"regular": 1},
+                                  "safety": "safe", "all": [self.name(name)]}})
+        return self
+
+    def prove(self, name, type, value):
+        self.rows.append({"thm": {**self.constant(name, type), "value": self.expr(value), "all": [self.name(name)]}})
+        return self
+
+    def assume(self, name, type):
+        """An axiom, which no text may have."""
+        self.rows.append({"axiom": {**self.constant(name, type), "isUnsafe": False}})
+        return self
+
+    def data(self):
+        return b"".join(canonical(row) + b"\n" for row in self.rows)
+
+
+# Rules
+
 def property_block(table, model=None):
-    """model is the block that lists the definitions of a rule with a model of its own."""
-    model = cid(model, DAG) if model else model_cid(model_of(table))
-    return dag_cbor({"model": Link(model), "predicate": Link(cid(table))})
+    """The root of a rule. model is the block that lists the parts of its model, the one without parts by default."""
+    return dag_cbor({"model": Link(cid(model or model_block(), DAG)), "predicate": Link(cid(table))})
 
 
 def property_cid(table, model=None):
     return cid(property_block(table, model), DAG)
-
-
-def lookup_key(prop, digest):
-    """Where a proof index lists the proof of this property for the runtime with this SHA-256."""
-    return cid(b"pcc\0" + prop.encode() + bytes.fromhex(digest))
-
-
-def guard(prop, code, proof, inputs, program):
-    """What ethotype prepare writes. program is the code that Lean extracted from the proof."""
-    return canonical({"format": "pcc-guard-v1", "property": prop, "runtime_sha256": sha256(code).hexdigest(),
-                      "proof": cid(proof), "inputs": inputs, "program": program}) + b"\n"
-
-
-def save_copy(folder, name, table, blocks=None, model=None):
-    """What ethotype fetch writes, so that a test can use a published rule offline. Returns its CID.
-
-    blocks are the parts of a model in several parts, and model is the block that lists them.
-    """
-    model = model or blocks and large_model_block(blocks)
-    key = property_cid(table, model)
-    folder.mkdir()
-    parts = {f"part-{i:02}.zlib": block for i, block in enumerate(blocks or ())}
-    for file, data in {
-        "ethotype.toml": f'# Saved by ethotype fetch\n[properties]\n{name} = "{key}"\n'.encode(),
-        "statement.txt": b"Written by a test\n",
-        "property.cbor": property_block(table, model),
-        "predicate.expr": table,
-        "definitions.ndjson": b"".join(map(unpack, blocks or model_blocks(model_of(table)).values())),
-        **parts,
-        **({"model.cbor": model} if model else {}),
-    }.items():
-        (folder / file).write_bytes(data)
-    return key
 
 
 # The fields of each kind of row that are numbers of earlier rows. A row `t` is in no proof.
@@ -172,7 +191,7 @@ REFERENCES = {"a": (0, 1), "l": (0, 1), "p": (0, 1), "d": (0, 1, 2), "j": (2,), 
 
 
 class Table:
-    """The rows of a proof, written by hand. Each row is known by its number."""
+    """The rows of a table. Each row is known by its number."""
 
     def __init__(self):
         self.rows = []
@@ -180,6 +199,17 @@ class Table:
     def add(self, *fields):
         self.rows.append(" ".join(map(str, fields)))
         return len(self.rows) - 1
+
+    def term(self, term, members=()):
+        """Write a term as a rule has to be written: parts before the whole, from left to right, and no row twice."""
+        kind, *parts = term
+        if kind == "a" and len(parts) > 2:
+            return self.term(("a", ("a", *parts[:-1]), parts[-1]), members)
+        if kind == "c" and parts[0] in members:
+            kind, parts = "m", [members.index(parts[0])]
+        fields = [self.term(part, members) if i in REFERENCES.get(kind, ()) else part for i, part in enumerate(parts)]
+        row = " ".join(map(str, [kind, *fields]))
+        return self.rows.index(row) if row in self.rows else self.add(row)
 
     def paste(self, table):
         """Add all rows of a rule or a proof. Returns what to add to a row number of that table."""
@@ -198,32 +228,122 @@ class Table:
         """The inputs as a term sees them that is below this many further binders. The last input is the nearest."""
         return [self.add("b", i + above) for i in reversed(range(count))]
 
-    def proof(self, code, sign, last, test=None, library=None):
+    def proof(self, code, claim, last, test=None, library=None, premises=()):
         """The table as a proof of this contract. Its proof is the row last, which is written once more at the end."""
-        return "\n".join([proof_head(code, sign, test, library), *self.rows, self.rows[last]]).encode() + b"\n"
+        head = proof_head(code, claim, test, library, premises)
+        return "\n".join([head, *self.rows, self.rows[last]]).encode() + b"\n"
 
 
-def proof_head(code, sign, test=None, library=None):
-    """The first line of a proof. The sign is PASS or FAIL without inputs, and EVAL or IF with inputs. Then test is
-    the row of the evaluator. A proof-v3 names a library after the contract."""
-    return " ".join(["proof-v3" if library else "proof-v2", sign, str(len(code)), sha256(code).hexdigest(),
-                     *([library] if library else []), *([] if test is None else [str(test)])])
+def shapes(params, types):
+    """The names of types that a rule brings together, each from the shape of all of them.
+
+    Each type is (the number of its indices, its type, the types of its constructors). In these terms ("m", i) stands
+    for the i-th of the types itself.
+    """
+    table = Table()
+    lines = [" ".join(map(str, [indices, *(table.term(term) for term in (type, *ctors))])) for indices, type, ctors in types]
+    text = "\n".join([f"type-v1 {params} {len(types)}", *table.rows, *lines]) + "\n"
+    return ["Rule.t" + sha256(f"{text}{i}\n".encode()).hexdigest() for i in range(len(types))]
 
 
-def claim(table, sign, rule, test, count):
-    """Add what a proof with an evaluator proves for all inputs, and return its row.
+def named(term, names):
+    """A term of a shape with the names of the types for ("m", i)."""
+    if term[0] == "m":
+        return "c", names[term[1]]
+    return tuple(named(part, names) if isinstance(part, tuple) else part for part in term)
 
-    EVAL: the rule holds exactly if the test is true. IF: if the test is true, the rule holds. rule is the row of the
-    rule applied to the contract, and test that of the evaluator. The arrow of the second claim binds a variable
-    too, so the inputs of the rule are one binder further away there.
+
+def rule_table(term, inputs=(), types=()):
+    """The table of a rule. types are the rows `t` in their order: (params, [(indices, type, constructors), …]),
+    written as `shapes` takes them."""
+    table = Table()
+    for params, group in types:
+        names = shapes(params, group)
+        words = [" ".join(map(str, [name.removeprefix("Rule.t"), *(table.term(named(term, names)) for term in (type, *ctors))]))
+                 for name, (_, type, ctors) in zip(names, group)]
+        table.add("t", params, " / ".join(words))
+    table.term(term)
+    return "\n".join([" ".join(["pcc-rule-v1", *inputs]), *table.rows]).encode() + b"\n"
+
+
+# Proofs
+
+def proof_head(code, claim, test=None, library=None, premises=()):
+    """The first line of a proof. The claim is PASS or FAIL without values, and IFF or IF with values. Then test is the
+    row of the evaluator. library is a CID. A premise is the contracts that it is about and the CID of its rule."""
+    return " ".join(["pcc-proof-v1", claim, str(len(code)), sha256(code).hexdigest(), library or "-",
+                     "-" if test is None else str(test),
+                     *(f"{','.join(map(str, contracts))}:{key}" for contracts, key in premises)])
+
+
+def contract_term(code):
+    """What the row `r` of a proof stands for."""
+    uint8, items = ("c", "UInt8"), ("a", ("c", "List.nil", 0), ("c", "UInt8"))
+    for byte in reversed(code):
+        item = ("a", ("c", "OfNat.ofNat", 0), uint8, ("n", byte), ("a", ("c", "UInt8.instOfNat"), ("n", byte)))
+        items = ("a", ("c", "List.cons", 0), uint8, item, items)
+    return "a", ("c", "ByteArray.mk"), ("a", ("c", "List.toArray", 0), uint8, items)
+
+
+def claimed(table, claim, rule, test, count):
+    """Add what a proof with an evaluator proves for all values, and return its row.
+
+    IFF: the rule holds exactly if the test is true. IF: if the test is true, the rule holds. rule is the row of the
+    rule applied to the contracts, and test that of the evaluator. The arrow of the second claim binds a variable
+    too, so the values of the rule are one binder further away there.
     """
     nat = table.add("c", "Nat")
     true = table.apply(table.add("c", "Eq", 1), table.add("c", "Bool"), table.apply(test, *table.inputs(count)),
                        table.add("c", "Bool.true"))
-    if sign == "EVAL":
+    if claim == "IFF":
         body = table.apply(table.add("c", "Iff"), table.apply(rule, *table.inputs(count)), true)
     else:
         body = table.add("p", true, table.apply(rule, *table.inputs(count, above=1)))
     for _ in range(count):
         body = table.add("p", nat, body)
     return body
+
+
+# Indexes, catalogs and files
+
+def lookup_key(prop, digest):
+    """Where a proof index lists the proof of this property for the contract with this SHA-256."""
+    return cid(b"pcc\0" + prop.encode() + bytes.fromhex(digest))
+
+
+def index_block(entries):
+    """A proof index. entries are the CIDs of proofs by (CID of the rule, code of the contract)."""
+    links = {lookup_key(prop, sha256(code).hexdigest()): Link(proof) for (prop, code), proof in entries.items()}
+    return dag_cbor({"format": "pcc-index-v1", **links})
+
+
+def catalog_block(rules, indexes=()):
+    """A catalog. rules are fields by the name of the rule, and one of the fields is its cid."""
+    return canonical({"format": "pcc-catalog-v1", "indexes": list(indexes), "properties": rules})
+
+
+def guard(prop, code, proof, inputs, program):
+    """What ethotype prepare writes. program is the code that Lean extracted from the proof."""
+    return canonical({"format": "pcc-guard-v1", "property": prop, "runtime_sha256": sha256(code).hexdigest(),
+                      "proof": cid(proof), "inputs": inputs, "program": program}) + b"\n"
+
+
+def save_copy(folder, name, table, blocks=()):
+    """What ethotype fetch writes, so that a test can use a published rule offline. Returns its CID.
+
+    blocks are the parts of the model of the rule.
+    """
+    model = model_block(blocks)
+    key = property_cid(table, model)
+    folder.mkdir()
+    for file, data in {
+        "ethotype.toml": f'# Saved by ethotype fetch\n[properties]\n{name} = "{key}"\n'.encode(),
+        "statement.txt": b"Written by a test\n",
+        "property.cbor": property_block(table, model),
+        "predicate.expr": table,
+        "model.cbor": model,
+        "definitions.ndjson": b"".join(map(unpack, blocks)),
+        **{f"part-{i:02}.zlib": block for i, block in enumerate(blocks)},
+    }.items():
+        (folder / file).write_bytes(data)
+    return key

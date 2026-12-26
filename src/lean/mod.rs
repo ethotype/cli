@@ -149,7 +149,7 @@ fn compiler(modules: &Path) -> Result<Command> {
     Ok(command)
 }
 
-/// The rule as Lean prints it, or the definition of a name in its model.
+/// The rule as Lean prints it, with a definition or a type of its model.
 pub fn inspect(rule: &Rule, name: Option<&str>) -> Result<String> {
     if name.is_none() {
         toolchain::require()?;
@@ -165,10 +165,10 @@ pub fn inspect(rule: &Rule, name: Option<&str>) -> Result<String> {
         }
         (Err(err), _) if err.kind != Kind::Invalid => Err(err),
         (Err(_), None) => Err(invalid!("Lean rejected this predicate")),
-        (Err(_), Some(name)) if log.text().contains("expected a definition of the model") => {
-            Err(invalid!("{name} is not a definition in this property's model"))
+        (Err(_), Some(name)) if log.text().contains("expected a definition or a type of the model") => {
+            Err(invalid!("{name} is neither a definition nor a type in this property's model"))
         }
-        (Err(_), Some(_)) => Err(invalid!("Lean could not check the predicate and print the model definition")),
+        (Err(_), Some(_)) => Err(invalid!("Lean could not check the predicate and print this part of the model")),
     }
 }
 

@@ -223,14 +223,38 @@ private def validate (ours : Kernel.Environment) (model : Model.Stack) (librarie
 
 /- Display -/
 
--- `PrettyPrinter.ppExpr` for a closed term, outside of any elaboration.
+/-- What a byte in a term is marked with for `printed`, so that it can be told from every other number. -/
+private def mark := 2 ^ 512
+
+/-- The term with a mark on each byte literal, as Lean writes them. None for a term with a number as large as the
+    mark: nothing in it could be told apart, so it is shown without hex. -/
+private def markBytes? (e : Expr) : Option Expr :=
+  if (e.find? fun part => part.rawNatLit?.any (mark ≤ ·)).isSome then none else
+    some <| e.replace fun
+      | .app (.app (.app f@(.const ``OfNat.ofNat _) type@(.const ``UInt8 _)) (.lit (.natVal n)))
+          (.app inst@(.const ``UInt8.instOfNat _) (.lit (.natVal m))) =>
+        if n == m && n < 256 then
+          let byte := mkRawNatLit (mark + n)
+          some (mkApp3 f type byte (mkApp inst byte))
+        else none
+      | _ => none
+
+/-- `PrettyPrinter.ppExpr` for a closed term, outside of any elaboration, with bytes in hex. -/
 private def printed (env : Environment) (opts : Options) (e : Expr) : IO Format :=
-  Prod.fst <$> ((withOptions (fun _ => opts) <| PrettyPrinter.ppExpr e).run' {} {}).toIO
+  let marked := markBytes? e
+  let hex := fun (stx : Syntax) => match stx.isNatLit? with
+    | some n => if marked.isNone || n < mark then stx else
+      let byte := n - mark
+      Syntax.mkNumLit s!"0x{Nat.digitChar (byte / 16)}{Nat.digitChar (byte % 16)}"
+    | none => stx
+  let print := PrettyPrinter.ppUsing (marked.getD e) fun e => return ⟨(← PrettyPrinter.delab e).raw.rewriteBottomUp hex⟩
+  Prod.fst <$> ((withOptions (fun _ => opts) print).run' {} {}).toIO
     { fileName := "<PrettyPrinter>", fileMap := default }
     { env := env }
 
 /-- The checker's own environment with these declarations, which the kernel has checked on the base. Printing needs
-    the notations of Lean, and the base has none of them. Nothing is checked here. -/
+    the notations of Lean, and the base has none of them. They are those of the Lean that is installed: a model or a
+    rule adds constants here and nothing that says how to show one. Nothing is checked here. -/
 private def beside (ours : Environment) (declared : Array ConstantInfo) : Environment :=
   Environment.ofKernelEnv <| declared.foldl (init := ours.toKernelEnv) fun env info =>
     if (env.find? info.name).isSome then env else (private% Lean.Kernel.Environment.add) env info
@@ -249,17 +273,12 @@ private def expandModel? (env : Environment) (model : NameSet) (rule : Expr) : O
   let some (.defnInfo decl) := env.find? name | none
   return Expr.lam binder type (decl.value.beta body.getAppArgs) info
 
--- Look up a declaration directly. Never parse the supplied name as Lean code.
-private def modelDefinition? (env : Environment) (name : Name) (model : NameSet) : Option DefinitionVal := do
-  guard (model.contains name)
-  let some (.defnInfo decl) := env.find? name | none
-  return decl
-
 -- Instances with the usual meaning. The list only decides how much `show` prints.
 private def usual : List Name := [`instLTNat, `instLENat, `instOfNatNat, `instHAdd, `instAddNat, `instHSub, `instSubNat,
   `instHMul, `instMulNat, `instHDiv, `Nat.instDiv, `instHMod, `Nat.instMod, `instHPow, `instPowNat, `instNatPowNat,
   `instHAndOfAndOp, `Nat.instAndOp, `instHShiftLeftOfShiftLeft, `Nat.instShiftLeft, `instHShiftRightOfShiftRight,
-  `Nat.instShiftRight, `instBEqOfDecidableEq, `instDecidableEqNat, `List.instMembership, `List.instGetElemNatLtLength]
+  `Nat.instShiftRight, `instBEqOfDecidableEq, `instDecidableEqNat, `List.instMembership, `List.instGetElemNatLtLength,
+  `UInt8.instOfNat]
 
 -- Whether the usual notation leaves out something that could change the meaning. Types can't. An instance
 -- can, because it decides what a symbol such as < stands for. A proof of decidability can't either,
@@ -276,7 +295,9 @@ private partial def hides (env : Environment) (e : Expr) : Bool :=
           let .forallE _ t b bi := type | return true
           let decidable := t.getForallBody.getAppFn matches .const `Decidable _ | .const `DecidableEq _ | .const `DecidablePred _
           unless decidable && !bi.isExplicit do
-            if hides env arg || !(bi.isExplicit || plain arg) then return true
+            -- The number in a usual instance is the one that its type shows.
+            let number := usual.contains n && (arg matches .lit _ | .bvar _)
+            if hides env arg || !(bi.isExplicit || number || plain arg) then return true
           type := b
         return false
       | none => true
@@ -292,7 +313,44 @@ where
     | .app f x => plain f && (plain x || f.getAppFn.constName?.any usual.contains && (x matches .lit _ | .bvar _))
     | _ => false
 
-/-- Print a rule, and a definition of its model if somebody asks for one. -/
+/-- A part of what `inspect` prints. -/
+private inductive Piece where
+  | said (text : String)
+  | shown (term : Format)
+
+private partial def Piece.map (f : String → String) : Piece → Piece
+  | .said text => .said (f text)
+  | .shown term => .shown (go term)
+where
+  go : Format → Format
+    | .text s => .text (f s)
+    | .nest n x => .nest n (go x)
+    | .append x y => .append (go x) (go y)
+    | .group x b => .group (go x) b
+    | .tag n x => .tag n (go x)
+    | x => x
+
+private def Piece.text : Piece → String
+  | .said text => text
+  | .shown term => term.pretty 90
+
+/-- The text with `short` for each `long` in it that is a whole name, or the beginning of one with a further part. -/
+private def abbreviate (long short text : String) : String :=
+  let inName := fun (c : Char) => c.isAlphanum || c == '_' || c == '\'' || c == '.' || c == '»' || c.toNat > 127
+  match text.splitOn long with
+  | first :: rest => Prod.fst <| rest.foldl (init := (first, first)) fun (all, before) after =>
+    let whole := !before.toList.getLast?.any inName && !after.toList.head?.any fun c => inName c && c != '.'
+    (all ++ (if whole then short else long) ++ after, after)
+  | [] => text
+
+/-- Short names for the types that a rule brings, for this output alone: T1, T2, … The text has none of them so
+    far, so nothing else in it can be meant, and whoever writes the long names back has the text again. -/
+private def shortNames (pieces : List Piece) (count : Nat) : List String :=
+  let texts := pieces.map (·.text)
+  let names := ["T", "Type"].map fun letter => (List.range count).map fun i => s!"{letter}{i + 1}"
+  (names.find? fun names => names.all fun name => texts.all fun text => (text.splitOn name).length == 1).getD []
+
+/-- Print a rule, and a definition or a type of its model if somebody asks for one. -/
 private def inspect (ours : Environment) (stack : Model.Stack) (path : String) (requested : Option Name) : IO Unit := do
   let read ← readRule stack.env path
   let model := stack.own.foldl (·.insert ·.name) ({} : NameSet)
@@ -305,23 +363,46 @@ private def inspect (ours : Environment) (stack : Model.Stack) (path : String) (
     |>.setBool `pp.deepTerms true |>.setBool `pp.proofs true |>.set `pp.maxSteps 1000000
   let explicit := opts.setBool `pp.explicit true |>.setBool `pp.notation false |>.setBool `pp.fieldNotation false
   let render := fun (e : Expr) => do
-    let text := (← printed env opts e).pretty 90
-    unless hides env e do return text
-    return text ++ "\n\n-- The same with everything that the notation above leaves out\n"
-      ++ (← printed env explicit e).pretty 90
-  let mut text ← render rule
-  for (types, _) in read.brought do
-    for type in types.types do
-      text := text ++ s!"\n\n-- A type that the rule brings, with {types.params} parameters\n{type.name} : {← render type.type}"
-      for ctor in type.ctors do text := text ++ s!"\n{ctor.name} : {← render ctor.type}"
+    let term := Piece.shown (← printed env opts e)
+    unless hides env e do return [term]
+    return [term, .said "\n\n-- The same with everything that the notation above leaves out\n", .shown (← printed env explicit e)]
+  -- A type with its constructors, each after `lead`.
+  let types := fun (name : Name) (type : Expr) (lead : String) (ctors : List (Name × Expr)) => do
+    let mut pieces := .said s!"{name} : " :: (← render type)
+    for (ctor, type) in ctors do pieces := pieces ++ .said s!"\n{lead}{ctor} : " :: (← render type)
+    return pieces
+  let mut pieces ← render rule
+  let brought := read.brought.toList.flatMap fun (row, _) => row.types.map (row.params, ·)
+  let mut titles := []
+  for (params, type) in brought do
+    titles := titles ++ [(pieces.length, params, type.name)]
+    pieces := pieces ++ (← types type.name type.type "" (type.ctors.map fun ctor => (ctor.name, ctor.type)))
   if let some expanded := expandModel? env model rule then
-    text := text ++ "\n\n-- Unfolding the model definition\n" ++ (← render expanded)
+    pieces := pieces ++ .said "\n\n-- Unfolding the model definition\n" :: (← render expanded)
   if let some name := requested then
-    let some decl := modelDefinition? env name model
-      | throw <| IO.userError "expected a definition of the model"
-    let type ← render decl.type
-    let body ← render decl.value
-    text := text ++ s!"\n\ndef {decl.name} : {type} :=\n{body}"
+    -- Look the name up. Never parse it as Lean code.
+    let shown ← match (guard (model.contains name) : Option Unit).bind fun _ => env.find? name with
+      | some (.defnInfo decl) =>
+        pure <| .said s!"def {name} : " :: (← render decl.type) ++ .said " :=\n" :: (← render decl.value)
+      | some (.inductInfo decl) => do
+        let ctors := decl.ctors.filterMap fun ctor => return (ctor, (← env.find? ctor).type)
+        let others := decl.all.filter (· != name)
+        let note := if others.isEmpty then "" else s!"-- Defined together with {", ".intercalate (others.map toString)}\n"
+        pure <| .said s!"-- An inductive type of the model, with {decl.numParams} parameters\n{note}inductive " ::
+          (← types name decl.type "| " ctors)
+      | _ => throw <| IO.userError "expected a definition or a type of the model"
+    pieces := pieces ++ .said "\n\n" :: shown
+  let short := shortNames pieces brought.length
+  let written := (titles.zip short).foldl (init := pieces) fun pieces ((_, _, name), short) =>
+    pieces.map (·.map (abbreviate (toString name) short))
+  let mut text := ""
+  for piece in written, i in [0:written.length] do
+    if let some (at', params, name) := titles.find? (·.1 == i) then
+      let title := match short[titles.findIdx (·.1 == at')]? with
+        | some short => s!"{short} is the type {name}, which the rule brings"
+        | none => "A type that the rule brings"
+      text := text ++ s!"\n\n-- {title}, with {params} parameters\n"
+    text := text ++ piece.text
   unless text.utf8ByteSize ≤ 262144 && text.toList.all (fun c =>
       c == '\n' || (32 ≤ c.toNat && c.toNat < 127) || (160 < c.toNat && !invisible c)) do
     throw <| IO.userError "unsafe or oversized display"

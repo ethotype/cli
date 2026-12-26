@@ -153,9 +153,9 @@ impl Rule {
         &self.model
     }
 
-    /// Whether the table declares types before its term. A proof about them needs a library that has them too.
+    /// Whether a row of the table declares types. A proof about them needs a library that has them too.
     pub fn brings_types(&self) -> bool {
-        self.data.split(|&c| c == b'\n').nth(1).is_some_and(|row| row.starts_with(b"t "))
+        self.data.split(|&c| c == b'\n').skip(1).any(|row| row.starts_with(b"t "))
     }
 }
 

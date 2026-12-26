@@ -175,7 +175,7 @@ def Rule.types (rule : Rule) : List Name := rule.brought.toList.flatMap fun (typ
 private def bringAll (env : Kernel.Environment) (brought : Array Brought) :
     IO (Kernel.Environment × Array (Brought × Array ConstantInfo)) := do
   if brought.isEmpty then return (env, #[])
-  alone do
+  alone fun _ => do
     let mut (env, found) := (env, #[])
     for types in brought do
       match bring env types with
@@ -265,7 +265,7 @@ private def derivedAlike (a b : ConstantInfo) : Bool :=
     rule wrote it. Nothing else of the rule is touched: a library declares no name of the model again. -/
 def meet (env : Kernel.Environment) (rule : Rule) : IO Kernel.Environment := do
   if rule.brought.isEmpty then return env
-  alone do
+  alone fun _ => do
     let mut env := env
     for (types, infos) in rule.brought do
       let some first := types.types.head? | throw <| IO.userError "a row declares no type"

@@ -1,144 +1,134 @@
-#!/bin/sh
-# Check hand-written predicates and proofs, valid and forged ones.
-set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-ethotype=${ETHOTYPE:-$root/target/release/ethotype}
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-cd "$work"
-expect() {
-    want=$1
-    shift
-    status=0
-    out=$("$ethotype" lean-check verify "$@" 2>diagnostic) || status=$?
-    case "$want:$status:$out" in
-        PASS:0:PASS|FAIL:1:FAIL) ;;
-        UNKNOWN:2:) grep -q 'uncaught exception:' diagnostic || { cat diagnostic >&2; exit 1; } ;;
-        *) cat diagnostic >&2; echo "Expected $want, got $status '$out': $*" >&2; exit 1 ;;
-    esac
-}
-echo 00 > one.hex
-echo 0000 > two.hex
-one=$(python3 -I -c 'from hashlib import sha256; print(sha256(bytes(1)).hexdigest())')
-two=$(python3 -I -c 'from hashlib import sha256; print(sha256(bytes(2)).hexdigest())')
+#!/usr/bin/env -S python3 -IB
+"""Check hand-written rules and proofs, valid and forged ones, without any model."""
+from functools import partial
+from hashlib import sha256
+from pathlib import Path
+import sys
 
-# fun code : Demo.Code => code.size = 1
-cat > one.expr <<'ROWS'
-predicate-v1
-c Demo.Code
-c Eq 1
-c Nat
-a 1 2
-c Demo.Code.size
-b 0
-a 4 5
-a 3 6
-n 1
-a 7 8
-l 0 9
-ROWS
-# Eq.refl (1 : Nat)
-cat > positive.pcc <<ROWS
-proof-v2 PASS 1 $one
-c Eq.refl 1
-c Nat
-a 0 1
-n 1
-a 2 3
-ROWS
-# A one-shot stream catches accidental reopens between selection and checking.
-expect PASS /dev/stdin one.hex positive.pcc < one.expr
-expect UNKNOWN one.expr two.hex positive.pcc
-sed "1s/PASS 1 $one/PASS 2 $two/" positive.pcc > forged
-expect UNKNOWN one.expr two.hex forged
-grep -q 'kernel rejected proof' diagnostic
-sed '1s/PASS/FAIL/' positive.pcc > forged
-expect UNKNOWN one.expr one.hex forged
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
+from checker import BYTES, NAT, PROP, c, eq, fun, headed, main, proof, refl, size, sized  # noqa: E402
+from formats import cid, DAG, proof_head, rule_table  # noqa: E402
 
-# The same runtime with a different property, fun _ => False.
-printf 'predicate-v1\nc Demo.Code\nc False\nl 0 1\n' > false.expr
-printf 'proof-v2 FAIL 1 %s\nc False\nb 0\nl 0 1\n' "$one" > negative.pcc
-expect FAIL false.expr one.hex negative.pcc
-expect UNKNOWN false.expr one.hex positive.pcc
-grep -q 'kernel rejected proof' diagnostic
-printf 'proof-v2 PASS 1 %s\na 0 0\n' "$one" > forged
-expect UNKNOWN false.expr one.hex forged
-grep -q 'invalid expression table' diagnostic
+ONE, TWO = bytes(1), bytes(2)
+LINE = proof_head(ONE, "PASS")
+B0 = ("b", 0)
 
-# Kernel type checking alone would accept sorryAx False false.
-cat > forged <<ROWS
-proof-v2 PASS 1 $one
-c sorryAx 0
-c False
-a 0 1
-c Bool.false
-a 2 3
-ROWS
-expect UNKNOWN false.expr one.hex forged
-grep -q 'forbidden axiom sorryAx' diagnostic
 
-# A table names a field of a structure by its number: fun code : Demo.Code => code.0 = 1. The kernel compares
-# the number with the structure, and Demo.Code has two fields. The reader takes no number above 255, also not
-# one that is 0 again for a reader that keeps 32 or 64 bits of it.
-field() {
-    printf 'predicate-v1\nc Demo.Code\nc Eq 1\nc Nat\na 1 2\nb 0\nj Demo.Code %s 4\na 3 5\nn 1\na 6 7\nl 0 8\n' "$1"
-}
-field 0 > field.expr
-expect PASS field.expr one.hex positive.pcc
-field 1 > field.expr
-expect UNKNOWN field.expr one.hex positive.pcc
-grep -q 'kernel rejected proof' diagnostic
-for number in 2 8 9 255; do
-    field "$number" > field.expr
-    expect UNKNOWN field.expr one.hex positive.pcc
-    grep -q 'kernel rejected predicate' diagnostic
-done
-for number in 256 4294967296 18446744073709551616 00 -1 ''; do
-    field "$number" > field.expr
-    expect UNKNOWN field.expr one.hex positive.pcc
-    grep -q 'invalid predicate table' diagnostic
-done
-# A proof can name a field too: Eq.refl of a field of the code, which it builds from its size and its bytes.
-field_proof() {
-    printf 'proof-v2 PASS 1 %s\nc Eq.refl 1\nc Nat\na 0 1\nc Demo.Code.mk\nn 1\na 3 4\nr\na 5 6\nj Demo.Code %s 7\na 2 8\n' "$one" "$1"
-}
-field_proof 0 > field.pcc
-expect PASS one.expr one.hex field.pcc
-for number in 1 2 9 255; do
-    field_proof "$number" > field.pcc
-    expect UNKNOWN one.expr one.hex field.pcc
-    grep -q 'kernel rejected proof' diagnostic
-done
-for number in 256 4294967296; do
-    field_proof "$number" > field.pcc
-    expect UNKNOWN one.expr one.hex field.pcc
-    grep -q 'invalid expression table' diagnostic
-done
+def suite(desk):
+    one, no = rule_table(sized(1)), rule_table(fun(BYTES, body=c("False")))
+    good = proof(refl(("n", 1)), ONE)
+    never = proof(fun(c("False"), body=B0), ONE, "FAIL")
+    assert one == b"pcc-rule-v1\nc ByteArray\nc Eq 1\nc Nat\na 1 2\nc ByteArray.size\nb 0\na 4 5\na 3 6\nn 1\na 7 8\nl 0 9\n"
+    assert good == LINE.encode() + b"\nc Eq.refl 1\nc Nat\na 0 1\nn 1\na 2 3\na 2 3\n"
+    cases = []
 
-# A table of type Prop is not a predicate over runtime bytecode.
-printf 'predicate-v1\nc True\n' > bad.expr
-expect UNKNOWN bad.expr one.hex positive.pcc
-grep -q 'kernel rejected predicate' diagnostic
-# This would type-check if the verifier silently imported ExitModel for a
-# bytecode-only predicate. Even discarded proof arguments must be in scope.
-printf 'predicate-v1\nc Demo.Code\nc True\nl 0 1\n' > base.expr
-printf 'proof-v2 PASS 1 %s\ns 1\nc True.intro\nl 0 1\nc Exit.State\na 2 3\n' "$one" > extra.pcc
-expect UNKNOWN base.expr one.hex extra.pcc
-grep -q 'kernel rejected proof' diagnostic
-# The verifier's own modules share its environment. They are not part of any model.
-for own in Demo.Code PCC.Inputs; do
-    [ "$own" = Demo.Code ] && want=PASS || want=UNKNOWN
-    printf 'proof-v2 PASS 1 %s\ns 1\nc True.intro\nl 0 1\nc %s\na 2 3\n' "$one" "$own" > extra.pcc
-    expect "$want" base.expr one.hex extra.pcc
-    printf 'predicate-v1\nc Demo.Code\ns 1\nc True\nl 1 2\nc %s\na 3 4\nl 0 5\n' "$own" > own.expr
-    expect "$want" own.expr one.hex extra.pcc
-    [ "$want" = PASS ] || grep -q 'constant PCC.Inputs belongs to the verifier' diagnostic
-done
-# A discarded runtime reference must also be rejected in a predicate.
-awk '{ print } NR == 3 { print "r" }' base.expr > bad.expr
-expect UNKNOWN bad.expr one.hex positive.pcc
-grep -q 'invalid predicate table' diagnostic
-{ echo 'proof-v1 PASS 1 0'; tail -n +2 positive.pcc; } > old.pcc
-expect UNKNOWN one.expr one.hex old.pcc
-grep -q 'invalid proof header' diagnostic
-echo 'Checker tests passed'
+    def case(name, answer, rule, data, code=ONE, *values):
+        cases.append((name, answer, partial(desk.verify, rule, code, data, *values)))
+
+    case("a proof", "PASS", one, good)
+    case("a proof about another contract", "invalid proof header", one, good, TWO)
+    case("the same proof relabeled for it", "kernel rejected proof", one, headed(good, proof_head(TWO, "PASS")), TWO)
+    case("the opposite claim", "kernel rejected proof", one, headed(good, proof_head(ONE, "FAIL")))
+    case("a proof that a rule does not hold", "FAIL", no, never)
+    case("the proof of another rule", "kernel rejected proof", no, good)
+    case("no terms", "missing proof", one, LINE + "\n")
+    case("a row that refers to itself", "invalid proof table", no, LINE + "\na 0 0\n")
+    case("an axiom that proves everything", "forbidden axiom sorryAx", no,
+         proof(("a", c("sorryAx", 0), c("False"), c("Bool.false")), ONE))
+    case("the axiom of native_decide", "uses Lean.ofReduceBool, which is not in the model", no, proof(
+        ("a", c("absurd", 0), c("True"), c("False"), c("True.intro"),
+         ("a", c("Lean.ofReduceBool"), c("Bool.true"), c("Bool.true"), refl(c("Bool.true"), c("Bool")))), ONE))
+
+    # The first line of a proof. There is one way to write it.
+    digest, library = sha256(ONE).hexdigest(), cid(b"library", DAG)
+    for line in ["", "pcc-proof-v1", f"pcc-proof-v2 PASS 1 {digest} - -", f"proof-v2 PASS 1 {digest}",
+                 f"pcc-proof-v1 LINK 1 {digest} - -", f"pcc-proof-v1 pass 1 {digest} - -", f"pcc-proof-v1 PASS 1 {digest}",
+                 f"pcc-proof-v1 PASS 1 {digest} -", f"pcc-proof-v1 PASS 01 {digest} - -", f"{LINE} ", f" {LINE}",
+                 f"pcc-proof-v1  PASS 1 {digest} - -", f"pcc-proof-v1 PASS 1 {digest.upper()} - -", LINE + "\r",
+                 f"pcc-proof-v1 PASS 1 {digest} {library[1:]} -", LINE + " 0:" + library[1:], LINE + " " + library,
+                 LINE + " 0:" + library + ":", LINE.replace(" - -", "\t- -"), LINE + "\0" * 700]:
+        case(f"first line {line[:90]!r}", "", one, headed(good, line))
+    case("a claim about values without any", "for a rule with values", one, headed(good, proof_head(ONE, "IFF", 0)))
+    case("a one-way claim without values", "for a rule with values", one, headed(good, proof_head(ONE, "IF", 0)))
+    case("an evaluator that nothing needs", "unexpected evaluator", one, headed(good, proof_head(ONE, "PASS", 0)))
+    case("a library that is not there", f"names the library {library}, which this check does not have", one,
+         headed(good, proof_head(ONE, "PASS", library=library)))
+    case("values for a rule without any", "no answer for these inputs: missing or extra inputs", one, good, ONE, 1)
+
+    # The first line of a rule.
+    for line in ["pcc-rule-v2", "predicate-v2", "pcc-rule-v1 ", " pcc-rule-v1", "pcc-rule-v1\r", "pcc-rule-v1  a", ""]:
+        case(f"first line {line!r}", "", headed(one, line), good)
+
+    # A rule has one table. Each of these would be another CID for the same rule.
+    text = one.decode()
+    for name, table in {
+            "an unused row": text.replace("c Eq 1\n", "c Eq 1\nc True\n").replace("a 1 2\n", "a 1 3\n")
+            .replace("a 4 5\na 3 6\nn 1\na 7 8\nl 0 9", "a 5 6\na 4 7\nn 1\na 8 9\nl 0 10"),
+            "an unused row before the last": text.replace("l 0 9\n", "c True\nl 0 9\n"),
+            "a row twice": text.replace("l 0 9\n", "l 0 9\nl 0 9\n"),
+            "rows in another order": text.replace("c Eq 1\nc Nat\na 1 2\n", "c Nat\nc Eq 1\na 2 1\n"),
+            "a leading zero": text.replace("n 1\n", "n 01\n"),
+            "a leading zero in a reference": text.replace("l 0 9\n", "l 0 09\n"),
+            "two spaces": text.replace("l 0 9\n", "l 0  9\n"),
+            "a space at the end": text.replace("n 1\n", "n 1 \n"),
+            "a line without a row": text.replace("n 1\n", "\nn 1\n"),
+            "the end of lines of Windows": text.replace("\n", "\r\n"),
+            "a level that another spelling has": text.replace("c Eq 1\n", "c Eq 01\n"),
+            "a name in guillemets": text.replace("c ByteArray.size\n", "c ByteArray.\xabsize\xbb\n"),
+            "no end": text[:-1], "nothing": "", "only a first line": "pcc-rule-v1\n",
+            "a row after the rule": text + "c True\n"}.items():
+        case(name, "", table, good)
+        cases.append((f"{name}, shown", "", partial(desk.inspect, table)))
+
+    # A table names a field of a structure by its number, here one of the two of a pair. The kernel compares the
+    # number with the structure. The reader takes no number above 255, also not one that is 0 again for a reader that
+    # keeps 32 or 64 bits of it.
+    def pair(first, second, number):
+        return "j", "Prod", number, ("a", c("Prod.mk", 0, 0), NAT, NAT, first, second)
+
+    fields = {0: "PASS", 1: "kernel rejected proof", **dict.fromkeys((2, 8, 255), "kernel rejected rule"),
+              **dict.fromkeys((256, 2**32, 2**64, "00", -1, ""), "invalid rule table")}
+    for number, answer in fields.items():
+        case(f"field {number!r} in a rule", answer,
+             rule_table(fun(BYTES, body=eq(pair(size(B0), ("n", 7), number), ("n", 1)))), good)
+        case(f"field {number!r} in a proof", answer.replace("rule", "proof"), one,
+             proof(refl(pair(size(("r",)), ("n", 7), number)), ONE))
+
+    # The largest number of a bound variable and the largest level, and the next ones.
+    for index, answer in {16384: "kernel rejected rule", 16385: "invalid rule table"}.items():
+        case(f"variable {index}", answer, rule_table(fun(BYTES, body=eq(("b", index), ("n", 1)))), good)
+    for level, answer in {8: "PASS", 9: "invalid rule table"}.items():
+        term = eq(("s", level - 1), ("s", level - 1), ("s", level))
+        term = ("a", c("Eq", level + 1), *term[2:]) if level < 8 else ("d", ("s", 8), ("s", 7), eq(size(("b", 1)), ("n", 1)))
+        term = term if level <= 8 else ("d", ("s", 9), ("s", 8), eq(size(("b", 1)), ("n", 1)))
+        case(f"level {level}", answer, rule_table(fun(BYTES, body=term)), good)
+
+    # The type of a rule is a proposition about a contract, and about nothing else.
+    for name, term in {"a proposition": c("True"), "a number": fun(BYTES, body=("n", 1)), "about text": fun(c("String"), body=c("True")),
+                       "about nothing": ("n", 1), "an open term": eq(size(B0), ("n", 1)), "a type": fun(BYTES, body=PROP),
+                       "with an argument too many": fun(BYTES, NAT, body=c("True"))}.items():
+        case(name, "kernel rejected rule", rule_table(term), good)
+    # The contract is no part of a rule.
+    case("a contract in a rule", "invalid rule table", one.replace(b"n 1\n", b"r\n"), good)
+
+    # The checker imports more than the base of a model. Nothing of that is there for a rule or a proof, not even in
+    # an argument that disappears.
+    base = rule_table(fun(BYTES, body=c("True")))
+
+    def aside(term):
+        return "a", fun(("s", 1), body=c("True.intro")), term
+
+    case("a discarded name of the base", "PASS", base, proof(aside(BYTES), ONE))
+    for name in ["PCC.Inputs", "Lean.Expr", "Demo.Code", "Exit.State", "_pcc.predicate", "_pcc.statement", "PCC.Limits.steps"]:
+        case(f"{name} in a proof", f"The proof uses {name}, which is not in the model", base, proof(aside(c(name)), ONE))
+        case(f"{name} in a rule", f"The rule uses {name}, but neither its model nor Init and Std", rule_table(
+            fun(BYTES, body=("a", fun(("s", 1), body=c("True")), c(name)))), proof(c("True.intro"), ONE))
+    case("a discarded contract in a rule", "invalid rule table", base.replace(b"c True\n", b"r\nc True\n"), good)
+    # The contract that the row `r` stands for is the one of the question.
+    case("the contract in a proof", "PASS", one, proof(refl(size(("r",))), ONE))
+    case("the contract of another proof", "kernel rejected proof", one,
+         proof(refl(size(("r",))), TWO), TWO)
+    return f"{desk.expect(cases)} hand-written rules and proofs had the right answer"
+
+
+main(suite)

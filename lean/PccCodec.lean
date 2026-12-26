@@ -140,12 +140,16 @@ def unfinished? : Kernel.Exception → Option String
 
 /-- The kernel counts its steps for each thread, from the start of the thread on, and stops at the budget of the
     call that it is in. So everything that has a budget of its own runs on a thread of its own, and nothing that
-    was checked before leaves it less. -/
-def alone {α : Type} (work : IO α) : IO α := do
-  IO.ofExcept (← IO.wait (← IO.asTask (prio := .dedicated) work))
+    was checked before leaves it less.
+
+    `work` is a function, and the thread calls it. An action would not do: Lean computes the arguments of an action when
+    it makes the action, so the kernel would run here and only its result would go to the thread. -/
+def alone {α : Type} (work : Unit → IO α) : IO α := do
+  let start ← IO.mkRef ()
+  IO.ofExcept (← IO.wait (← IO.asTask (prio := .dedicated) (start.get >>= work)))
 
 /-- Let the kernel check a declaration of the checker and add it. `what` is its name for messages. -/
-def declare (env : Kernel.Environment) (what : String) (decl : Declaration) : IO Kernel.Environment := alone do
+def declare (env : Kernel.Environment) (what : String) (decl : Declaration) : IO Kernel.Environment := alone fun _ => do
   match env.addDeclCore Limits.steps.toUSize Limits.depth.toUSize decl none with
   | .ok checked => return checked
   | .error e => throw <| IO.userError <| match unfinished? e with

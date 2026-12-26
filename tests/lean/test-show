@@ -1,0 +1,154 @@
+#!/usr/bin/env -S python3 -IB
+"""What a user reads before trusting a rule.
+
+Lean's own notation, on every model, with bytes in hex. What the notation leaves out is written out once more if it
+could mean something else. A definition or a type of the model on request. The types that a rule brings under short
+names, which nothing else in the output has. A model is data: nothing in it changes how a term is shown.
+"""
+from functools import partial
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
+from checker import BYTES, NAT, PROP, c, eq, fun, main, size  # noqa: E402
+from formats import Text, rule_table, shapes  # noqa: E402
+
+B0, UINT8 = ("b", 0), c("UInt8")
+AGAIN = "-- The same with everything that the notation above leaves out"
+
+
+def nat(n):
+    return "a", c("OfNat.ofNat", 0), NAT, ("n", n), ("a", c("instOfNatNat"), ("n", n))
+
+
+def byte(n, instance=c("UInt8.instOfNat")):
+    return "a", c("OfNat.ofNat", 0), UINT8, ("n", n), ("a", instance, ("n", n))
+
+
+def less(left, right, instance=c("instLTNat")):
+    return "a", c("LT.lt", 0), NAT, instance, left, right
+
+
+def bytes_of(items, type=UINT8):
+    term = ("a", c("List.nil", 0), type)
+    for item in reversed(items):
+        term = ("a", c("List.cons", 0), type, item, term)
+    return term
+
+
+def begins(items):
+    """The contract begins with these bytes."""
+    data = "a", c("Array.toList", 0), UINT8, ("a", c("ByteArray.data"), B0)
+    return eq(("a", c("List.take", 0), UINT8, nat(len(items)), data), bytes_of(items), ("a", c("List", 0), UINT8))
+
+
+SELECTOR = [byte(n) for n in (0xa9, 0x05, 0x9c, 0xbb)]
+MODEL = (Text()
+         .define("Own.Sized", fun(BYTES, NAT, body=PROP, bind="p"), fun(BYTES, NAT, body=eq(size(("b", 1)), B0)))
+         .define("Own.selector", ("a", c("List", 0), UINT8), bytes_of(SELECTOR))
+         # Names that look like the notation of Lean, or like a short name for a type.
+         .define("term_\u2227", NAT, ("n", 1)).define("T1.size", NAT, ("n", 1)).define("Own.a=b", NAT, ("n", 1))
+         .define("Own.odd", PROP, eq(c("Own.a=b"), c("term_\u2227"))))
+KINDS = """namespace Kinds
+structure Account where
+  owner : Nat
+  code : ByteArray
+inductive Step where
+  | stop
+  | call (to : Account) (next : Step)
+mutual
+inductive Even : Nat → Prop where
+  | zero : Even 0
+  | next : ∀ n, Odd n → Even (n + 1)
+inductive Odd : Nat → Prop where
+  | next : ∀ n, Even n → Odd (n + 1)
+end
+theorem two : Even 2 := .next _ (.next _ .zero)
+def ofOwner (a : Account) (n : Nat) : Prop := a.owner = n
+end Kinds
+"""
+
+
+def suite(desk):
+    cases = []
+    model = MODEL.data()
+
+    def shown(name, term, expected, model=None, asked=(), types=()):
+        """This text in full. A line of `=` stands for the terms written out, which only has to be there."""
+        def question():
+            text = desk.inspect(rule_table(term, types=types), *asked, model=model).strip()
+            first, *more = text.split(AGAIN)
+            return "right" if (first.strip(), bool(more)) == (expected[0], len(expected) > 1) else text
+        cases.append((name, "right", question))
+
+    def body(text):
+        return "fun (code : ByteArray) => " + text
+
+    # The rule of the report. It is shown alike on the model without parts and on one that comes as data.
+    small = ("a", c("Or"), ("a", c("And"), eq(size(B0), nat(3)), less(size(B0), nat(4))), begins(SELECTOR[:2]))
+    text = "fun (code : ByteArray) =>\n  code.size = 3 ∧ code.size < 4 ∨ List.take 2 code.data.toList = [0xa9, 0x05]"
+    for on in (None, model):
+        shown("notation", fun(BYTES, body=small), [text], on)
+        shown("a selector", fun(BYTES, body=begins(SELECTOR)),
+              ["fun (code : ByteArray) => List.take 4 code.data.toList = [0xa9, 0x05, 0x9c, 0xbb]"], on)
+    # Only a byte is in hex. A number of any size stays what it is.
+    numbers = ("a", c("List", 0), NAT)
+    shown("numbers", fun(BYTES, body=eq(bytes_of([nat(169), nat(5)], NAT), bytes_of([nat(2**600)], NAT), numbers)),
+          [f"fun (code : ByteArray) =>\n  [169, 5] =\n    [{2**600}]"])
+    shown("a byte beside a large number", fun(BYTES, body=("a", c("And"), begins(SELECTOR[:1]), eq(("n", 2**600), size(B0)))),
+          [f"fun (code : ByteArray) =>\n  List.take 1 code.data.toList = [169] ∧\n    {2**600} =\n      code.size"])
+    # An instance decides what a symbol means. One that is not the usual one is written out, whatever it is.
+    always = ("a", c("LT.mk", 0), NAT, fun(NAT, NAT, body=c("True")))
+    shown("another order", fun(BYTES, body=less(size(B0), nat(512), always)), [body("code.size < 512"), AGAIN])
+    other = fun(NAT, body=("a", c("OfNat.mk", 0), UINT8, B0, ("a", c("UInt8.ofNat"), nat(7))))
+    shown("another byte", fun(BYTES, body=begins([byte(9, other)])), [body("List.take 1 code.data.toList = [9]"), AGAIN])
+
+    # The model. A rule that is one definition of it is unfolded, and others are shown on request.
+    of_model = fun(BYTES, body=("a", c("Own.Sized"), B0, ("n", 2)))
+    unfolded = body("Own.Sized code 2") + "\n\n-- Unfolding the model definition\n" + body("code.size = 2")
+    shown("a definition", of_model, [unfolded], model)
+    shown("another definition", of_model, [
+        unfolded + "\n\ndef Own.selector : List UInt8 :=\n[0xa9, 0x05, 0x9c, 0xbb]"], model, ["Own.selector"])
+    # A constant cannot pass for notation: such a name is in guillemets. A rule cannot even spell one.
+    shown("names", of_model, [unfolded + "\n\ndef Own.odd : Prop :=\nOwn.«a=b» = «term_∧»"], model, ["Own.odd"])
+    cases.append(("a name that is none", "neither its model nor Init and Std of its Lean declare it",
+                  partial(desk.inspect, rule_table(fun(BYTES, body=eq(c("Own.a=b"), ("n", 1)))), model=model)))
+    for name in ("Own", "Own.absent", "Nat.add", "ByteArray", "T1.size.x"):
+        cases.append((f"not in the model: {name}", "expected a definition or a type of the model",
+                      partial(desk.inspect, rule_table(of_model), name, model=model)))
+
+    # The types that a rule brings. Without doubt about a short name it is used, and otherwise another one or none.
+    brings = (1, [(0, ("p", BYTES, PROP), [("p", BYTES, ("p", eq(size(B0), ("n", 1)), ("a", ("m", 0), ("b", 1))))])])
+    long, = shapes(*brings)
+    rule = ("a", c(long), B0)
+
+    def typed(name, before, after="", title=None):
+        title = title or f"{name} is the type {long}, which the rule brings"
+        return (f"{body(before.replace('T1 code', f'{name} code'))}\n\n-- {title}, with 1 parameters\n{name} : ByteArray → Prop\n"
+                f"{name}.c0 : ∀ (a : ByteArray), a.size = 1 → {name} a{after}")
+
+    shown("a short name", fun(BYTES, body=rule), [typed("T1", "T1 code")], types=[brings])
+    clash = fun(BYTES, body=("a", c("And"), rule, eq(c("T1.size"), ("n", 1))))
+    shown("a short name that is taken", clash, [typed("Type1", "T1 code ∧ T1.size = 1")], model, types=[brings])
+
+    # The types of a model with their constructors, from the source of an author.
+    source = desk.work / "Kinds.lean"
+    source.write_text(KINDS)
+    desk.run("lean-export", "--define", source, desk.work / "kinds.ndjson", status=0)
+    kinds = (desk.work / "kinds.ndjson").read_bytes()
+    plain = fun(BYTES, body=c("True"))
+    for name, expected in {
+            "Kinds.Account": "-- An inductive type of the model, with 0 parameters\ninductive Kinds.Account : Type\n"
+                             "| Kinds.Account.mk : Nat → ByteArray → Kinds.Account",
+            "Kinds.Step": "-- An inductive type of the model, with 0 parameters\ninductive Kinds.Step : Type\n"
+                          "| Kinds.Step.stop : Kinds.Step\n| Kinds.Step.call : Kinds.Account → Kinds.Step → Kinds.Step",
+            "Kinds.Even": "-- An inductive type of the model, with 0 parameters\n-- Defined together with Kinds.Odd\n"
+                          "inductive Kinds.Even : Nat → Prop\n| Kinds.Even.zero : Kinds.Even 0\n"
+                          "| Kinds.Even.next : ∀ (n : Nat), Kinds.Odd n → Kinds.Even (n + 1)",
+            "Kinds.ofOwner": "def Kinds.ofOwner : Kinds.Account → Nat → Prop :=\n"
+                             "fun (a : Kinds.Account) (n : Nat) => a.owner = n"}.items():
+        shown(name, plain, [f"{body('True')}\n\n{expected}"], kinds, [name])
+    return f"{desk.expect(cases)} rules and parts of models were shown as expected"
+
+
+main(suite)

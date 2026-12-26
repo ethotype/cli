@@ -80,22 +80,26 @@ fn a_rule_is_read_from_a_folder_of_blocks() {
     // the name of a block. The folder is read like a gateway: nothing in it is believed.
     let aside = home.path().join("aside");
     fs::rename(folder.join(&table), &aside).unwrap();
-    let missing = format!(
-        "ERROR Could not retrieve {table}. The folder in ETHOTYPE_BLOCKS has no such block, and ETHOTYPE_GATEWAYS \
-         is none, so no gateway was asked.\n"
-    );
+    let nobody = "ETHOTYPE_GATEWAYS is none, so no gateway was asked.\n";
+    let absent = "The folder in ETHOTYPE_BLOCKS has no such block.";
+    let missing = format!("ERROR Could not retrieve {table}. {absent} {nobody}");
     let (status, out, err) = definitions(home.path(), &prop, &offline);
     assert_eq!((status, out.is_empty(), &err[..]), (Some(2), true, &missing[..]));
     let mut changed = fs::read(&aside).unwrap();
     *changed.last_mut().unwrap() ^= 1;
     fs::write(folder.join(&table), &changed).unwrap();
+    // The message names the file, because there is one.
+    let file = folder.join(&table);
+    let wrong = format!("{} is not this block: its bytes do not match the CID.", file.display());
     let (status, out, err) = definitions(home.path(), &prop, &offline);
-    assert_eq!((status, out.is_empty(), &err[..]), (Some(2), true, &missing[..]));
+    let expected = format!("ERROR Could not retrieve {table}. {wrong} {nobody}");
+    assert_eq!((status, out.is_empty(), err), (Some(2), true, expected));
 
     // With gateways, they are asked for what the folder lacks, and only for that.
     let (status, _, err) = definitions(home.path(), &prop, &[offline[0], ("ETHOTYPE_GATEWAYS", NOBODY)]);
     assert_eq!(status, Some(2));
     assert!(err.starts_with(&format!("ERROR Could not retrieve {table}. 127.0.0.1:1 (")), "{err}");
+    assert!(err.ends_with(&format!("{wrong}\n")), "{err}");
     assert!(!cache.exists());
 
     // The cache of the home is read after the folder, also when no gateway may be asked.

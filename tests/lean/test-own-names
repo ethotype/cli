@@ -1,7 +1,12 @@
 #!/bin/sh
-# No rule and no proof may name what the checker itself declares. The checker asks Lean for the module of a name.
-# Compare the answers with the lists of names in the modules themselves, and see that every name of a module of the
-# checker is refused.
+# What the checker is made of, looked at from inside.
+#
+# No rule and no proof may name what the checker itself declares. The kernel gets the modules Init and Std for a
+# rule and nothing else that the checker has imported. The checker takes them from its own import, because that is
+# faster: compare them with what Lean reads from the files. As a second guard the audit refuses each name of a module
+# of the checker. It asks Lean for the module of a name: compare the answers with the lists in the modules themselves.
+#
+# The kernel counts its steps for each thread. So what has a budget of its own must not leave a count behind.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 ethotype=${ETHOTYPE:-$root/target/release/ethotype}
@@ -26,7 +31,7 @@ def answer (env : Kernel.Environment) (name : Name) : IO String := do
   catch err => return toString err
 
 #eval show IO Unit from do
-  let env := (← importModules #[{ module := `ExitModel }, { module := `Verify }] {}).toKernelEnv
+  let env := (← importModules #[{ module := `Verify }] {}).toKernelEnv
   let own := PCC.verifierModules
   unless own.all env.header.moduleNames.contains do throw <| .userError "a module of the checker is missing"
   let mut refused := 0
@@ -41,9 +46,6 @@ def answer (env : Kernel.Environment) (name : Name) : IO String := do
       refused := refused + 1
       if !name.isInternalDetail && !isPrivateName name && env.constants.contains name then
         IO.println s!"{module} {name}"
-    else if [`Bytecode, `ExitModel].contains module then
-      if ((← answer env name).splitOn "belongs to the verifier").length > 1 then
-        throw <| .userError s!"{name} of {module} is refused"
   unless refused > 500 do throw <| .userError s!"only {refused} names"
   -- A name that no module has is of no module, also one that a check has just added.
   let declaration := Declaration.defnDecl
@@ -54,7 +56,107 @@ def answer (env : Kernel.Environment) (name : Name) : IO String := do
   unless (← answer added `Added) == "accepted" do throw <| .userError "a new name is refused"
   IO.println s!"all {(listed env).size} names agree"
 LEAN
-"$ethotype" env lean Names.lean > names
+cat > Base.lean <<'LEAN'
+import Verify
+open Lean
+
+/-- The same constant with the same type, value and everything that the kernel knows about it. -/
+def same (a b : ConstantInfo) : Bool :=
+  a.name == b.name && a.levelParams == b.levelParams && a.type == b.type && a.isUnsafe == b.isUnsafe &&
+  a.hints == b.hints && a.value? (allowOpaque := true) == b.value? (allowOpaque := true) && match a, b with
+    | .inductInfo x, .inductInfo y => x.ctors == y.ctors && x.all == y.all && x.numParams == y.numParams
+    | .recInfo x, .recInfo y => x.k == y.k && x.rules.map (·.rhs) == y.rules.map (·.rhs)
+    | .ctorInfo x, .ctorInfo y => x.induct == y.induct && x.cidx == y.cidx
+    | .defnInfo _, .defnInfo _ | .thmInfo _, .thmInfo _ | .axiomInfo _, .axiomInfo _ => true
+    | .opaqueInfo _, .opaqueInfo _ | .quotInfo _, .quotInfo _ => true
+    | _, _ => false
+
+#eval show IO Unit from do
+  let env ← importModules #[{ module := `Verify }] {}
+  let shared := (← PCC.Model.Stack.base (← PCC.Model.shareBase env)).env
+  let read := (← PCC.Model.base).toKernelEnv
+  unless shared.header.moduleNames == read.header.moduleNames do throw <| .userError "other modules"
+  unless read.header.moduleNames.all fun name => [`Init, `Std].contains name.getRoot do throw <| .userError "a module of Lean"
+  let mut count := 0
+  for data in read.header.moduleData, i in 0...read.header.moduleData.size do
+    unless data.constNames == shared.header.moduleData[i]!.constNames do throw <| .userError "other names"
+    for name in data.constNames do
+      let (some a, some b) := (shared.find? name, read.find? name) | throw <| .userError s!"{name} is missing"
+      unless same a b do throw <| .userError s!"{name} differs"
+      count := count + 1
+  -- Nothing else that the checker imports is there.
+  for data in env.header.moduleData, module in env.header.moduleNames do
+    unless [`Init, `Std].contains module.getRoot do
+      for name in data.constNames do
+        if (shared.find? name).isSome && (read.find? name).isNone then throw <| .userError s!"{name} is in the base"
+  IO.println s!"{count} constants of Init and Std agree"
+
+/-- The least budget with which the kernel accepts `1 = 1` now: what it has counted on this thread so far. -/
+def counted (env : Kernel.Environment) : IO Nat := do
+  let one := mkRawNatLit 1
+  let type := mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) one one
+  let value := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Nat) one
+  let decl := Declaration.thmDecl { name := `probe, levelParams := [], type, value }
+  let mut (low, high) := (0, 4000000000)
+  while high - low > 1 do
+    let mid := (low + high) / 2
+    if (env.addDeclCore mid.toUSize 8192 decl none).toOption.isSome then high := mid else low := mid
+  return high
+
+/-- `(List.replicate 3000 0).length = 3000`, by computation. -/
+def work : Expr × Expr :=
+  let list := mkApp3 (mkConst ``List.replicate [0]) (mkConst ``Nat) (mkRawNatLit 3000) (mkRawNatLit 0)
+  let length := mkApp2 (mkConst ``List.length [0]) (mkConst ``Nat) list
+  (mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) length (mkRawNatLit 3000),
+    mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Nat) (mkRawNatLit 3000))
+
+/-- A type with 300 constructors, each with 20 arguments, under the name of its shape. -/
+def large : IO PCC.Brought := do
+  let arrow := mkForall .anonymous .default (mkConst ``Nat)
+  let made := fun (name : Name) =>
+    let ctor := (List.range 20).foldl (fun e _ => arrow e) (mkConst name)
+    InductiveType.mk name (.sort 1) ((List.range 300).map fun k => ⟨.str name s!"c{k}", ctor⟩)
+  let family : PCC.Family := { params := 0, types := [(`X, 0, .sort 1, (made `X).ctors.map fun c => (c.name, c.type))] }
+  let [name] ← IO.ofExcept family.names | throw <| .userError "no name"
+  return ⟨0, [made name]⟩
+
+#eval show IO Unit from do
+  let env := (← PCC.Model.base).toKernelEnv
+  let start ← counted env
+  -- What counting itself leaves is a little different each time.
+  let step := 2 * ((← counted env) - start)
+  -- The same work here does leave a count, so this would show it.
+  let decl := Declaration.thmDecl { name := `work, levelParams := [], type := work.1, value := work.2 }
+  let mut last ← counted env
+  unless (env.addDeclCore 5000000 8192 decl none).toOption.isSome do throw <| .userError "the kernel rejected the work"
+  let mut next ← counted env
+  unless next - last > 5 * step do throw <| .userError s!"only {next - last} steps"
+  let types ← large
+  let rule : PCC.Rule := { term := work.1, inputs := ⟨0, 0⟩, env, brought := #[(types, #[])] }
+  IO.FS.writeFile "layer.ndjson" (← IO.FS.readFile "small.ndjson")
+  let jobs : List (String × IO Unit) := [("a proof", discard <| PCC.prove env "work" `work work.1 work.2),
+    ("a statement", PCC.fix env ⟨0, 0⟩ work.1), ("the types of a rule", discard <| PCC.meet env rule),
+    ("a model", discard <| PCC.Model.load env "layer.ndjson" false)]
+  for (what, job) in jobs do
+    last ← counted env
+    job
+    next ← counted env
+    unless next - last ≤ step do throw <| .userError s!"{what} leaves {next - last} steps, and the count itself at most {step}"
+  IO.println s!"{jobs.length} budgets of their own"
+LEAN
+python3 -IB - "$root" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1] + "/tests/integration")
+from checker import NAT, c, fun, refl  # noqa: E402
+from formats import Text  # noqa: E402
+number = ("n", 3000)
+long = ("a", c("List.length", 0), NAT, ("a", c("List.replicate", 0), NAT, number, ("n", 0)))
+Path("small.ndjson").write_bytes(
+    Text().prove("Own.long", ("a", c("Eq", 1), NAT, long, number), refl(number)).data())
+PY
+"$ethotype" env lean Names.lean > names || { cat names >&2; exit 1; }
 # The names that a rule or a proof could spell. The program refuses those too, see `audit`.
 [ "$(sed '$d' names | wc -l)" -gt 200 ]
-echo "Names of the checker: refused ($(tail -n 1 names))"
+"$ethotype" env lean Base.lean > base || { cat base >&2; exit 1; }
+echo "Names of the checker: refused ($(tail -n 1 names)). $(cat base | tr '\n' ',')"

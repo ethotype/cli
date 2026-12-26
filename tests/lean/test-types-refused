@@ -3,8 +3,8 @@
 
 A library that declares the name of a type of the rule for another shape, with one more constructor, or with
 anything else under such a name. A model that declares such a name. A table whose type is not named by its shape,
-that declares anything but a type, that names such a type without bringing it, or that is no predicate-v3. Every
-refusal is UNKNOWN with status 2.
+that declares anything but a type, or that names such a type without bringing it. Every refusal is UNKNOWN with
+status 2.
 """
 from hashlib import sha256
 from pathlib import Path
@@ -38,12 +38,12 @@ def main(work):
     print(f"{refused} libraries, models and tables refused")
 
 
-def refuse(work, world, name, reason, library=None, lean=None, table="Three", large="plain", proof=None, tables=None):
+def refuse(work, world, name, reason, library=None, lean=None, table="Three", model="plain", proof=None, tables=None):
     """What nobody may accept. With lean, the Lean checker gets these texts of libraries and must say the reason.
     With library, a wallet has these libraries beside its copy of the rule, and its answer must be UNKNOWN."""
     if lean is not None:
         texts = [arg for path in lean for arg in ("--library", f"{path}.ndjson")]
-        done = run("lean-check", "--large", f"{large}.ndjson", *texts, "verify", f"{table}.expr", "three.hex",
+        done = run("lean-check", "--model", f"{model}.ndjson", *texts, "verify", f"{table}.expr", "three.hex",
                    f"{proof or name}.pcc", cwd=work, status=(2,))
         assert reason in done.stderr and not done.stdout, (name, reason, done.stdout, done.stderr[-600:])
     if library is not None:
@@ -52,7 +52,7 @@ def refuse(work, world, name, reason, library=None, lean=None, table="Three", la
 
 
 # A proof of three rows: a theorem of the library about every contract, applied to the bytes.
-CHEAT = b"proof-v3 PASS 0 - -\nc Rule.cheat\nr\na 0 1\n"
+CHEAT = b"pcc-proof-v1 PASS 0 - - -\nc Rule.cheat\nr\na 0 1\n"
 
 
 def libraries(work, world, tables, rows, layer, proofs, fits, others, pair, **_):
@@ -96,7 +96,7 @@ def libraries(work, world, tables, rows, layer, proofs, fits, others, pair, **_)
     attack("recursor", only, rows["bare"].again("Lib.sized", f"{fits}.rec"), proofs["Built"])
     attack("deep", only, rows["bare"].again("Lib.sized", f"{fits}.c0.more"), proofs["Built"])
     # The same on a library that declares the type, where the kernel has the name already.
-    attack("upper", "is declared below this library already", honest.respelled({}), proofs["Pass"], below=[layer["lemmas"]])
+    attack("upper", "is declared below this layer already", honest.respelled({}), proofs["Pass"], below=[layer["lemmas"]])
     attack("above", only, rows["top"].again("Top.three", f"{fits}.c1"), proofs["Upper"], below=[layer["lemmas"]])
     # A name beside the types is free: only `Rule.t` with 64 hex digits is the name of a shape.
     free = Layer(rows["bare"].again("Lib.sized", "Rule.t00"), world.model)
@@ -142,32 +142,30 @@ def preambles(work, world, tables, layer, fits, **_):
         # read on its model.
         "unbrought": (f"The rule uses {fits}, and it does not bring the type {fits}", changed(brings, "s 0")),
         "under": (f"The rule uses {fits}.c0, and it does not bring the type {fits}",
-                  f"predicate-v3\nc ByteArray\nc {fits}.c0\nl 0 1\n".encode()),
-        # Only a predicate-v3 has rows `t`.
-        "old": ("invalid predicate table", changed(head="predicate-v2")),
+                  f"pcc-rule-v1\nc ByteArray\nc {fits}.c0\nl 0 1\n".encode()),
+        "old": ("invalid rule header", changed(head="predicate-v3")),
         # A row `t` declares types: the kernel takes it as an inductive type or not at all. Here its type is a
         # proposition, then a constructor makes something else, and then the number of parameters is wrong.
         "prop": ("invalid type of the rule: kernel rejected the type",
-                 f"predicate-v3\nc ByteArray\nc True\nt 0 {zero} 1\ns 0\nl 0 3\n".encode()),
+                 f"pcc-rule-v1\nc ByteArray\nc True\nt 0 {zero} 1\ns 0\nl 0 3\n".encode()),
         "maker": ("invalid type of the rule: kernel rejected the type",
-                  f"predicate-v3\nc ByteArray\ns 0\nc True\nt 0 {zero} 1 2\nl 0 1\n".encode()),
+                  f"pcc-rule-v1\nc ByteArray\ns 0\nc True\nt 0 {zero} 1 2\nl 0 1\n".encode()),
         "params": ("invalid type of the rule: kernel rejected the type", changed(brings, rows[brings].replace("t 2 ", "t 3 "))),
         # The same type once more. And a type that the rule brings and never uses, with a constructor that takes a
         # proof out of `sorryAx`, an axiom that no rule may use.
         "twice": ("invalid type of the rule: kernel rejected the type",
                   "\n".join([head, *rows[:brings + 1], rows[brings], "c True", f"l 0 {brings + 2}\n"]).encode()),
         "unsound": ("forbidden axiom sorryAx",
-                    f"predicate-v3\nc ByteArray\ns 0\nc sorryAx 1\na 2 1\nc Bool.false\na 3 4\nc Rule.t{unsound}\np 5 6\n"
+                    f"pcc-rule-v1\nc ByteArray\ns 0\nc sorryAx 1\na 2 1\nc Bool.false\na 3 4\nc Rule.t{unsound}\np 5 6\n"
                     f"t 0 {unsound} 1 7\nc True\nl 0 9\n".encode()),
-        # The same rule has one table: a predicate-v3 brings a type, and it brings none for nothing.
-        "typeless": ("A predicate-v3 table brings a type", b"predicate-v3\nc ByteArray\nc True\nl 0 1\n"),
+        # The same rule has one table, so it brings no type for nothing.
         "idle": (f"The rule brings the type {fits}, and it does not use it",
                  "\n".join([head, *rows[:brings + 1], "c True", f"l 0 {brings + 1}\n"]).encode()),
         # A table has no row that declares anything else: no axiom, no definition and no theorem.
-        "axiom": ("invalid predicate table", changed(brings, f"x {hexes} 4")),
-        "empty": ("invalid predicate table", changed(brings, "t 2")),
-        "nameless": ("invalid predicate table", changed(brings, rows[brings].replace(hexes, hexes[:-1]))),
-        "capital": ("invalid predicate table", changed(swap=(hexes, hexes.upper()))),
+        "axiom": ("invalid rule table", changed(brings, f"x {hexes} 4")),
+        "empty": ("invalid rule table", changed(brings, "t 2")),
+        "nameless": ("invalid rule table", changed(brings, rows[brings].replace(hexes, hexes[:-1]))),
+        "capital": ("invalid rule table", changed(swap=(hexes, hexes.upper()))),
     }
     jobs = []
     for name, (reason, table) in cases.items():
@@ -176,7 +174,7 @@ def preambles(work, world, tables, layer, fits, **_):
                      {name: table}))
 
     def shown(name, reason):
-        done = run("lean-check", "--large", "plain.ndjson", "inspect", f"{name}.expr", cwd=work, status=(2,))
+        done = run("lean-check", "--model", "plain.ndjson", "inspect", f"{name}.expr", cwd=work, status=(2,))
         assert reason in done.stderr and not done.stdout, (name, reason, done.stdout, done.stderr[-600:])
 
     jobs += [(shown, name, reason) for name, (reason, _) in cases.items()]

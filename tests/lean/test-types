@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -IB
 """A rule can bring types of its own. Their names are the SHA-256 of their shapes.
 
-A predicate-v3 table declares the types of its rule in rows `t`, before the term. Such a type is named
+The table of a rule declares its types in rows `t`, each where the term first needs it. Such a type is named
 `Rule.t` and the hash of its shape: its parameters, its indices, its type and the types of its constructors,
 and no name that its author chose. Check that the checker's SHA-256 gives the published test vectors, and that
 a second implementation of the shape, here, finds the same names. Then the tools: a rule is the same table
@@ -10,8 +10,8 @@ once a field has another type or another place. A library for the proofs of such
 under the same names, and proofs with it are checked like a wallet checks them: for both verdicts, with inputs,
 with one library on another, with two rules that bring the same type, and from the layers that a check kept.
 A table that is written by hand, with the name of its type worked out here, has a proof without a library.
-The example in docs/authoring.md is followed to its end. `ethotype build` refuses a rule that brings a type,
-because a project has no model that such a proof could rest on, and takes the same type in the project's model.
+The example in docs/authoring.md is followed to its end. A project can have such a rule too. It cannot prove it
+yet, because a proof about such a type needs a library with that type, and says so.
 
 What must never be a PASS is in test-types-refused.
 """
@@ -80,13 +80,13 @@ def main(work):
     shown = together(
         *((rule, work, name) for name in RULES),
         (tool, "lean-export", *MODEL, "--author", "Poly.lean", "Poly.expr", (2,)),
-        (tool, "lean-export", "--author", "Code.lean", "Code.expr", (2,)))
+        (tool, "lean-export", "--author", "Words.lean", "Words.expr", (2,)))
     assert "A rule cannot bring the type Box yet: it has universe parameters" in shown[-2].stderr, shown[-2].stderr
-    assert "A rule that brings types of its own takes the contract as a ByteArray" in shown[-1].stderr, shown[-1].stderr
-    assert not (work / "Poly.expr").exists() and not (work / "Code.expr").exists()
+    assert "rule arguments must match the declared inputs: a ByteArray" in shown[-1].stderr, shown[-1].stderr
+    assert not (work / "Poly.expr").exists() and not (work / "Words.expr").exists()
     tables = {name: (work / f"{name}.expr").read_bytes() for name in RULES}
-    assert all(table.startswith(b"predicate-v3\n") for name, table in tables.items() if name != "Owned")
-    assert tables["Owned"].startswith(b"predicate-v3 wallet:owner wallet:expected\n")
+    assert all(table.startswith(b"pcc-rule-v1\n") for name, table in tables.items() if name != "Owned")
+    assert tables["Owned"].startswith(b"pcc-rule-v1 wallet:owner wallet:expected\n")
     brought = {name: shapes(table) for name, table in tables.items()}
     fits = brought["Three"][0][1][0][0]
     # The names of the author are in no table. The same rule is the same table, byte for byte.
@@ -117,9 +117,10 @@ def main(work):
     # Lean shows such a rule with its types.
     for name in ("Three", "Data", "Walk", "Mutual", "Nested"):
         text = shown[RULES.index(name)].stdout
-        assert all(f"-- A type that the rule brings, with {params} parameters\n{types[0][0]} : " in text
-                   for params, types in brought[name]), text
-    assert f"{fits}.c0 : ∀ (a : ByteArray) (a_1 : Nat)" in shown[0].stdout, shown[0].stdout
+        types = [(params, *type) for params, types in brought[name] for type in types]
+        assert all(f"-- T{i} is the type {type}, which the rule brings, with {params} parameters\nT{i} : " in text
+                   and text.count(type) == 1 for i, (params, type, *_) in enumerate(types, 1)), text
+    assert "T1.c0 : ∀ (a : ByteArray) (a_1 : Nat)" in shown[0].stdout, shown[0].stdout
 
     # Libraries for the proofs of these rules, and proofs. The author's types are written as those of the rules.
     made = [name for name in LIBRARIES if name not in ("less", "more", "wide")]
@@ -149,7 +150,7 @@ def main(work):
     assert set(rows["steps"].types) == set(rows["strides"].types) == {name for _, [[name, *_]] in brought["Moves"]}
 
     answers = together(*((prove, work, name) for name in PROVED))
-    assert [done.stdout for done in answers] == ["PASS\n", "FAIL\n", "PASS\n", "PASS\n", "PASS\n", "CHECKED\n", "CHECKED\n",
+    assert [done.stdout for done in answers] == ["PASS\n", "FAIL\n", "PASS\n", "PASS\n", "PASS\n", "IFF\n", "IF\n",
                                                  *["PASS\n"] * 10], answers
     # A rule that goes on into two fields has one name for their types. No single type of an author with two fits both.
     done = tool("lean-export", *MODEL, "--library", "Steps.lean", "steps.ndjson", "Into.expr", "three.hex", "Moved.lean",
@@ -169,7 +170,7 @@ def main(work):
     three, two, four = (work / f"{name}.hex" for name in ("three", "two", "four"))
     # The tools kept the model and the libraries as modules when they checked the proofs, so a wallet imports
     # them. A wallet without the cache lets the kernel go through the texts. The answers are the same.
-    kept = {path.name for path in typed.HOME.glob(".cache/ethotype-lean/*/layers-*/*") if "." not in path.name}
+    kept = {path.name for path in typed.HOME.glob(".cache/ethotype-lean/*/layers/*") if "." not in path.name}
     assert {world.model.cid, *(library.cid for library in layer.values())} <= kept, kept
     first = world.copy(tables["Three"], layer["lemmas"])
     upper = world.copy(tables["Three"], layer["lemmas"], layer["top"])
@@ -219,16 +220,16 @@ def main(work):
 
 
 def by_hand(work):
-    """Two tables that no tool wrote, on the model that comes with the program. The first one brings a type with
+    """Two tables that no tool wrote, on the model without parts. The first one brings a type with
     one constructor that takes nothing, and its rule says that this type has a member. The name of the type is
     the hash of the four lines that describe it. A proof of one row names the constructor. The second type has
     no constructor, so nothing proves its rule: not a constructor that it lacks, and not that of the first type."""
     code = bytes.fromhex(CODES["three"])
     one = sha256(b"type-v1 0 1\ns 0\nm 0\n0 0 1\n0\n").hexdigest()
     none = sha256(b"type-v1 0 1\ns 0\n0 0\n0\n").hexdigest()
-    tables = {"hand": f"predicate-v3\nc ByteArray\ns 0\nc Rule.t{one}\nt 0 {one} 1 2\nl 0 2\n",
-              "void": f"predicate-v3\nc ByteArray\ns 0\nc Rule.t{none}\nt 0 {none} 1\nl 0 2\n"}
-    proofs = {name: f"proof-v2 PASS {len(code)} {sha256(code).hexdigest()}\nc Rule.t{digits}.c0\n".encode()
+    tables = {"hand": f"pcc-rule-v1\ns 0\nc Rule.t{one}\nt 0 {one} 0 1\nc ByteArray\nl 3 1\n",
+              "void": f"pcc-rule-v1\ns 0\nt 0 {none} 0\nc ByteArray\nc Rule.t{none}\nl 2 3\n"}
+    proofs = {name: f"pcc-proof-v1 PASS {len(code)} {sha256(code).hexdigest()} - -\nc Rule.t{digits}.c0\n".encode()
               for name, digits in (("hand", one), ("void", none))}
     for name in tables:
         (work / f"{name}.expr").write_text(tables[name])
@@ -252,27 +253,33 @@ def by_hand(work):
 
 
 def projects(work):
-    """No project can have a rule that brings a type: its proof needs a library, and so a model in several parts."""
-    def build(name, model, rule, status):
+    """A project can have a rule that brings a type, on its own model or on none. It can prove the rule once a project
+    can have a library, and says so until then."""
+    def build(name, model, rule, brings):
         folder = work / name
         folder.mkdir()
-        (folder / "Mine.lean").write_text(model)
+        if model:
+            (folder / "Mine.lean").write_text(model)
         (folder / "Three.lean").write_text(rule)
         (folder / "ethotype.toml").write_text(
             ('model = "Mine.lean"\n' if model else "") + '[properties]\nthree = "Three.lean"\n')
-        done = run("build", cwd=folder, status=(status,))
-        built = (folder / ".ethotype-build.json").exists()
-        assert built == (status == 0), (name, done.stdout, done.stderr[-600:])
-        assert built or "a library needs a model in several parts" in done.stderr, done.stderr[-600:]
+        run("build", cwd=folder)
+        table = run("fetch", "--predicate", "three", cwd=folder).stdout
+        assert len(shapes(table.encode())) == brings, (name, table)
+        done = run("prove", "three", work / "three.hex", cwd=folder, status=(2,) if brings else (0,))
+        assert not brings or "This rule brings types of its own. A proof of it needs a library" in done.stderr, done.stderr
+        return table
 
     fits = "structure Fits (code : ByteArray) (n : Nat) : Prop where\n  sized : code.size = n\n  small : n < 10\n"
     rule = "def Three (code : ByteArray) : Prop := Fits code 3\n"
     sized = "def Mine.sized (code : ByteArray) (n : Nat) : Prop := code.size = n\n"
-    together(
-        (build, "bare-project", "", fits + rule, 2),
-        (build, "own-project", sized, "import Mine\n" + fits.replace("code.size = n", "Mine.sized code n") + rule, 2),
-        # With the type in the model, the rule brings nothing.
-        (build, "type-project", "import Bytecode\n" + fits, "import Mine\n" + rule, 0))
+    small = fits.replace("structure Fits", "def Fits").replace("Prop where\n  sized : ", "Prop :=\n  ").replace("\n  small :", " ∧")
+    bare, own, _ = together(
+        (build, "bare-project", "", fits + rule, 1),
+        (build, "own-project", sized, "import Mine\n" + fits.replace("code.size = n", "Mine.sized code n") + rule, 1),
+        # A definition of the model is no type, and this rule brings nothing.
+        (build, "type-project", small, "import Mine\n" + rule, 0))
+    assert "Mine.sized" in own and "Mine.sized" not in bare
 
 
 def documented(folder):

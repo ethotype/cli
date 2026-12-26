@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import zlib
 
-from formats import DAG, cid, large_blocks, large_model_block, library_block, save_copy
+from formats import DAG, cid, library_block, model_block, save_copy, text_blocks
 
 ROOT = Path(__file__).resolve().parents[2]
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
@@ -223,16 +223,15 @@ def Moves (code : ByteArray) : Prop := Nonempty Move ∧ Plain.Sized code 3
 {MOVE}
 def Into (code : ByteArray) : Prop := ∀ m : Move, m.source.slot < m.goal.place + code.size
 """,
-    # What a rule cannot bring: a type with universe parameters, and any type if the contract is no ByteArray.
+    # What a rule cannot bring: a type with universe parameters. And no rule is about anything but a ByteArray.
     "Poly": """import Plain
 structure Box (α : Type u) where
   value : α
 def Poly (code : ByteArray) : Prop := ∀ b : Box Nat, b.value = code.size
 """,
-    "Code": """import Bytecode
-structure Sized (code : Demo.Code) : Prop where
-  three : code.size = 3
-def Code (code : Demo.Code) : Prop := Sized code
+    "Words": """structure Sized (code : String) : Prop where
+  three : code.length = 3
+def Words (code : String) : Prop := Sized code
 """,
     # A library for the first rules. Its author has the types under names of their own, and uses what Lean
     # made for them: the function for a field, and the cases of a match.
@@ -444,7 +443,7 @@ PROOFS = {
     "Strode": ("Strides", "theorem certificate : Target.property Target.runtime := Strides.into _ (by decide)\n"),
 }
 CODES = {"three": "60f400", "two": "60f4", "four": "60f40000"}
-MODEL = ("--large", "Plain.lean", "plain.ndjson")
+MODEL = ("--model", "Plain.lean", "plain.ndjson")
 RULES = ("Three", "Drei", "Tre", "Swapped", "Retyped", "Four", "Data", "Walk", "Mutual", "Nested", "Twins", "Mixed",
          "Bunt", "Chain", "Reach", "Moves", "Into", "Owned")
 INPUTS = {"Owned": ("wallet:owner", "wallet:expected")}
@@ -489,8 +488,8 @@ def run(*args, cwd, status=(0,), settings=None, program=(ETHOTYPE,)):
     # No test asks anyone for a block. What a copy lacks is in no cache, and no gateway answers here. The user
     # of these tests has a home of their own, so the layers that a check keeps are those of this test alone.
     env = dict(os.environ, **LEAN, HOME=str(HOME), TMPDIR=str(HOME.parent / "tmp"),
-               XDG_CACHE_HOME=str(Path(cwd) / "cache"), ETHOTYPE_GATEWAYS="https://127.0.0.1:1")
-    for name in ("IPFS_PATH", "ETHOTYPE_BLOCKS", "PCC_BLOCKS", "ETHOTYPE_NO_CACHE", "PCC_NO_CACHE"):
+               XDG_CACHE_HOME=str(Path(cwd) / "cache"), ETHOTYPE_GATEWAYS="none")
+    for name in ("IPFS_PATH", "ETHOTYPE_BLOCKS", "ETHOTYPE_NO_CACHE"):
         env.pop(name, None)
     env.update(settings or {})
     done = subprocess.run([*program, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=600)
@@ -552,11 +551,11 @@ class Text:
 
 
 class Layer:
-    """A model in several parts, or a library on a layer, as its blocks."""
+    """A model, or a library on a layer, as its blocks."""
 
     def __init__(self, text, base=None):
-        self.text, self.blocks = text, large_blocks(text)
-        self.listed = library_block(base.cid, self.blocks) if base else large_model_block(self.blocks)
+        self.text, self.blocks = text, text_blocks(text)
+        self.listed = library_block(base.cid, self.blocks) if base else model_block(self.blocks)
         self.cid = cid(self.listed, DAG)
 
     def files(self):
@@ -593,10 +592,10 @@ def check(folder, code, proof, verdict, *more, reason="", settings=None):
 def named(work, name, proof, library, code=None):
     """The rows of a proof for another library or contract, as NAME.pcc. Returns the block as a file."""
     head, *rows = proof.decode().split("\n")
-    version, sign, size, digest, *rest = head.split(" ")
+    version, claim, size, digest, _, *rest = head.split(" ")
     if code is not None:
         size, digest = len(code), sha256(code).hexdigest()
-    text = "\n".join([" ".join(["proof-v3", sign, str(size), digest, library.cid, *rest[version == "proof-v3":]]), *rows])
+    text = "\n".join([" ".join([version, claim, str(size), digest, library.cid, *rest]), *rows])
     (work / f"{name}.pcc").write_text(text)
     path = work / f"{name}.zlib"
     path.write_bytes(zlib.compress(text.encode(), 9))
@@ -611,7 +610,7 @@ def sources(work):
         (work / f"{name}.lean").write_text(f"import Target\nimport {library}\n{text}")
     for name, code in CODES.items():
         (work / f"{name}.hex").write_text(code)
-    run("lean-export", "--define-large", *MODEL[1:], cwd=work)
+    run("lean-export", "--define", *MODEL[1:], cwd=work)
 
 
 def rule(work, name):
@@ -630,8 +629,8 @@ def below(name):
 def library(work, name):
     """The text of a library, with the types of the rules under the names of their shapes."""
     source, lower, rules, theorems = LIBRARIES[name]
-    return run("lean-export", *MODEL, *below(lower), *(arg for rule in rules for arg in ("--for", f"{rule}.expr")),
-               "--define-library", f"{source}.lean", f"{name}.ndjson", *theorems, cwd=work)
+    return run("lean-export", *MODEL, *below(lower), "--define-library", f"{source}.lean", f"{name}.ndjson",
+               *(arg for rule in rules for arg in ("--for", f"{rule}.expr")), *theorems, cwd=work)
 
 
 def prove(work, name):

@@ -179,6 +179,7 @@ private def State.declare (state : State) (row : Json) : Parse State := do
     let name := (← t.constant part).name
     -- The checker names its own declarations like this, such as _pcc.predicate and _pcc.proof.
     if name.getRoot == `_pcc then throw s!"{name} is a name of the checker"
+    if name.isAnonymous then throw "a declaration has no name"
     if declared.contains name then throw s!"{name} is declared twice"
     if (state.below.find? name).isSome then throw s!"{name} is declared below this layer already"
     shaped := shaped || (shapeType? name).isSome
@@ -210,7 +211,7 @@ private def step (state : State) (line : String) : Parse State := do
 
 /-- Add the text of a layer to what it rests on. Returns the names that it declares too, which are exactly those that
     the kernel added. The budget is for the whole text, on a thread of its own. -/
-def load (below : Kernel.Environment) (path : String) (library : Bool) : IO (Kernel.Environment × NameSet) := alone do
+def load (below : Kernel.Environment) (path : String) (library : Bool) : IO (Kernel.Environment × NameSet) := alone fun _ => do
   let data ← IO.FS.withFile path .read fun handle => handle.read (Limits.text + 1).toUSize
   let some text := String.fromUTF8? data | throw <| IO.userError "invalid UTF-8 definitions"
   unless data.size ≤ Limits.text && text.endsWith "\n" do throw <| IO.userError "invalid size or end of definitions"
