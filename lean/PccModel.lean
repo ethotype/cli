@@ -124,7 +124,9 @@ private def known (env : Kernel.Environment) (want : ConstantVal) (kind : Kind) 
 private def Tables.add (env : Kernel.Environment) (decl : Declaration) (name : Name) : Parse Kernel.Environment :=
   match env.addDeclCore t.budget 8192 decl none with
   | .ok env => return env
-  | .error _ => throw s!"the kernel rejected {name}"
+  | .error e => throw <| match unfinished? e with
+    | some why => s!"the kernel did not finish {name}: {why}"
+    | none => s!"the kernel rejected {name}"
 
 private def Tables.inductive (env : Kernel.Environment) (j : Json) : Parse Kernel.Environment := do
   let (types, ctors, recs) := (← list j "types", ← list j "ctors", ← list j "recs")
@@ -184,17 +186,31 @@ private structure State where
 private def State.declare (state : State) (row : Json) : Parse State := do
   let t := state.tables
   let mut declared := state.declared
-  let parts ← match row.getObjVal? "inductive" with
-    | .ok d => pure <| (← list d "types") ++ (← list d "ctors") ++ (← list d "recs")
-    | _ => pure <| ["def", "thm", "axiom", "quot", "opaque"].filterMap fun key => (row.getObjVal? key).toOption
+  let (parts, types) ← match row.getObjVal? "inductive" with
+    | .ok d => pure ((← list d "types") ++ (← list d "ctors") ++ (← list d "recs"), ← list d "types")
+    | _ => pure (["def", "thm", "axiom", "quot", "opaque"].filterMap fun key => (row.getObjVal? key).toOption, [])
+  let mut shaped := false
   for part in parts do
     let name := (← t.constant part).name
     -- The checker names its own declarations like this, such as _pcc.predicate and _pcc.answer.
     if name.getRoot == `_pcc then throw s!"{name} is a name of the checker"
     if declared.contains name then throw s!"{name} is declared twice"
     if state.below.any (·.find? name |>.isSome) then throw s!"{name} is declared below this library already"
+    shaped := shaped || (shapeType? name).isSome
     declared := declared.insert name
-  return { state with declared, env := ← t.declare state.env row }
+  -- A type that a rule brings has the name of its shape, and a library can declare the same type for its
+  -- theorems. Such a name is good for nothing else. A library declares under it only types that have exactly
+  -- that shape, with their constructors, and the kernel derives the recursors. A model declares no such name.
+  if shaped && (types.isEmpty || state.below.isNone) then
+    throw <| "a name of a type by its shape is declared, and only a library declares such a name, for exactly that type"
+  let env ← t.declare state.env row
+  if shaped then
+    let first := (← t.constant types.head!).name
+    match (Family.find env first).map (·.certified) with
+    | some (Except.ok _) => pure ()
+    | some (Except.error reason) => throw reason
+    | none => throw s!"{first} is no type without universe parameters"
+  return { state with declared, env }
 
 private def step (state : State) (line : String) : Parse State := do
   let t := state.tables
@@ -237,11 +253,12 @@ def baseModules : Array Import := #[{module := `Init}, {module := `Std}]
 
 def base : IO Environment := importModules baseModules {}
 
-/-- Whether two environments mean the same by a constant, as far as `known` compares them. -/
-private def agree (a b : ConstantInfo) : Bool :=
-  a.levelParams == b.levelParams && bare a.type == bare b.type && match a, b with
-    | .defnInfo x, .defnInfo y => x.safety == y.safety && bare x.value == bare y.value
-    | .opaqueInfo x, .opaqueInfo y => x.isUnsafe == y.isUnsafe && bare x.value == bare y.value
+/-- Whether two environments mean the same by a constant, as far as `known` compares them. `own` rewrites the
+    terms of the first one before that, see `differs`. -/
+private def agree (a b : ConstantInfo) (own : Expr → Expr := id) : Bool :=
+  a.levelParams == b.levelParams && bare (own a.type) == bare b.type && match a, b with
+    | .defnInfo x, .defnInfo y => x.safety == y.safety && bare (own x.value) == bare y.value
+    | .opaqueInfo x, .opaqueInfo y => x.isUnsafe == y.isUnsafe && bare (own x.value) == bare y.value
     | .inductInfo x, .inductInfo y => x.numParams == y.numParams && x.ctors == y.ctors
     | .thmInfo _, .thmInfo _ | .axiomInfo _, .axiomInfo _ | .quotInfo _, .quotInfo _ | .ctorInfo _, .ctorInfo _
     | .recInfo _, .recInfo _ => true
@@ -249,11 +266,23 @@ private def agree (a b : ConstantInfo) : Bool :=
 
 /-- The first name that a model on the base declares otherwise than `ours` does. The checker has more than the
     base: the contract type of Bytecode and Lean itself. A model must not give one of those names another
-    meaning, as no model that is loaded beside them can. -/
-def differs (ours loaded : Kernel.Environment) (declared : NameSet) : Option Name :=
+    meaning, as no model that is loaded beside them can.
+
+    The checker gives no `own`. The tools of an author do: a library has the types that a rule brings under the
+    names of their shapes, and the author's sources have them under the author's names. `own` writes the names
+    of the shapes into a term of the author, and a declaration may agree with or without that. -/
+def differs (ours loaded : Kernel.Environment) (declared : NameSet) (own : Option (Expr → Expr) := none) : Option Name :=
   declared.toList.find? fun n => match ours.find? n, loaded.find? n with
-    | some a, some b => !agree a b
+    | some a, some b => !(agree a b || own.any (agree a b ·))
     | _, _ => false
+
+/-- The types by their shapes among these names, each as a row `t` of a rule would bring it. -/
+def shapesOf (env : Kernel.Environment) (declared : NameSet) : Array Brought :=
+  declared.foldl (init := #[]) fun found n => Id.run do
+    let some family := Family.find env n | return found
+    unless shapeType? n == some n && (family.types.head?.map (·.1)) == some n do return found
+    return found.push ⟨family.params, family.types.map fun (name, _, type, ctors) =>
+      ⟨name, type, ctors.map fun (ctor, type) => ⟨ctor, type⟩⟩⟩
 
 /- A model in several parts or a library is a layer. A layer that the kernel has checked can be kept as a compiled
    Lean module, so that a later check imports it and does not replay its text. The module of a model imports Init and
@@ -344,17 +373,12 @@ def loadOnBase (path : String) (limit budget : Nat) : IO (Kernel.Environment × 
 
     Returns the first name that the library declares otherwise than `ours` does, as `differs` finds it. The
     checker writes some terms by name, so no library may give a name that the checker has another meaning. -/
-def loadLibrary (ours below : Kernel.Environment) (library : Library) :
-    IO (Kernel.Environment × NameSet × Option Name) := do
+def loadLibrary (ours below : Kernel.Environment) (library : Library)
+    (own : Option (Array Brought → Expr → Expr) := none) : IO (Kernel.Environment × NameSet × Option Name) := do
   let loading ← IO.asTask (prio := .dedicated) do
     let (env, declared) ← load below library.path library.limit library.budget (rests := true) (added := true)
-    return (env, declared, differs ours env declared)
+    return (env, declared, differs ours env declared (own.map (· (shapesOf env declared))))
   IO.ofExcept (← IO.wait loading)
-
-/-- What a load added to the environment below it. The kernel has checked each of these declarations, and there
-    is no other way into the second stage of its map of constants. -/
-private def added (below env : Kernel.Environment) : Array ConstantInfo :=
-  env.constants.foldStage2 (fun found n info => if (below.find? n).isSome then found else found.push info) #[]
 
 /-- Write a layer as a module that imports the layer below it. Lean writes a file of another name and renames it,
     so no part of a module is ever at `out`. Returns whether the module is there. A check does not fail because
@@ -443,26 +467,40 @@ def Stack.shelve (ours : Kernel.Environment) (below : Stack) (library : Library)
 
 /-- A model in several parts with the libraries on it, as the tools of an author load them to see what a proof
     or a further library can name. `producer` has the author's compiled sources. Each layer must agree with them,
-    or the author would prove something about other definitions than the checker has. -/
-def Source.stack (source : Source) (producer : Kernel.Environment) : IO Kernel.Environment := do
+    or the author would prove something about other definitions than the checker has.
+
+    A library can declare types by their shapes, which the author's sources have under names of their own.
+    `own` gets such types and writes their names into a term of the author, see `differs`. They are returned
+    too, for all the libraries. -/
+def Source.stackWith (source : Source) (producer : Kernel.Environment)
+    (own : Option (Array Brought → Expr → Expr)) : IO (Kernel.Environment × Array Brought) := do
   let some (limit, budget) := source.large | throw <| IO.userError "expected a model in several parts"
   let other := fun (what pinned : String) (n : Name) =>
     IO.userError s!"The Lean source of the {what} differs from {pinned}. See {n}"
   let (model, declared, _) ← loadOnBase source.path limit budget
   if let some n := differs producer model declared then throw <| other "model" "the definitions that the rule pins" n
-  source.libraries.foldlM (init := model) fun below library => do
-    let (env, _, changed) ← loadLibrary producer below library
+  source.libraries.foldlM (init := (model, #[])) fun (below, shapes) library => do
+    let (env, declared, changed) ← loadLibrary producer below library (own.map fun own found => own (shapes ++ found))
     if let some n := changed then throw <| other "library" s!"the text of the library {library.cid}" n
-    return env
+    return (env, shapes ++ shapesOf env declared)
+
+def Source.stack (source : Source) (producer : Kernel.Environment) : IO Kernel.Environment :=
+  (·.1) <$> source.stackWith producer none
 
 /-- A rule may use only what its pinned definitions declare. Otherwise its CID would not fix its meaning.
     The base of a model in several parts belongs to them, because its manifest pins the Lean. -/
 def covers (declared : NameSet) (predicate : String) (base : Option Kernel.Environment := none) : IO Unit := do
-  let (_, rows) ← readTable predicate
-  let some terms := decode rows | throw <| IO.userError "invalid predicate table"
+  let (header, rows) ← readTable predicate
+  let typed := (header.splitOn " ").head? == some "predicate-v3"
+  let some (terms, brought) := decodeTyped rows (typed := typed) | throw <| IO.userError "invalid predicate table"
+  let own := brought.foldl (fun names row => row.types.foldl (·.insert ·.name) names) ({} : NameSet)
   for e in terms do
     if let some n := reference? e then
-      if let some base := base then
+      -- A type by its shape is no part of a model. The rule brings it in a row `t`, or cannot use it.
+      if let some type := shapeType? n then
+        unless own.contains type do
+          throw <| IO.userError s!"The rule uses {n}, and it does not bring the type {type}"
+      else if let some base := base then
         unless declared.contains n || (base.find? n).isSome do
           throw <| IO.userError s!"The rule uses {n}, but neither its model nor Init and Std of its Lean declare it"
       else unless declared.contains n do

@@ -137,6 +137,30 @@ The list is built from `List.cons` and `List.nil`, and `n` is the byte as a lite
 
 A rule about plain bytes takes scalar inputs like any other rule. It takes no `code:SLOT` input yet and cannot use or be a premise of a [linked proof](#compose-proofs). If your project has a model of its own, use `ByteArray` in a definition of the model file, so that the model declares what the bytes are written with.
 
+## Rules with types of their own
+
+A rule about plain bytes can use a structure or an inductive type that its own file declares. Its table then begins with `predicate-v3` and [brings the type](ipfs.md#rules-that-bring-types) under a name that is the SHA-256 of its shape.
+
+```lean
+structure Fits (code : ByteArray) (n : Nat) : Prop where
+  sized : code.size = n
+  small : n < 10
+
+def Three (code : ByteArray) : Prop := Fits code 3
+```
+
+The table has none of the names `Fits`, `mk`, `sized` and `small`. Another author who writes the same structure with other names gets the same table and the same CID. That holds for the term that Lean makes of your source. A tactic inside a rule can look at names while it makes one: `simp [Nat.add_comm]` puts summands in the order of their names, for example, so its proof differs after a renaming, and with it the table. This is so for every kind of rule table. Keep proofs out of the statement of a rule where you can. `lean-export --author` writes your names to `TABLE.names`, a file beside the table that is no part of the rule. A type with universe parameters cannot be brought yet, and types that refer to each other are named together, in the order in which you declare them.
+
+A proof of such a rule needs a [library](#proofs-with-a-library), and the file of the library declares the types once more, under any names. Write the library with `--for TABLE` before `--define-library`: your types that have the shapes of the rule's types are then written as those, with their constructors and recursors. In a proof, `Target.property` is the rule with your types, so a theorem about your own structure proves it.
+
+```sh
+ethotype lean-export --large Model.lean model.ndjson --author Three.lean three.expr
+ethotype lean-export --large Model.lean model.ndjson --for three.expr --define-library Lemmas.lean lemmas.ndjson Lemmas.fits
+ethotype lean-export --large Model.lean model.ndjson --library Lemmas.lean lemmas.ndjson three.expr runtime.hex Proof.lean proof.pcc
+```
+
+A library on such a library finds the types below it and needs no `--for` for them. If two of your types have the same shape, both are one type of the rule. `Target.property` then says for both of them the one whose name comes first in the alphabet, so a proof may have to build the other one anew.
+
 ## Proofs with a library
 
 A proof table holds 1 MiB. A proof about a real contract in a large model needs more: lemmas about the model, and definitions that only proofs use. They go into a [library](ipfs.md#libraries-of-theorems), which the proof names by its CID. A library is for a rule on a [model in several parts](ipfs.md#models-in-several-parts), and neither `ethotype.toml` nor `ethotype publish proof` writes one yet. The lower-level tools do, from trusted local sources:
@@ -212,6 +236,6 @@ From the full checkout, run `tools/test flow/author` with the [local demo depend
 
 ## Identity
 
-Each authored root is a DAG-CBOR map linking the selected model and a raw expression table. The table begins with `predicate-v1`, or with `predicate-v2` if the rule takes [plain bytes](#rules-about-plain-bytes). The label belongs to the catalog. Changing the label preserves the property CID and changes the catalog CID. To publish just one rule, run `ethotype publish property size-limit`. It returns the same CID as `ethotype id size-limit`. Two rules that produce different expression tables have different CIDs, even if they are mathematically equivalent.
+Each authored root is a DAG-CBOR map linking the selected model and a raw expression table. The table begins with `predicate-v1`, or with `predicate-v2` if the rule takes [plain bytes](#rules-about-plain-bytes), or with `predicate-v3` if it also [brings types](#rules-with-types-of-their-own). The label belongs to the catalog. Changing the label preserves the property CID and changes the catalog CID. To publish just one rule, run `ethotype publish property size-limit`. It returns the same CID as `ethotype id size-limit`. Two rules that produce different expression tables have different CIDs, even if they are mathematically equivalent.
 
 For a real example, see [RightToExit.lean](../examples/wallet-rules/RightToExit.lean). The time limit is part of the predicate. The wallet applies every predicate to the deployed bytes in exactly the same way. See [the assumptions shared by all rules](assumptions.md).

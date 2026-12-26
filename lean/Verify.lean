@@ -81,9 +81,11 @@ private def evaluateInputs (base : Kernel.Environment) (evaluator : Expr) (count
   throw <| IO.userError "evaluator did not reduce to a Boolean"
 
 /- What a proof has to prove about this contract, apart from an evaluator that it brings along: the rule, applied
-   to the contract. The kernel checks it on the model alone, before any library is read. A library declares only
-   names that are new, so it gives no name in the statement a meaning. The few names that the checker writes
-   around the statement are in the model or its base as well. -/
+   to the contract. The kernel checks it on the model alone, with the types that the rule brings, before any
+   library is read. A library declares only names that are new, so it gives no name of the model a meaning. A type
+   that the rule brings can be in a library too, and only as the same type, see `meet`. So no library gives a name
+   in the statement a meaning. The few names that the checker writes around the statement are in the model or
+   its base as well. -/
 private def fixStatement (model : Kernel.Environment) (policy : Expr) (count : Nat) : IO Unit := do
   let decl := Declaration.defnDecl {
     name := `_pcc.statement, levelParams := [], type := bindInputs count (mkSort .zero),
@@ -113,20 +115,22 @@ private def verify (base : Kernel.Environment) (shelf : Shelf) (args : List Stri
   let action :: predicate :: runtime :: digest :: path :: values := args
     | throw <| IO.userError "expected predicate, runtime, digest, proof and inputs"
   unless action == "verify" || action == "validate" || action == "prepare" do throw <| IO.userError "invalid operation"
-  let (rule, inputs) ← readPredicate base predicate
+  let read ← readRule base predicate
+  let (rule, inputs) := (read.term, read.inputs)
   if inputs.codes > 0 then throw <| IO.userError "code:SLOT requires link verification"
   let code ← readRuntime runtime (empty := inputs.bytes)
   -- A rule about plain bytes gets them as one closed term, and its proof names that term with `r`.
   let subject := if inputs.bytes then some (bytesTerm code) else none
   let data ← readEvidence path code digest (subject := subject) (library := shelf.libraries.getLast?.map (·.cid))
   let policy := mkApp rule (subject.getD (codeTerm code))
-  -- The rule and the statement are fixed on the model. Only now the libraries are read, and the proof is
-  -- checked with them. A proof-v2 has none and is checked on the model, as before.
-  let model := base
+  -- The rule and the statement are fixed on the model and the types that the rule brings. Only now the libraries
+  -- are read, on the model alone, and the types of the rule meet those of the libraries. The proof is checked
+  -- with all of that. A proof-v2 has no library and is checked on what the rule was read on, as before.
+  let model := read.env
   let base ← if shelf.libraries.isEmpty then pure model else do
     if action == "prepare" then throw <| IO.userError "A proof-v3 cannot be prepared yet"
     fixStatement model policy inputs.count
-    shelf.load
+    meet (← shelf.load) read
   if inputs.count == 0 then
     unless action != "prepare" && data.extra.isEmpty && values.isEmpty && (data.sign == "PASS" || data.sign == "FAIL") do
       throw <| IO.userError "unexpected inputs or proof type"
@@ -342,8 +346,10 @@ where
 -- `kept` are the modules of a model that came as data, if it has any.
 private def inspectPredicate (env : Environment) (model : Name) (kept : List Name) (path : String)
     (requested : Option Name) : IO Unit := do
-  let (predicate, _) ← readPredicate env.toKernelEnv path
-  let rule := match predicate with
+  let read ← readRule env.toKernelEnv path
+  -- The types that the rule brings are shown with it, so the printer knows them too.
+  let env := if read.brought.isEmpty then env else Environment.ofKernelEnv read.env
+  let rule := match read.term with
     | .lam _ type body info => Expr.lam `code type body info
     | e => e
   let opts := (default : Options).setBool `pp.funBinderTypes true |>.setBool `pp.privateNames true
@@ -355,6 +361,10 @@ private def inspectPredicate (env : Environment) (model : Name) (kept : List Nam
     return text ++ "\n\n-- The same with everything that the notation above leaves out\n"
       ++ (← PrettyPrinter.ppExprLegacy env {} {} explicit e).pretty 90
   let mut text ← render rule
+  for (types, _) in read.brought do
+    for type in types.types do
+      text := text ++ s!"\n\n-- A type that the rule brings, with {types.params} parameters\n{type.name} : {← render type.type}"
+      for ctor in type.ctors do text := text ++ s!"\n{ctor.name} : {← render ctor.type}"
   if let some expanded := expandModel? env (model :: kept) rule then
     text := text ++ "\n\n-- Unfolding the model definition\n" ++ (← render expanded)
   if let some name := requested then

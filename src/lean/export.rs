@@ -204,7 +204,17 @@ pub fn define_large(source: &Path, log: &mut Log, limit: Limit) -> Result<Vec<u8
 
 /// The text of a library: what these declarations of an author's file need, with the proofs of theorems. It leaves
 /// out what Init and Std, the model and the libraries below declare. `models::cut` makes the parts.
-pub fn define_library(own: Own, source: &Path, roots: &[&str], log: &mut Log, limit: Limit) -> Result<Vec<u8>> {
+///
+/// `rules` are the tables of rules that the library is for. The types that such a rule brings are written as the
+/// rule has them, under the names of their shapes, wherever the author's file uses types of its own with these shapes.
+pub fn define_library(
+    own: Own,
+    source: &Path,
+    roots: &[&str],
+    rules: &[Rule],
+    log: &mut Log,
+    limit: Limit,
+) -> Result<Vec<u8>> {
     let mut shop = Workshop::new(log, limit)?;
     let (mut sources, mut args) = shop.own(own)?;
     let (name, file) = model(&shop, source)?;
@@ -212,6 +222,9 @@ pub fn define_library(own: Own, source: &Path, roots: &[&str], log: &mut Log, li
     shop.compile(source, &sources)?;
     let program = shop.write("PccExport.lean", lean_source!("PccExport.lean"))?;
     let result = shop.path("library.ndjson");
+    for (at, rule) in rules.iter().enumerate() {
+        args.extend(["--for".into(), shop.write(&format!("rule-{at}.expr"), rule)?.into()]);
+    }
     args.extend(["library".into(), name.into(), result.clone().into()]);
     args.extend(roots.iter().map(OsString::from));
     shop.run(&program, &args)?;
@@ -226,6 +239,8 @@ pub struct Authored {
     pub own: bool,
     /// The rule as Lean prints it.
     pub text: String,
+    /// For a rule that brings types: the names of their shapes with what the author called them. No part of the rule.
+    pub names: Option<Vec<u8>>,
 }
 
 /// Compile Name.lean, which defines Name. inputs are the sources of its arguments.
@@ -248,7 +263,9 @@ pub fn author(source: &Path, inputs: &[String], own: Option<Own>, log: &mut Log,
     let table = read(&result, models::MAX_EXPR)?;
     let rule = Rule::plain(table.clone());
     let text = shop.check(check::Question::Inspect { rule: &rule, name: None }, definitions)?;
-    Ok(Authored { table, own: definitions.is_some(), text })
+    let names = shop.path("result.pcc.names");
+    let names = if inputs::typed(&table) && names.is_file() { Some(read(&names, models::MAX_EXPR)?) } else { None };
+    Ok(Authored { table, own: definitions.is_some(), text, names })
 }
 
 fn read(path: &Path, limit: usize) -> Result<Vec<u8>> {
@@ -275,8 +292,14 @@ fn premises(shop: &Workshop, rule: &Rule, components: &[(usize, Rule)]) -> Resul
 
 /// The module that a proof imports. It holds the rule and the exact runtime. The author's model takes the place of
 /// ExitModel, like in the verifier.
-fn target(model: &str, declarations: &str, arguments: usize, bytes: bool) -> String {
-    let import = if model.is_empty() { "ExitModel" } else { model };
+///
+/// `more` are further modules to import: the files of the author's libraries, for a rule that brings types. The
+/// rule is then stated with the author's types that have the shapes of those types, and such a file declares them.
+fn target(model: &str, more: &[&str], declarations: &str, arguments: usize, bytes: bool) -> String {
+    let mut import = String::from(if model.is_empty() { "ExitModel" } else { model });
+    for module in more {
+        let _ = write!(import, "\nimport {module}");
+    }
     // Plain bytes are one list with a term for each byte. Lean reads it to the depth that the verifier allows, and
     // does not compile it into a program, which no proof needs.
     let runtime = if bytes {
@@ -323,7 +346,9 @@ pub fn proof(
     need!(layers.is_empty() || !linked, "A proof that names a library cannot use premises yet");
     let (refs, declarations) = if linked { premises(&shop, rule, components)? } else { Default::default() };
     let arguments = 2 * paths.len() + scalars.len();
-    sources.push(shop.write("Target.lean", target(name, &declarations, arguments, bytes).as_bytes())?);
+    let libraries = own.filter(|_| inputs::typed(rule)).map(|own| own.libraries).unwrap_or_default();
+    let more: Vec<&str> = libraries.iter().filter_map(|(source, _)| module(source)).collect();
+    sources.push(shop.write("Target.lean", target(name, &more, &declarations, arguments, bytes).as_bytes())?);
     let proof = shop.copy(source, "Proof.lean")?;
     shop.compile(source, &sources)?;
     shop.compile_proof(&proof)?;
@@ -363,21 +388,28 @@ mod tests {
     #[test]
     fn generated_module() {
         assert_eq!(
-            target("", "", 0, false),
+            target("", &[], "", 0, false),
             "import Predicate\nimport Bytecode\nimport ExitModel\nnamespace Target\n\
              def runtime : Demo.Code := runtimeCode%\ndef property : Demo.Code → Prop := predicate% \nend Target\n"
         );
         assert_eq!(
-            target("Own", "def p0 : Demo.Code → Prop := premise% 0\n", 2, false),
+            target("Own", &[], "def p0 : Demo.Code → Prop := premise% 0\n", 2, false),
             "import Predicate\nimport Bytecode\nimport Own\nnamespace Target\n\
              def runtime : Demo.Code := runtimeCode%\ndef p0 : Demo.Code → Prop := premise% 0\n\
              def property : Demo.Code → Nat → Nat → Prop := predicate% Own\nend Target\n"
         );
         assert_eq!(
-            target("Own", "", 1, true),
+            target("Own", &[], "", 1, true),
             "import Predicate\nimport Bytecode\nimport Own\nnamespace Target\n\
              set_option maxRecDepth 8192 in\nnoncomputable def runtime : ByteArray := runtimeBytes%\n\
              def property : ByteArray → Nat → Prop := predicate% Own\nend Target\n"
+        );
+        // For a rule that brings types, the files of the libraries declare the author's types.
+        assert_eq!(
+            target("Own", &["Low", "Top"], "", 0, true),
+            "import Predicate\nimport Bytecode\nimport Own\nimport Low\nimport Top\nnamespace Target\n\
+             set_option maxRecDepth 8192 in\nnoncomputable def runtime : ByteArray := runtimeBytes%\n\
+             def property : ByteArray → Prop := predicate% Own\nend Target\n"
         );
     }
 

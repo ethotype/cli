@@ -7,6 +7,8 @@ pub const MAX_INPUTS: usize = 8;
 const CODE: &str = "predicate-v1";
 /// The first argument of such a rule is the contract as plain bytes, Lean's ByteArray.
 const BYTES: &str = "predicate-v2";
+/// Such a rule about plain bytes can bring types of its own, which its table declares before the term.
+const TYPED: &str = "predicate-v3";
 const MAX_HEADER: usize = CODE.len() + MAX_INPUTS * (6 + 79 * MAX_INPUTS);
 
 /// Encode the first line without a newline. Order determines argument order. Lean writes the other first word if
@@ -53,7 +55,7 @@ pub fn names(table: &[u8]) -> Result<Vec<String>> {
         .ok_or_else(|| invalid!("Missing or oversized predicate header"))?;
     let line = std::str::from_utf8(&table[..end]).map_err(|_| invalid!("Invalid predicate header"))?;
     let mut words = line.split(' ');
-    let version = words.next().filter(|word| [CODE, BYTES].contains(word));
+    let version = words.next().filter(|word| [CODE, BYTES, TYPED].contains(word));
     let version = version.ok_or_else(|| invalid!("Invalid predicate header"))?;
     let sources: Vec<String> = words.map(String::from).collect();
     need!(self::line(version, &sources)? == line.as_bytes(), "Invalid predicate header");
@@ -66,7 +68,12 @@ pub fn names(table: &[u8]) -> Result<Vec<String>> {
 
 /// Whether a rule takes the contract as plain bytes. Only for a table that `names` accepts.
 pub fn plain_bytes(table: &[u8]) -> bool {
-    table.starts_with(BYTES.as_bytes())
+    table.starts_with(BYTES.as_bytes()) || typed(table)
+}
+
+/// Whether a rule can bring types of its own. Only for a table that `names` accepts.
+pub fn typed(table: &[u8]) -> bool {
+    table.starts_with(TYPED.as_bytes())
 }
 
 /// Code paths form a prefix. Each expands to two Nat arguments. Returns the paths without code: and the scalars.
@@ -142,7 +149,7 @@ mod tests {
         ] {
             assert!(header(&list(bad)).is_err(), "{bad}");
         }
-        for bad in ["predicate-v1", "predicate-v3\n", "predicate-v1 \n", "predicate-v1  address\n", "x\n", "\n"] {
+        for bad in ["predicate-v1", "predicate-v4\n", "predicate-v1 \n", "predicate-v1  address\n", "x\n", "\n"] {
             assert!(names(bad.as_bytes()).is_err(), "{bad:?}");
         }
         let (paths, scalars) = split(&list("code:0 code:0/1 address"));
@@ -162,6 +169,20 @@ mod tests {
         let refused = names(b"predicate-v2 code:0 address\n").unwrap_err();
         assert_eq!(refused.text, "A rule about plain bytes cannot take code:SLOT inputs yet");
         for bad in ["predicate-v2", "predicate-v2 \n", "predicate-v2 storage:01\n", "predicate-v2 address address\n"] {
+            assert!(names(bad.as_bytes()).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_rule_with_types_of_its_own_is_about_plain_bytes() {
+        for (table, sources) in
+            [("predicate-v3\n", ""), ("predicate-v3 storage:7 wallet:owner\n", "storage:7 wallet:owner")]
+        {
+            assert_eq!(names(table.as_bytes()).unwrap(), list(sources));
+            assert!(plain_bytes(table.as_bytes()) && typed(table.as_bytes()));
+        }
+        assert!(!typed(b"predicate-v2\n") && !typed(b"predicate-v1\n"));
+        for bad in ["predicate-v3", "predicate-v3 \n", "predicate-v3 code:0\n", "predicate-v30\n"] {
             assert!(names(bad.as_bytes()).is_err(), "{bad:?}");
         }
     }

@@ -307,7 +307,7 @@ def budget(work, three):
     def refuse(_):
         done = run("lean-check", "--large", "eight.ndjson", "verify", "slowly.expr", "three.hex", "slower.pcc",
                    cwd=work, status=(2,))
-        assert "the kernel rejected again" in done.stderr and not done.stdout, done
+        assert "the kernel did not finish again" in done.stderr and "more steps than a check has" in done.stderr and not done.stdout, done
 
     with ThreadPoolExecutor(3) as pool:
         list(pool.map(lambda job: job[0](*job[1:]), [

@@ -158,7 +158,18 @@ fn export(args: &[String]) -> Result<i32> {
         definitions: Export { path: definitions, encoding: *encoding },
         libraries: &libraries,
     });
+    // The tables of the rules that a library is for, each after --for. Such a library has the types that these
+    // rules bring under the names of their shapes.
+    let mut rules = vec![];
+    let mut args = args;
+    while let [flag, path, rest @ ..] = args
+        && flag == "--for"
+    {
+        rules.push(path.as_str());
+        args = rest;
+    }
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    need!(rules.is_empty() || words.first() == Some(&"--define-library"), "{EXPORT}");
     let plain = libraries.is_empty();
     let (log, limit) = (&mut Log::Live, Limit::none());
     let (output, data, answer, marker) = match words[..] {
@@ -179,11 +190,17 @@ fn export(args: &[String]) -> Result<i32> {
                 return Err(invalid!("A library needs a model in several parts. Name it with --large before this"));
             };
             fresh(output)?;
-            (output, export::define_library(own, Path::new(source), roots, log, limit)?, None, false)
+            let rules = rules.iter().map(|path| rule(path)).collect::<Result<Vec<_>>>()?;
+            (output, export::define_library(own, Path::new(source), roots, &rules, log, limit)?, None, false)
         }
         ["--author", source, output, ..] if plain => {
             fresh(output)?;
+            fresh(&format!("{output}.names"))?;
             let found = export::author(Path::new(source), &args[3..], own, log, limit)?;
+            if let Some(names) = found.names {
+                // What the author called the types that the rule brings. The rule and its CID do not cover this.
+                sys::create_new(Path::new(&format!("{output}.names")), &names)?;
+            }
             (output, found.table, Some(found.text), found.own)
         }
         ["--link", path, code, source, output, ref rest @ ..]
@@ -313,6 +330,9 @@ mod tests {
             "lean-export --large a /dev/null --library a /dev/null --define-large a b",
             "lean-export --large a /dev/null --library a /dev/null --cut a b",
             "lean-export --cut-library a b",
+            // Only a library is for the proofs of a rule.
+            "lean-export --for /dev/null --author a b",
+            "lean-export --large a /dev/null --for /absent --define-library a b Root",
             "lean-export --cut-library /absent bafyreidatr7kwzwkvuopryeylioar2ww45g3tsb3f2optln2caix7fuuiu c",
             "lean-export --cut-library /dev/null bafyreidatr7kwzwkvuopryeylioar2ww45g3tsb3f2optln2caix7fuuiu c",
         ] {
