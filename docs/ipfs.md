@@ -230,7 +230,7 @@ A `proof-v2` names no library and is checked without one, as before. A rule on B
 
 ### Rules that bring types
 
-A table writes out every definition that a rule uses and its model lacks. A structure or an inductive type has no body that could be written out. So a rule about [plain bytes](authoring.md#rules-about-plain-bytes) that uses such a type of its own brings it: its table begins with `predicate-v3` and declares the type in a row `t`. Everything else is a `predicate-v2` table, and the root of the rule still links one model and one table.
+A table writes out every definition that a rule uses and its model lacks. A structure or an inductive type has no body that could be written out. So a rule about [plain bytes](authoring.md#rules-about-plain-bytes) that uses such a type of its own brings it: its table begins with `predicate-v3` and declares the type in a row `t`. Everything else is a `predicate-v2` table, and the root of the rule still links one model and one table. The table of [this rule](authoring.md#rules-with-types-of-their-own) begins like this:
 
 ```
 predicate-v3
@@ -240,9 +240,9 @@ s 0
 p 1 2
 p 0 3
 …
-c Rule.t220f4aa7d47767aeca747a4da34432f601ab1253ff4ab298966436547b9b8afb
+c Rule.te15f7d5560463563eec6030b642a1c423682b74789f120aa4f93788817341e6c
 …
-t 2 220f4aa7d47767aeca747a4da34432f601ab1253ff4ab298966436547b9b8afb 4 31
+t 2 e15f7d5560463563eec6030b642a1c423682b74789f120aa4f93788817341e6c 4 34
 …
 ```
 

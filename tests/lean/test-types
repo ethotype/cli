@@ -127,6 +127,70 @@ inductive Tree where
   | node : Nat → List Tree → Tree
 def Nested (code : ByteArray) : Prop := ∀ t : Tree, t = t ∨ code.size = 0
 """,
+    # Six more types: one with a parameter, one that is inside itself through that one and through a type of Lean,
+    # one with an index, one with a function to itself, one that holds a type, and a class. Then the same rule from
+    # an author with other names, who declares them in another order.
+    "Mixed": """import Plain
+structure Wrap (α : Type) where
+  inner : List α
+  size : Nat
+inductive Rose where
+  | mk : Wrap Rose → Option Rose → Rose
+inductive Vec (α : Type) : Nat → Type where
+  | nil : Vec α 0
+  | cons {n : Nat} (head : α) (tail : Vec α n) : Vec α (n + 1)
+inductive Tall where
+  | zero
+  | sup (f : Nat → Tall)
+structure Carrier where
+  α : Type
+  point : α
+  op : α → α → α
+class HasTop (α : Type) where
+  top : α
+instance : HasTop Nat := ⟨7⟩
+def Vec.toList {α : Type} {n : Nat} : Vec α n → List α
+  | .nil => []
+  | .cons a v => a :: v.toList
+def Tall.depth : Tall → Nat → Nat
+  | .zero, _ => 0
+  | .sup f, k => (f k).depth k + 1
+def Mixed (code : ByteArray) : Prop :=
+  (∀ v : Vec Nat 3, v.toList.length ≤ code.size + 3) ∧ (∀ r : Rose, ∃ w o, r = .mk w o) ∧
+  (∀ o : Tall, o.depth 2 = o.depth code.size ∨ True) ∧ (∀ c : Carrier, c.op c.point c.point = c.op c.point c.point) ∧
+  (HasTop.top : Nat) ≤ code.size + 7
+""",
+    "Bunt": """import Plain
+class ZZ (β : Type) where
+  oberst : β
+structure Traeger where
+  machs ::
+  T : Type
+  p : T
+  mal : T → T → T
+inductive Baum where
+  | null
+  | grenze (folge : Nat → Baum)
+inductive Reihe (β : Type) : Nat → Type where
+  | leer : Reihe β 0
+  | vorn {k : Nat} (kopf : β) (rest : Reihe β k) : Reihe β (k + 1)
+structure Huelle (β : Type) where
+  drin : List β
+  zahl : Nat
+inductive Strauss where
+  | bind (h : Huelle Strauss) (o : Option Strauss) : Strauss
+instance sieben : ZZ Nat := ⟨7⟩
+def Baum.tief : Baum → Nat → Nat
+  | .null, _ => 0
+  | .grenze g, k => (g k).tief k + 1
+def Reihe.alsListe {β : Type} {k : Nat} : Reihe β k → List β
+  | .leer => []
+  | .vorn a v => a :: v.alsListe
+def Bunt (b : ByteArray) : Prop :=
+  (∀ v : Reihe Nat 3, v.alsListe.length ≤ b.size + 3) ∧ (∀ r : Strauss, ∃ w o, r = .bind w o) ∧
+  (∀ o : Baum, o.tief 2 = o.tief b.size ∨ True) ∧ (∀ c : Traeger, c.mal c.p c.p = c.mal c.p c.p) ∧
+  (ZZ.oberst : Nat) ≤ b.size + 7
+""",
     # What a rule cannot bring: a type with universe parameters, and any type if the contract is no ByteArray.
     "Poly": """import Plain
 structure Box (α : Type u) where
@@ -501,7 +565,7 @@ def main(work):
     tool("lean-export", "--define-large", "Plain.lean", "plain.ndjson")
 
     # Rules. Their tables bring the types, and a file beside each table has what the author called them.
-    rules = ("Three", "Drei", "Tre", "Swapped", "Retyped", "Four", "Data", "Walk", "Mutual", "Nested", "Twins")
+    rules = ("Three", "Drei", "Tre", "Swapped", "Retyped", "Four", "Data", "Walk", "Mutual", "Nested", "Twins", "Mixed", "Bunt")
     shown = together(
         *((tool, "lean-export", *model, "--author", f"{name}.lean", f"{name}.expr") for name in rules),
         (tool, "lean-export", *model, "--author", "Owned.lean", "Owned.expr", "wallet:owner", "wallet:expected"),
@@ -517,6 +581,7 @@ def main(work):
     fits = brought["Three"][0][1][0][0]
     # The names of the author are in no table. The same rule is the same table, byte for byte.
     assert tables["Three"] == tables["Drei"] == tables["Tre"], "the table depends on the names of its author"
+    assert tables["Mixed"] == tables["Bunt"] and len(brought["Mixed"]) == 6, "the table depends on names or on an order"
     for word in (b"Fits", b"Small", b"sized", b"small", b"beides", b"Passt", b"Klein", b"Payment", b"amount", b"Path",
                  b"Even", b"Odd", b"Tree", b"node"):
         assert all(word not in table for table in tables.values()), word
@@ -526,7 +591,7 @@ def main(work):
     # Another rule with the same type brings it under the same name.
     assert brought["Four"] == brought["Three"] and tables["Four"] != tables["Three"]
     assert [len(types) for _, types in brought["Mutual"]] == [2] and len(brought["Walk"][0][1][0][2]) == 2
-    assert len({name for found in brought.values() for _, types in found for name, _, _ in types}) == 10
+    assert len({name for found in brought.values() for _, types in found for name, _, _ in types}) == 16
     # What the author called the types is in a file beside the table, for those who show the rule.
     display = {name: json.loads((work / f"{name}.expr.names").read_text()) for name in tables}
     assert display["Three"] == [{"name": fits, "type": "Fits", "constructors": ["Fits.mk"], "fields": [["sized", "small"]]}]
