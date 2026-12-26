@@ -34,7 +34,7 @@ flowchart TD
 
 The two implementations put the caller and the stored owner on the EVM stack in opposite orders. The same link theorem covers both. It quantifies over **any implementation runtime** for which the second claim holds.
 
-The property CID fixes the mathematical question and [how to observe its inputs](ethotype.toml). The first source, `code:1`, tells the wallet to read the code at the address stored in the proxy's slot 1. The two numbers passed to Lean are the exact byte length and the big-endian byte string as a natural number. Keeping the length preserves leading zeroes. The owner value comes from the **proxy**, because a delegate call executes against the caller's storage.
+The property CID fixes the mathematical question and [how to observe its inputs](ethotype.toml). The first source, `code:1`, tells the wallet to read the code at the address stored in the proxy's slot 1. The rule gets that code as a second `ByteArray`, after the code of the proxy. The owner value comes from the **proxy**, because a delegate call executes against the caller's storage.
 
 ## What happens when the code changes?
 

@@ -5,7 +5,7 @@ proxy's storage and balance. [This rule](OwnCodeOnly.lean) passes only for contr
 without the instructions for that, DELEGATECALL and CALLCODE. It also refuses accounts
 that delegate with EIP-7702. It covers all bytecode, not a list of known contracts.
 
-The rule needs a list of all instructions, which the installed definitions don't offer.
+The rule needs a list of all instructions, which Lean's own library doesn't offer.
 So it brings [its own](Opcodes.lean), and [ethotype.toml](ethotype.toml) names that file as
 the `model`. The definitions are published with the rule and are part of its CID. A wallet
 needs no update to check it.
@@ -26,4 +26,5 @@ ethotype check own-code-only proxy.hex         # FAIL
 The rule is strict. Compilers append data to the code, and the rule reads that data as
 instructions too, because a jump could lead there. So FAIL does not prove that a foreign
 call can happen. The first proof that `prove` writes lets Lean compute the answer. That works for
-contracts up to roughly 4,000 instructions. Larger ones need a proof in steps.
+contracts of every size up to the limit of 24,576 bytes, because the list is made in one pass
+over the bytes.
