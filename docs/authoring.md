@@ -159,7 +159,9 @@ ethotype lean-export --large Model.lean model.ndjson --for three.expr --define-l
 ethotype lean-export --large Model.lean model.ndjson --library Lemmas.lean lemmas.ndjson three.expr runtime.hex Proof.lean proof.pcc
 ```
 
-A library on such a library finds the types below it and needs no `--for` for them. If two of your types have the same shape, both are one type of the rule. `Target.property` then says for both of them the one whose name comes first in the alphabet, so a proof may have to build the other one anew.
+A library on such a library finds the types below it and needs no `--for` for them. A type that the model or a library below declares under its own name is never a type of the rule, even if it has the same shape.
+
+If two of your types have the same shape, both are one type of the rule. `Target.property` then says for both of them the one from the uppermost library, and of two in one file the one whose name comes first in the alphabet, so a proof may have to build the other one anew. If a type has a field of each of the two, and the rule goes on into both fields, no single name fits. Ethotype then asks you to declare one type for both in the library.
 
 ## Proofs with a library
 

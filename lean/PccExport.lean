@@ -237,7 +237,7 @@ def main (args : List String) : IO Unit := do
     brought := brought ++ found
   -- A library below can declare types under the names of their shapes too, for these rules or for others. The
   -- author's types with those shapes are written as them as well.
-  let own := fun found => PCC.renamed (PCC.ownTypes env (fun _ => false) (brought ++ found)).1
+  let own := fun loaded found => PCC.renamed (PCC.ownTypes env loaded (brought ++ found)).1
   let (below, lower, kind, start) ← match rests with
     | some source => do
       let (below, lower) ← source.stackWith env.toKernelEnv (some own)
@@ -251,7 +251,7 @@ def main (args : List String) : IO Unit := do
       match PCC.bring shapes types with
       | .ok (next, _) => shapes := next
       | .error reason => throw <| IO.userError s!"invalid type of a rule that this library is for: {reason}"
-  let shaped := (PCC.ownTypes env (fun n => base.contains n || (below.find? n).isSome) brought).1
+  let shaped := (PCC.ownTypes env below brought).1
   let listed := fun (found : NameMap NameSet) (n : Name) (info : ConstantInfo) => match info with
     | .recInfo v => v.all.foldl (fun found type => found.insert type ((found.find? type).getD {} |>.insert n)) found
     | _ => found

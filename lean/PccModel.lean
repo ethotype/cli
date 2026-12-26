@@ -276,13 +276,22 @@ def differs (ours loaded : Kernel.Environment) (declared : NameSet) (own : Optio
     | some a, some b => !(agree a b || own.any (agree a b ·))
     | _, _ => false
 
-/-- The types by their shapes among these names, each as a row `t` of a rule would bring it. -/
-def shapesOf (env : Kernel.Environment) (declared : NameSet) : Array Brought :=
-  declared.foldl (init := #[]) fun found n => Id.run do
-    let some family := Family.find env n | return found
-    unless shapeType? n == some n && (family.types.head?.map (·.1)) == some n do return found
-    return found.push ⟨family.params, family.types.map fun (name, _, type, ctors) =>
-      ⟨name, type, ctors.map fun (ctor, type) => ⟨ctor, type⟩⟩⟩
+/-- The types by their shapes among these names, each as a row `t` of a rule would bring it, and like those rows
+    each after the types that it uses. `ownTypes` needs them in this order, and the hashes have another one. -/
+partial def shapesOf (env : Kernel.Environment) (declared : NameSet) : Array Brought :=
+  (declared.foldl visit ({}, #[])).2
+where
+  visit (state : NameSet × Array Brought) (n : Name) : NameSet × Array Brought := Id.run do
+    unless declared.contains n && !state.1.contains n && shapeType? n == some n do return state
+    let some family := Family.find env n | return state
+    let types := family.types.map fun (name, _, type, ctors) =>
+      InductiveType.mk name type (ctors.map fun (ctor, type) => ⟨ctor, type⟩)
+    -- Types that are declared together are one row, whichever of them comes first here.
+    let mut state := (types.foldl (·.insert ·.name) state.1, state.2)
+    for term in types.flatMap fun type => type.type :: type.ctors.map (·.type) do
+      for used in term.getUsedConstants do
+        if let some type := shapeType? used then state := visit state type
+    return (state.1, state.2.push ⟨family.params, types⟩)
 
 /- A model in several parts or a library is a layer. A layer that the kernel has checked can be kept as a compiled
    Lean module, so that a later check imports it and does not replay its text. The module of a model imports Init and
@@ -374,10 +383,11 @@ def loadOnBase (path : String) (limit budget : Nat) : IO (Kernel.Environment × 
     Returns the first name that the library declares otherwise than `ours` does, as `differs` finds it. The
     checker writes some terms by name, so no library may give a name that the checker has another meaning. -/
 def loadLibrary (ours below : Kernel.Environment) (library : Library)
-    (own : Option (Array Brought → Expr → Expr) := none) : IO (Kernel.Environment × NameSet × Option Name) := do
+    (own : Option (Kernel.Environment → Array Brought → Expr → Expr) := none) :
+    IO (Kernel.Environment × NameSet × Option Name) := do
   let loading ← IO.asTask (prio := .dedicated) do
     let (env, declared) ← load below library.path library.limit library.budget (rests := true) (added := true)
-    return (env, declared, differs ours env declared (own.map (· (shapesOf env declared))))
+    return (env, declared, differs ours env declared (own.map (· env (shapesOf env declared))))
   IO.ofExcept (← IO.wait loading)
 
 /-- Write a layer as a module that imports the layer below it. Lean writes a file of another name and renames it,
@@ -470,17 +480,19 @@ def Stack.shelve (ours : Kernel.Environment) (below : Stack) (library : Library)
     or the author would prove something about other definitions than the checker has.
 
     A library can declare types by their shapes, which the author's sources have under names of their own.
-    `own` gets such types and writes their names into a term of the author, see `differs`. They are returned
-    too, for all the libraries. -/
+    `own` gets such types and writes their names into a term of the author, see `differs`. It also gets what the
+    checker has once the library is loaded: a type that is there under the author's name is not one of them, even
+    if it has the shape of one. The types by their shapes are returned too, for all the libraries. -/
 def Source.stackWith (source : Source) (producer : Kernel.Environment)
-    (own : Option (Array Brought → Expr → Expr)) : IO (Kernel.Environment × Array Brought) := do
+    (own : Option (Kernel.Environment → Array Brought → Expr → Expr)) : IO (Kernel.Environment × Array Brought) := do
   let some (limit, budget) := source.large | throw <| IO.userError "expected a model in several parts"
   let other := fun (what pinned : String) (n : Name) =>
     IO.userError s!"The Lean source of the {what} differs from {pinned}. See {n}"
   let (model, declared, _) ← loadOnBase source.path limit budget
   if let some n := differs producer model declared then throw <| other "model" "the definitions that the rule pins" n
   source.libraries.foldlM (init := (model, #[])) fun (below, shapes) library => do
-    let (env, declared, changed) ← loadLibrary producer below library (own.map fun own found => own (shapes ++ found))
+    let own := own.map fun own env found => own env (shapes ++ found)
+    let (env, declared, changed) ← loadLibrary producer below library own
     if let some n := changed then throw <| other "library" s!"the text of the library {library.cid}" n
     return (env, shapes ++ shapesOf env declared)
 
