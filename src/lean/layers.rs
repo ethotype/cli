@@ -217,24 +217,28 @@ const MOMENT: Duration = if cfg!(test) { Duration::from_millis(300) } else { Dur
 /// Remove one layer: its two files, and then its folder if that is empty. A check that replays this layer holds
 /// its lock, so nothing is removed then, and nothing if a check has kept or used the layer since it was listed.
 /// A check that reads the layer at this moment finds it whole or not at all, see `take`, and it has its own name
-/// of a module that it compared. Returns the bytes that are gone.
+/// of a module that it compared. Returns the bytes that are gone, also if another check has removed them.
 fn remove(layer: &Kept) -> u64 {
-    let Ok(Some(_lock)) = modules::lock_within(&layer.lock, MOMENT) else { return 0 };
-    if !modules::private(&layer.folder) || state(&layer.folder) != Some((layer.used, layer.size)) {
-        return 0;
+    let gone = || layer.size.saturating_sub(state(&layer.folder).map_or(0, |(_, left)| left));
+    let Ok(Some(_lock)) = modules::lock_within(&layer.lock, MOMENT) else { return gone() };
+    if modules::private(&layer.folder) && state(&layer.folder) == Some((layer.used, layer.size)) {
+        // Without its record no check takes the module.
+        let _ = fs::remove_file(layer.folder.join(RECORD));
+        let _ = fs::remove_file(layer.folder.join(MODULE));
+        let _ = fs::remove_dir(&layer.folder);
     }
-    // Without its record no check takes the module.
-    let _ = fs::remove_file(layer.folder.join(RECORD));
-    let _ = fs::remove_file(layer.folder.join(MODULE));
-    let _ = fs::remove_dir(&layer.folder);
-    layer.size.saturating_sub(state(&layer.folder).map_or(0, |(_, left)| left))
+    gone()
 }
 
 /// Remove the layers that no check has used for so long, and then those that were used least recently, until
 /// all that are left take at most so many bytes. This looks at the layers of every checker in the cache, also
 /// of versions that are not in use any more. Nothing here is an error for a check: what cannot be removed stays.
 fn trim(cache: &Path, now: SystemTime, unused: Duration, most: u64) {
-    let mut layers = stock(cache);
+    reduce(stock(cache), now, unused, most);
+}
+
+/// The same for the layers of a list. Other checks go on meanwhile, so it can be out of date.
+fn reduce(mut layers: Vec<Kept>, now: SystemTime, unused: Duration, most: u64) {
     layers.sort_by_key(|layer| layer.used);
     let mut total: u64 = layers.iter().map(|layer| layer.size).sum();
     for layer in &layers {
@@ -592,6 +596,47 @@ mod tests {
     }
 
     #[test]
+    fn a_layer_that_another_check_has_removed_takes_no_room() {
+        let (cache, checker, other) = two_checkers();
+        let (cache, checker, other) = (cache.path(), checker.as_path(), other.as_path());
+        let all = [MODEL, LIBRARY, UPPER];
+        let root = layers(checker);
+        // What two checks find when they start to tidy the same cache, the layer of the other checker being the
+        // oldest. There is room for three layers.
+        let listed = || {
+            check(checker, &all, &[], true);
+            check(other, &[MODEL], &[], true);
+            used(&layers(other).join(MODEL), SystemTime::now(), DAY);
+            let found = stock(cache);
+            assert_eq!(found.len(), 4);
+            found
+        };
+        let room = |layers: Vec<Kept>| reduce(layers, SystemTime::now(), UNUSED, 3 * SIZE);
+        // The first check has removed the oldest one. That is enough, so the second one removes nothing.
+        let found = listed();
+        room(stock(cache));
+        room(found);
+        assert_eq!((names(checker), names(other)), (cids(&[UPPER, MODEL, LIBRARY]), vec![]));
+        // The whole folder can be gone too, with the lock.
+        let found = listed();
+        fs::rename(layers(other), cache.join("aside")).unwrap();
+        room(found);
+        assert_eq!(names(checker), cids(&[UPPER, MODEL, LIBRARY]));
+        fs::rename(cache.join("aside"), layers(other)).unwrap();
+        // A layer that stays takes its room, whether a check holds its lock or has used it since. The next goes.
+        let found = listed();
+        let lock = modules::lock_within(&layers(other).join(format!("{MODEL}.lock")), Duration::ZERO).unwrap().unwrap();
+        room(found);
+        drop(lock);
+        assert_eq!((names(checker), names(other)), (cids(&[MODEL, LIBRARY]), cids(&[MODEL])));
+        let found = listed();
+        used(&layers(other).join(MODEL), SystemTime::now(), Duration::ZERO);
+        room(found);
+        assert_eq!((names(checker), names(other)), (cids(&[MODEL, LIBRARY]), cids(&[MODEL])));
+        assert!(!root.join(UPPER).exists());
+    }
+
+    #[test]
     fn only_whole_layers_that_nobody_writes_are_removed() {
         let (cache, checker, other) = two_checkers();
         let (cache, checker, other) = (cache.path(), checker.as_path(), other.as_path());
@@ -739,12 +784,12 @@ mod tests {
         used(&root.join(MODEL), later, Duration::ZERO);
         assert!(remove(model) == 0 && root.join(MODEL).join(MODULE).is_file());
         used(&root.join(MODEL), model.used, Duration::ZERO);
-        fs::write(root.join(MODEL).join(MODULE), "a longer module than before, of another check").unwrap();
+        fs::write(root.join(MODEL).join(MODULE), "a longer module than before, of another check".repeat(2)).unwrap();
         assert!(remove(model) == 0 && root.join(MODEL).join(MODULE).is_file());
         // A layer whose record is gone is half removed: no check takes it, and the next removal ends that.
         let upper = listed.iter().find(|layer| layer.folder == root.join(UPPER)).unwrap();
         fs::remove_file(root.join(UPPER).join(RECORD)).unwrap();
-        assert_eq!(remove(upper), 0);
+        assert_eq!((remove(upper), root.join(UPPER).join(MODULE).is_file()), (125, true));
         assert_eq!(check(checker, &[MODEL, LIBRARY, UPPER], &[], false), [None, None, None]);
         used(&root.join(UPPER), SystemTime::now(), 31 * DAY);
         trim(cache, SystemTime::now(), UNUSED, MOST);
