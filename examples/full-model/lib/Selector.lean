@@ -8,7 +8,8 @@ A dispatcher compiled by solc starts by putting the selector on the stack: the f
 bytes of the calldata as a number. Two instruction sequences do this.
 
 * Newer solc, for an EVM that has SHR:
-  `PUSH1 0 CALLDATALOAD PUSH1 0xe0 SHR`. See `word_shr`.
+  `PUSH1 0 CALLDATALOAD PUSH1 0xe0 SHR`. See `word_shr`, and `word_shr0` for the form with
+  PUSH0.
 * Older solc, and newer solc for an EVM without SHR:
   `PUSH1 0 CALLDATALOAD PUSH29 0100…00 SWAP1 DIV PUSH4 ffffffff AND`. See `word_div`.
 
@@ -72,7 +73,30 @@ theorem word_div {data sel : Bytes} (take : data.take 4 = sel) (four : sel.lengt
   rw [shifted, unit, mask]
   exact WordBits.U256.and_comm _ _
 
+/-- The selector word that solc 0.8 computes with `PUSH0 CALLDATALOAD PUSH1 0xe0 SHR`. -/
+theorem word_shr0 {data sel : Bytes} (take : data.take 4 = sel) (four : sel.length = 4)
+    (small : (Bytes.toU256 sel).toNat < 2 ^ 32) :
+    Bytes.toU256 (data.sliceD (Bytes.toU256 []).toNat 32 0) >>> (Bytes.toU256 [0xe0]).toNat =
+      Bytes.toU256 sel :=
+  word_shift take four small
+
+/-- Calldata that begins with a selector passes the test `CALLDATASIZE < 4`, also in the form
+with an ISZERO behind it. CALLDATASIZE is the length modulo 2^256, hence `size`. -/
+theorem size_not_short {data sel : Bytes} (size : data.length < 2 ^ 256)
+    (take : data.take 4 = sel) (four : sel.length = 4) :
+    ((Nat.toU256 data.length).ltCheck (Bytes.toU256 [0x04])).eqCheck 0 ≠ 0 := by
+  have long : 4 ≤ data.length := by
+    have length := congrArg List.length take
+    rw [four, List.length_take] at length
+    omega
+  rw [U256.ltCheck_eq_zero_of_toNat_le]
+  · decide +kernel
+  · rw [U256.toNat_toU256_of_lt size, show (Bytes.toU256 [0x04]).toNat = 4 from by decide +kernel]
+    exact long
+
 #print axioms word_shr
 #print axioms word_div
+#print axioms word_shr0
+#print axioms size_not_short
 
 end Selector
