@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -IB
 """What the table of a rule or a proof can hold: any field of a structure, and a match.
 
 A table names a field of a structure by its number. The kernel compares the number with the structure, so the
@@ -8,30 +8,30 @@ about the rule proves the table. The tool compiles such a proof once more withou
 that states the rule in its own words needs neither. A wrong proof stays refused.
 """
 from concurrent.futures import ThreadPoolExecutor
-import os
+from functools import partial
 from pathlib import Path
-import subprocess
-import tempfile
+import sys
 
-ROOT = Path(__file__).resolve().parents[2]
-ETHOTYPE = os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
+from checker import BYTES, c, eq, fun, main, proof, refl, size  # noqa: E402
+from formats import rule_table  # noqa: E402
+
 FIELDS = 12
 SOURCES = {
     # A structure with twelve fields. The last one holds the argument, and the others their own numbers.
-    "Wide": "import Bytecode\nnamespace Wide\nstructure Rec where\n"
-            + "".join(f"  f{i} : Nat\n" for i in range(FIELDS))
+    "Wide": "namespace Wide\nstructure Rec where\n" + "".join(f"  f{i} : Nat\n" for i in range(FIELDS))
             + f"def make (n : Nat) : Rec := ⟨{', '.join(map(str, range(FIELDS - 1)))}, n⟩\nend Wide\n",
-    "Field": "import Wide\ndef Field (code : Demo.Code) : Prop := (Wide.make code.size).f11 = 3\n",
+    "Field": "import Wide\ndef Field (code : ByteArray) : Prop := (Wide.make code.size).f11 = 3\n",
     "FieldProof": "import Target\ntheorem certificate : Target.property Target.runtime := by\n"
                   "  unfold Target.property\n  decide +kernel\n",
-    "Picked": "import Wide\ndef Picked (code : Demo.Code) : Prop :=\n"
+    "Picked": "import Wide\ndef Picked (code : ByteArray) : Prop :=\n"
               "  ∀ n : Nat, (match n with | 0 => code.size | _ + 1 => 3) = 3\n",
 }
 # The developer has the rule as its author wrote it, and a theorem about it for every code of three bytes.
 THEOREM = """import Target
-def Picked (code : Demo.Code) : Prop :=
+def Picked (code : ByteArray) : Prop :=
   ∀ n : Nat, (match n with | 0 => code.size | _ + 1 => 3) = 3
-theorem picked (code : Demo.Code) (h : code.size = 3) : Picked code := by
+theorem picked (code : ByteArray) (h : code.size = 3) : Picked code := by
   intro n
   cases n with
   | zero => exact h
@@ -46,81 +46,57 @@ PROOFS = {
     "Own": "theorem certificate : Picked Target.runtime := picked _ (by decide)\n",
 }
 NOTE = "accepted it without smart unfolding"
+THREE, TWO = bytes.fromhex("60f400"), bytes.fromhex("60f4")
 
 
-def together(*jobs):
-    with ThreadPoolExecutor(3) as pool:
-        return [job.result() for job in [pool.submit(*job) for job in jobs]]
-
-
-def field(table, number):
-    """The table with the field of this number in place of each use of Wide.Rec.f11, the function for the last
-    field. The rows keep their places, so every other row means what it did."""
-    head, *rows = table.split("\n")
-    function = rows.index("c Wide.Rec.f11")
-    uses = [i for i, row in enumerate(rows) if row.startswith(f"a {function} ")]
-    assert uses, table
-    for i in uses:
-        rows[i] = f"j Wide.Rec {number} {rows[i].split(' ')[2]}"
-    return "\n".join([head, *rows])
-
-
-def main(work):
+def suite(desk):
+    work = desk.work
     for name, text in SOURCES.items():
         (work / f"{name}.lean").write_text(text)
     for name, text in PROOFS.items():
         (work / f"{name}.lean").write_text(THEOREM + text)
-    (work / "three.hex").write_text("60f400")
-    (work / "two.hex").write_text("60f4")
+    (work / "three.hex").write_text(THREE.hex())
+    (work / "two.hex").write_text(TWO.hex())
     model = ("--model", "Wide.lean", "wide.ndjson")
 
     def tool(*args, status=0):
-        done = subprocess.run([ETHOTYPE, "lean-export", *args], cwd=work, capture_output=True, text=True, timeout=600)
-        assert done.returncode == status, (args, done.returncode, done.stdout[-500:], done.stderr[-1500:])
-        return done
+        return desk.run("lean-export", *args, status=status)
 
-    def refused(*args):
-        return tool(*args, status=2)
+    def together(*jobs):
+        with ThreadPoolExecutor(3) as pool:
+            return [job.result() for job in [pool.submit(*job) for job in jobs]]
 
-    def verify(rule, proof, code="three.hex"):
-        """The answer of the checker, or why it has none."""
-        done = subprocess.run([ETHOTYPE, "lean-check", "--model", "wide.ndjson", "verify", rule, code, proof],
-                              cwd=work, capture_output=True, text=True, timeout=600)
-        assert (done.returncode, done.stdout) in ((0, "PASS\n"), (1, "FAIL\n"), (2, "")), done
-        return done.stdout.strip() or done.stderr
+    def field(number):
+        """The field with this number, for the last field of a record that holds the size of the contract."""
+        return "j", "Wide.Rec", number, ("a", c("Wide.make"), size(("b", 0)))
 
     tool("--define", "Wide.lean", "wide.ndjson")
     together((tool, *model, "--author", "Field.lean", "field.expr"),
              (tool, *model, "--author", "Picked.lean", "picked.expr"))
     assert tool(*model, "field.expr", "three.hex", "FieldProof.lean", "field.pcc").stdout == "PASS\n"
-    table, proof = (work / "field.expr").read_text(), (work / "field.pcc").read_text()
-    assert "\nc Wide.Rec.f11\n" in table and "\nc Wide.Rec.f11\n" in proof and "\nj " not in table + proof
+    wide = (work / "wide.ndjson").read_bytes()
+    table, certificate = (work / "field.expr").read_bytes(), (work / "field.pcc").read_bytes()
+    assert b"\nc Wide.Rec.f11\n" in table and b"\nj " not in table + certificate, (table, certificate)
 
-    # The same rule and the same proof with the field by its number. Field 10 is another rule, which this proof
-    # does not prove, and the structure has no field 12. A number above 255 is no row of a table, also one that
-    # is 11 again for a reader that keeps 32 or 64 bits of it.
-    cases = {11: "PASS", 10: "kernel rejected proof", 12: "kernel rejected predicate",
-             255: "kernel rejected predicate", 256: "invalid predicate table", 2**32 + 11: "invalid predicate table",
-             2**64 + 11: "invalid predicate table", "011": "invalid predicate table"}
-    for number in cases:
-        (work / f"rule{number}.expr").write_text(field(table, number))
-    answers = together(*((verify, f"rule{number}.expr", "field.pcc") for number in cases))
-    wrong = [(number, answer) for (number, reason), answer in zip(cases.items(), answers)
-             if not (answer == reason == "PASS" or reason != "PASS" and reason in answer)]
-    assert not wrong, wrong
-    # A proof can name a field like that too.
-    proofs = {11: "PASS", 10: "kernel rejected proof", 12: "kernel rejected proof", 256: "invalid expression table",
-              2**32 + 11: "invalid expression table"}
-    for number in proofs:
-        (work / f"proof{number}.pcc").write_text(field(proof, number))
-    answers = together(*((verify, rule, f"proof{number}.pcc") for number in proofs
-                         for rule in ("field.expr", "rule11.expr")))
-    expected = [reason for reason in proofs.values() for _ in range(2)]
-    wrong = [(reason, answer) for reason, answer in zip(expected, answers)
-             if not (answer == reason == "PASS" or reason != "PASS" and reason in answer)]
-    assert not wrong, wrong
+    # The same rule with the field by its number. Field 10 is another rule, which no such proof proves, and the
+    # structure has no field 12. A number above 255 is no row of a table, also one that is 11 again for a reader
+    # that keeps 32 or 64 bits of it.
+    verify, cases, simple = partial(desk.verify, model=wide), [], proof(refl(("n", 3)), THREE)
+    rules = {11: "PASS", 10: "kernel rejected proof", 12: "kernel rejected rule", 255: "kernel rejected rule"}
+    rules |= dict.fromkeys((256, 2**32 + 11, 2**64 + 11, "011"), "invalid rule table")
+    for number, wanted in rules.items():
+        rule = rule_table(fun(BYTES, body=eq(field(number), ("n", 3))))
+        cases += [(f"field {number} of a rule", wanted, partial(verify, rule, THREE, data)) for data in (simple, certificate)]
+    # A proof can name a field like that too. Only the last field of the record for the contract is 3.
+    proofs = {11: "PASS", 10: "kernel rejected proof", 12: "kernel rejected proof"}
+    proofs |= dict.fromkeys((256, 2**32 + 11, "011"), "invalid proof table")
+    for number, wanted in proofs.items():
+        row = refl(("j", "Wide.Rec", number, ("a", c("Wide.make"), ("n", 3))))
+        for rule in (table, rule_table(fun(BYTES, body=eq(field(11), ("n", 3))))):
+            cases.append((f"field {number} of a proof", wanted, partial(verify, rule, THREE, proof(row, THREE))))
     # No such proof says anything about other bytes.
-    assert "invalid proof header" in verify("rule11.expr", "proof11.pcc", "two.hex")
+    cases.append(("another contract", "invalid proof header", partial(verify, table, TWO, simple)))
+    numbers = desk.expect(cases)
 
     # A rule with a match. Lean refuses the plain proof with a type mismatch, and the tool compiles it once more.
     plain, unfolded, own = together(*((tool, *model, "picked.expr", "three.hex", f"{name}.lean", f"{name.lower()}.pcc")
@@ -131,17 +107,16 @@ def main(work):
     assert NOTE not in unfolded.stderr + own.stderr, (unfolded.stderr, own.stderr)
     tables = [(work / f"{name.lower()}.pcc").read_bytes() for name in PROOFS]
     assert tables[1] == tables[2] and b"Nat.casesOn" in tables[0], tables
-    assert together(*((verify, "picked.expr", f"{name.lower()}.pcc") for name in PROOFS)) == ["PASS"] * 3
+    picked = (work / "picked.expr").read_bytes()
+    desk.expect([(f"proof {name}", "PASS", partial(verify, picked, THREE, data)) for name, data in zip(PROOFS, tables)])
     # A proof that proves nothing is refused both times, with what Lean said the first time, and writes nothing.
-    wrong = together(*((refused, *model, "picked.expr", "two.hex", f"{name}.lean", f"wrong-{name}.pcc")
+    wrong = together(*((partial(tool, status=2), *model, "picked.expr", "two.hex", f"{name}.lean", f"wrong-{name}.pcc")
                        for name in PROOFS))
     for name, done in zip(PROOFS, wrong):
         assert not done.stdout and NOTE not in done.stderr and not (work / f"wrong-{name}.pcc").exists(), (name, done)
     assert "ype mismatch" in wrong[0].stderr and "Target.property Target.runtime" in wrong[0].stderr, wrong[0].stderr
     assert "ype mismatch" not in wrong[1].stderr + wrong[2].stderr, (wrong[1].stderr, wrong[2].stderr)
-    print(f"{len(cases) + len(proofs)} numbers of a field and {2 * len(PROOFS)} proofs about a match had the right answer")
+    return f"{numbers} fields by their number and {2 * len(PROOFS)} proofs about a match had the right answer"
 
 
-if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as directory:
-        main(Path(directory).resolve())
+main(suite)
