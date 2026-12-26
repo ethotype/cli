@@ -132,7 +132,7 @@ took 19 minutes together on a shared machine with two threads, and no process us
 2.2 GB. They named the first three modules above and ten more, of which the proofs in the end needed
 one. The command above names what the modules here import and no more. It was not run from nothing:
 in the finished folder Lake found all of it built but `Blanc.Lift.AddressMask`. The folder has
-3.1 GB, 2.0 GB of it Mathlib. The toolchain has another 3.5 GB.
+3.1 GB, 2.0 GB of it Mathlib. The toolchain has another 3.3 GB.
 
 When a module here imports a Blanc module that the model build lacks, `build.py` compiles it from
 the model's own source into the output folder. With the model build used here these are
