@@ -226,6 +226,8 @@ pub mod fake {
         pub links: BTreeMap<(String, String), String>,
         /// How many times the service loses the block before it answers a read of a value.
         pub lost: Cell<u32>,
+        /// The same for a read of another contract at the block of the first one.
+        pub astray: Cell<u32>,
         /// How many blocks it has lost. A snapshot after that is of a newer block.
         pub newer: Cell<u32>,
         pub saved: Vec<(PathBuf, Vec<u8>)>,
@@ -309,6 +311,16 @@ pub mod fake {
 
         fn call(&self, text: String) {
             self.calls.borrow_mut().push(text);
+        }
+
+        /// Fail if the service still has a block to lose.
+        fn lose(&self, left: &Cell<u32>, method: &str) -> Result {
+            if left.get() == 0 {
+                return Ok(());
+            }
+            left.set(left.get() - 1);
+            self.newer.set(self.newer.get() + 1);
+            Err(Error::new(Kind::Behind, format!("{method} failed: hash is not currently canonical")))
         }
 
         fn key(snapshot: &Snapshot, source: &str) -> (String, String) {
@@ -412,11 +424,7 @@ pub mod fake {
         fn observe(&self, snapshot: &Snapshot, source: &str) -> Result<U256> {
             let key = Self::key(snapshot, source);
             self.call(format!("observe {} {source}", key.0));
-            if self.lost.get() > 0 {
-                self.lost.set(self.lost.get() - 1);
-                self.newer.set(self.newer.get() + 1);
-                return Err(Error::new(Kind::Behind, "eth_getStorageAt failed: hash is not currently canonical"));
-            }
+            self.lose(&self.lost, "eth_getStorageAt")?;
             self.values.get(&key).copied().ok_or_else(|| invalid!("Cannot observe {source}"))
         }
 
@@ -428,6 +436,7 @@ pub mod fake {
 
         fn at(&self, snapshot: &Snapshot, address: &str) -> Result<Snapshot> {
             self.call(format!("at {address}"));
+            self.lose(&self.astray, "eth_getCode")?;
             let mut found = self.contracts.get(address).cloned().ok_or_else(|| invalid!("Not deployed"))?;
             (found.block_hash, found.time) = (snapshot.block_hash.clone(), snapshot.time);
             Ok(found)

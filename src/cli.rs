@@ -194,7 +194,8 @@ struct Given<'a> {
     source: Option<&'a str>,
     wallet: &'a Wallet,
     proof: Option<&'a Proof>,
-    /// Whether other rules are answered at the same block, as in a check of a whole catalog.
+    /// Whether the block must stay the one that was read: other rules are answered at it, as in a check of a whole
+    /// catalog, or it is the second one already.
     shared: bool,
     /// The lists of notices about models that count for this rule.
     notices: Scope<'a>,
@@ -301,7 +302,7 @@ impl<'a> Question<'a> {
         let mut renewed = vec![];
         let observed = match observe(snapshots) {
             // The service lost the block between two reads. One answer never has values of two blocks, so
-            // everything is read again at the newest block, once. Rules that share a block stay at it.
+            // everything is read again at the newest block, once.
             Err(err) if err.kind == Kind::Behind && !self.given.shared => {
                 renewed = again(world, snapshots).ok_or(err)??;
                 observe(&renewed)?
@@ -419,16 +420,19 @@ impl<'a> Question<'a> {
 
 /// The same contracts at the block that is newest now. None for a contract that is not on a chain.
 fn again(world: &dyn World, snapshots: &[Snapshot]) -> Option<Result<Vec<Snapshot>>> {
-    let addresses = snapshots.iter().map(|snapshot| snapshot.address.clone()).collect::<Option<Vec<_>>>()?;
-    let (first, others) = addresses.split_first()?;
-    let read = || {
-        let mut found = vec![world.subject(&Target::Address(first.clone()))?];
-        for address in others {
-            found.push(world.at(&found[0], address)?);
-        }
-        Ok(found)
-    };
-    Some(read())
+    let targets = snapshots.iter().map(|snapshot| snapshot.address.clone().map(Target::Address));
+    let targets = targets.collect::<Option<Vec<_>>>()?;
+    let (first, others) = targets.split_first()?;
+    Some(world.subject(first).and_then(|first| together(world, first, others)))
+}
+
+/// The contracts of a batch, all at the block of the first one.
+fn together(world: &dyn World, first: Snapshot, others: &[Target]) -> Result<Vec<Snapshot>> {
+    let mut found = vec![first];
+    for target in others {
+        found.push(world.at(&found[0], &shown(target))?);
+    }
+    Ok(found)
 }
 
 /// Check one rule for one target.
@@ -470,12 +474,18 @@ fn check(
 /// Check one rule for several deployments of the same code.
 fn check_batch(world: &dyn World, prop: &str, local: Option<Rule>, targets: &[Target], given: Given) -> Result<i32> {
     need!(targets.len() <= MAX_BATCH, "A batch accepts at most 100 addresses");
-    let question = Question::new(world, prop, local, Given { reference: None, ..given })?;
+    let mut question = Question::new(world, prop, local, Given { reference: None, ..given })?;
     question.exact()?;
-    let mut snapshots = vec![world.subject(&targets[0])?];
-    for target in &targets[1..] {
-        snapshots.push(world.at(&snapshots[0], &shown(target))?);
-    }
+    let first = world.subject(&targets[0])?;
+    let snapshots = match together(world, first, &targets[1..]) {
+        // The service lost the block between two addresses. This is the one new start of a batch, so the block
+        // that is newest now stays.
+        Err(err) if err.kind == Kind::Behind => {
+            question.given.shared = true;
+            together(world, world.subject(&targets[0])?, &targets[1..])?
+        }
+        found => found?,
+    };
     let outcomes = question.verdicts(&snapshots, &mut Record::default())?;
     for (target, (_, line)) in targets.iter().zip(&outcomes) {
         world.print(&format!("{} {line}", shown(target)))?;
@@ -1640,6 +1650,44 @@ mod tests {
         assert!(lines[0].starts_with("a UNKNOWN source=ethereum eth_getStorageAt failed: hash is not"), "{out}");
         assert!(lines[1].starts_with("b PASS source=ethereum") && lines[1].contains(" block_hash=0xef5 "), "{out}");
         assert_eq!(reads(&world), [1, 0, 1]);
+    }
+
+    #[test]
+    fn a_batch_starts_again_once_wherever_the_block_is_lost() {
+        let mut world = Fake::new();
+        let prop = world.publish(&Rule::plain(TERM.replacen("v1", "v1 storage:0", 1)));
+        world.offer(&prop, b"\x01", &deflate(b"proof", 9));
+        let third = "0x3333333333333333333333333333333333333333";
+        for address in [FIRST, SECOND, third] {
+            contract(&mut world, address, b"\x01");
+            world.values.insert((address.into(), "storage:0".into()), 7.into());
+        }
+        // How often the service loses the block when it reads the code of another address, and a value.
+        let batch = |astray: u32, lost: u32| {
+            world.newer.take();
+            world.calls.take();
+            world.astray.set(astray);
+            world.lost.set(lost);
+            world.verdicts.replace([Pass].into());
+            let (status, out, _) = run(&world, &["check", &prop, FIRST, "--also", SECOND, "--also", third]);
+            let calls = world.calls.take();
+            let count = |word: &str| calls.iter().filter(|call| call.starts_with(word)).count();
+            (status, out, [count("subject"), count("at"), count("observe")])
+        };
+        // The code of the first address is read again too. The answer is about the newer block for all three.
+        let (status, out, reads) = batch(1, 0);
+        assert_eq!((status, out.matches(" block_hash=0xef1\n").count()), (0, 3), "{out}");
+        assert_eq!(reads, [2, 1 + 2, 3]);
+        // There is one new start in all, wherever the service loses the second block.
+        let (status, out, reads) = batch(2, 0);
+        assert_eq!((status, &out[..]), (2, "UNKNOWN eth_getCode failed: hash is not currently canonical\n"));
+        assert_eq!(reads, [2, 1 + 1, 0]);
+        let (status, out, reads) = batch(1, 1);
+        assert_eq!((status, &out[..]), (2, "UNKNOWN eth_getStorageAt failed: hash is not currently canonical\n"));
+        assert_eq!(reads, [2, 1 + 2, 1]);
+        let (status, out, reads) = batch(0, 1);
+        assert_eq!((status, out.matches(" block_hash=0xef1\n").count()), (0, 3), "{out}");
+        assert_eq!(reads, [2, 2 + 2, 1 + 3]);
     }
 
     #[test]
