@@ -9,10 +9,10 @@ private theorem delegate (slot amount : Option Nat)
   rfl
 
 -- No implementation address or byte sequence is baked into this theorem.
-theorem certificate (impl : Demo.Code)
+theorem certificate (impl : ByteArray)
     (hp : Target.p0 Target.runtime) (hi : Target.p1 impl)
     (owner expected : Nat) :
-    Target.property Target.runtime impl.size impl.bytes owner expected ↔
+    Target.property Target.runtime impl owner expected ↔
       evaluate owner expected = true := by
   constructor
   · intro h

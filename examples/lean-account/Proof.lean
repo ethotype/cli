@@ -8,4 +8,7 @@ def evaluate (impl count nonce verifier key bootloader expectedVerifier signer :
 theorem certificate (impl count nonce verifier key bootloader expectedVerifier signer : Nat) :
     Target.property Target.runtime impl count nonce verifier key bootloader expectedVerifier signer ↔
       evaluate impl count nonce verifier key bootloader expectedVerifier signer = true := by
-  simp [Target.property, Target.runtime, evaluate]
+  unfold Target.property
+  -- The kernel computes the size and the number of the bytes. The rest is about the inputs.
+  refine (and_iff_right (by decide +kernel)).trans ((and_iff_right (by decide +kernel)).trans ?_)
+  simp [evaluate]

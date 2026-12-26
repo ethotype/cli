@@ -1,10 +1,12 @@
-import Bytecode
+-- `width` bytes from place `pc` on, as one number, the first byte first.
+def ByteArray.read (code : ByteArray) (pc width : Nat) : Nat :=
+  ((code.data.toList.drop pc).take width).foldl (fun number byte => number * 256 + byte.toNat) 0
 
 -- Big-step semantics for one attempted payment to CALLER. The only terminal
 -- blocks are STOP and a CALL with empty data, all available gas, and value
 -- SELFBALANCE. Ignore call success and later execution by the recipient.
 -- Unsupported paths return none, distinct from a modeled zero payment.
-def payment (code : Demo.Code) (owner caller balance : Nat) : Option Nat :=
+def payment (code : ByteArray) (owner caller balance : Nat) : Option Nat :=
   let send (pc : Nat) :=
     -- PUSH0 × 4, SELFBALANCE, CALLER, GAS, CALL, STOP
     if code.size = pc + 9 ∧ code.read pc 9 = 0x5f5f5f5f47335af100 then some balance else none
@@ -17,6 +19,6 @@ def payment (code : Demo.Code) (owner caller balance : Nat) : Option Nat :=
     else none
   else none
 
-def Guarded (code : Demo.Code) : Prop :=
+def Guarded (code : ByteArray) : Prop :=
   ∀ owner caller balance,
     payment code owner caller balance = some (if caller = owner then balance else 0)
