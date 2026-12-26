@@ -17,42 +17,45 @@ open Jaune ExactTransfer
 
 /-- **exact-transfer**, with the fields of `Paid` and `Untouched` written out. -/
 def ExactTransferTerm (code : ByteArray) : Prop :=
-  ∃ base : B256, Reads code base ∧
-    ∀ (msg : Msg) (post : Devm) (_ : Exec 0 (initSevm msg) (initDevm msg) (.ok post)),
-      msg.code = code → Covered msg.benv.stat.fork →
-      msg.data.length < 2 ^ 256 → msg.data.take 4 = transfer →
+  ∃ base : U256, Reads code base ∧
+    ∀ (frame : Frame) (start : Frame.Running) (output : Bytes) (post : Frame.State)
+      (_ : Frame.Run start (.exit (.ok (.finished output post)))),
+      enter frame = .run start →
+      start.context.code = code → Covered start.context.block.fork →
+      start.context.calldata.length < 2 ^ 256 → start.context.calldata.take 4 = transfer →
       -- Paid: apart, same
-      ((sender base msg ≠ receiver base msg →
-          after msg post (sender base msg) + amount msg.data = before msg (sender base msg) ∧
-          (before msg (receiver base msg) + amount msg.data < 2 ^ 256 →
-            after msg post (receiver base msg) =
-              before msg (receiver base msg) + amount msg.data)) ∧
-        (sender base msg = receiver base msg →
-          amount msg.data ≤ before msg (sender base msg) ∧
-          after msg post (sender base msg) = before msg (sender base msg))) ∧
+      ((sender base start ≠ receiver base start →
+          after start post (sender base start) + amount start.context.calldata =
+            before start (sender base start) ∧
+          (before start (receiver base start) + amount start.context.calldata < 2 ^ 256 →
+            after start post (receiver base start) =
+              before start (receiver base start) + amount start.context.calldata)) ∧
+        (sender base start = receiver base start →
+          amount start.context.calldata ≤ before start (sender base start) ∧
+          after start post (sender base start) = before start (sender base start))) ∧
       -- Untouched: rest, foreign, accounts, transient, deletions
-      ((∀ key, key ≠ sender base msg → key ≠ receiver base msg →
-          post.getStorVal msg.currentTarget key =
-            (initDevm msg).getStorVal msg.currentTarget key) ∧
-        (∀ owner key, owner ≠ msg.currentTarget →
-          post.getStorVal owner key = (initDevm msg).getStorVal owner key) ∧
-        (∀ a, (post.getAcct a).nonce = ((initDevm msg).getAcct a).nonce ∧
-          (post.getAcct a).bal = ((initDevm msg).getAcct a).bal ∧
-          (post.getAcct a).code = ((initDevm msg).getAcct a).code) ∧
-        post.world.transientStorage = (initDevm msg).world.transientStorage ∧
-        post.accountsToDelete = (initDevm msg).accountsToDelete)
+      ((∀ key, key ≠ sender base start → key ≠ receiver base start →
+          post.storageValue start.context.recipient key =
+            start.state.storageValue start.context.recipient key) ∧
+        (∀ owner key, owner ≠ start.context.recipient →
+          post.storageValue owner key = start.state.storageValue owner key) ∧
+        (∀ a, (post.account a).nonce = (start.state.account a).nonce ∧
+          (post.account a).balance = (start.state.account a).balance ∧
+          (post.account a).code = (start.state.account a).code) ∧
+        post.world.transientStorage = start.state.world.transientStorage ∧
+        post.selfDestructs = start.state.selfDestructs)
 
 /-- The term and the rule say the same of every code. -/
 theorem exactTransferTerm_iff (code : ByteArray) : ExactTransferTerm code ↔ ExactTransfer code := by
   constructor
   · rintro ⟨base, reads, moves⟩
-    refine ⟨base, reads, fun msg post run code fork size selected => ?_⟩
+    refine ⟨base, reads, fun frame start output post run entered code fork size selected => ?_⟩
     obtain ⟨⟨apart, same⟩, rest, foreign, accounts, transient, deletions⟩ :=
-      moves msg post run code fork size selected
+      moves frame start output post run entered code fork size selected
     exact ⟨⟨apart, same⟩, ⟨rest, foreign, accounts, transient, deletions⟩⟩
   · rintro ⟨base, reads, moves⟩
-    refine ⟨base, reads, fun msg post run code fork size selected => ?_⟩
-    obtain ⟨paid, untouched⟩ := moves msg post run code fork size selected
+    refine ⟨base, reads, fun frame start output post run entered code fork size selected => ?_⟩
+    obtain ⟨paid, untouched⟩ := moves frame start output post run entered code fork size selected
     exact ⟨⟨paid.apart, paid.same⟩, untouched.rest, untouched.foreign, untouched.accounts,
       untouched.transient, untouched.deletions⟩
 

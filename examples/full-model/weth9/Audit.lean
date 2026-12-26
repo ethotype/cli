@@ -8,11 +8,14 @@ when it fails.
 -/
 
 -- The certificate and what Blanc's soundness theorems give for it.
--- `lift_sound` names `lift_sound_noStateGas` only inside its proof.
-#audit Weth9.cert_check Weth9.lifted Weth9.lifted_prefix through Blanc.Lift.lift_sound_noStateGas
+-- `lift_prefix_spine` names `node_prefix_spine` only inside its proof.
+#audit Weth9.cert_check Weth9.lifted Weth9.lifted_prefix through Blanc.Lift.node_prefix_spine
 
--- The theorem. `QuietTransfer.quiet_of_no_reach` names `reach_of_parentPrefix_noStateGas`
--- only inside its proof.
-#audit Weth9.quiet_transfer through Blanc.Lift.reach_of_parentPrefix_noStateGas
+-- The theorem. `Quiet.quiet_of_spine` names `lift_prefix_spine` only inside its proof.
+#audit Weth9.quiet_transfer through Blanc.Lift.node_prefix_spine
+
+-- The rule: what its statement refers to, and what its module imports.
+#audit QuietTransfer
+#imports rules.QuietTransfer
 
 #imports weth9.QuietTransfer

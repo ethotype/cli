@@ -1,4 +1,4 @@
-import Jaune.ExecChronology
+import Jaune.FrameRun.Views
 
 /-!
 # quiet-transfer
@@ -13,19 +13,22 @@ program, no certificate, no proof library, no particular token.
 
 What a reader needs from the model:
 
-* `Msg` is a message: the code to run, the calldata, caller, value, gas, the remaining call
-  depth, the static flag, the block and the world state.
-* `initSevm msg` and `initDevm msg` are the frame that the machine starts for a message: the
-  part that stays fixed while the frame runs, and the first machine state, with an empty
-  stack, no memory, no return data and the gas of the message. Every frame of the model that
-  runs code starts this way, for a transaction and for a call inside one.
-* `Exec pc s d out` is an execution of one frame: the code `s.code` runs from program counter
-  `pc` in state `d` and ends with `out`. `out` is `.ok` after STOP, RETURN or SELFDESTRUCT and
-  `.error` after REVERT or an exceptional halt.
-* `Evm.step` executes one instruction. Its answer is `.spawn` exactly when CALL, CALLCODE,
+* A `Frame` is a message with the state it is entered on: the code to run, the calldata,
+  caller, value, gas, the remaining call depth, the static flag, the block and the world
+  state.
+* `enter frame = .run start` says that the machine starts to run code for the frame, and
+  `start` is where: program counter 0, the context of the message, an empty stack, no memory,
+  no return data and the gas of the message. Every frame of the model that runs code starts
+  this way, for a transaction and for a call inside one. `start.context` is what the
+  instructions read of the message: `code`, `calldata`, `caller`, `block`.
+* `Frame.Run start (.exit out)` is an execution of one frame: the code runs from `start` and
+  ends with `out`. `out` is `.ok (.finished ..)` after STOP, RETURN or SELFDESTRUCT,
+  `.ok (.reverted ..)` after REVERT and `.ok (.halted ..)` after an exceptional halt.
+* `step` executes one instruction. Its answer is `.spawn` exactly when CALL, CALLCODE,
   DELEGATECALL, STATICCALL, CREATE or CREATE2 has passed its own checks and starts a message.
-* `Exec.rawNodes run` lists every point at which `Evm.step` was taken during the execution
-  `run`, in order, the points inside the frames below it included.
+* `Frame.Run.rawNodes run` lists every point at which `step` was taken during the execution
+  `run`, in order, the points inside the frames below it included. A point is a
+  `Frame.Run.Node`, and `n.start` is the program counter, the context and the state there.
 -/
 
 open Jaune
@@ -50,15 +53,16 @@ def Covered (fork : Fork) : Prop :=
 
 /-- At this point of an execution the instruction starts a message: a call of any kind or a
 creation, to any address, with or without value. -/
-def Calls (n : Exec.Deriv) : Prop :=
-  ∃ frame resume pc, Evm.step ⟨n.pc, n.sevm, n.devm⟩ = .spawn frame resume pc
+def Calls (n : Frame.Run.Node) : Prop :=
+  ∃ child pending pc, step n.start = .ok (.spawn child pending pc)
 
 end QuietTransfer
 
 open QuietTransfer in
-/-- **quiet-transfer.** Take any message that runs `code` and whose calldata begins with the
-selector of `transfer` or of `transferFrom`. Take any execution of the frame that the machine
-starts for it, whatever its outcome. Then no instruction of that execution starts a message.
+/-- **quiet-transfer.** Take any frame that the machine starts to run for a message, with
+`code` as its code and with calldata that begins with the selector of `transfer` or of
+`transferFrom`. Take any execution of that frame, whatever its outcome. Then no instruction of
+that execution starts a message.
 
 Caller, value, gas, depth, static or not, the account the code runs for, the world state and
 the block are arbitrary.
@@ -67,7 +71,9 @@ The calldata is shorter than 2^256 bytes, as all calldata is. The model's CALLDA
 wraps at 2^256, so without this bound a message that cannot exist could reach the code path
 for calldata shorter than four bytes. -/
 def QuietTransfer (code : ByteArray) : Prop :=
-  ∀ (msg : Msg) (out : Execution) (run : Exec 0 (initSevm msg) (initDevm msg) out),
-    msg.code = code → Covered msg.benv.stat.fork →
-    msg.data.length < 2 ^ 256 → Selected msg.data →
-    ∀ n ∈ Exec.rawNodes run, ¬ Calls n
+  ∀ (frame : Frame) (start : Frame.Running) (out : Except Fault Frame.Exit)
+    (run : Frame.Run start (.exit out)),
+    enter frame = .run start →
+    start.context.code = code → Covered start.context.block.fork →
+    start.context.calldata.length < 2 ^ 256 → Selected start.context.calldata →
+    ∀ n ∈ Frame.Run.rawNodes run, ¬ Calls n

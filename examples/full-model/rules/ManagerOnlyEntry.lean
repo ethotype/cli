@@ -1,4 +1,4 @@
-import Jaune.ExecChronology
+import Jaune.FrameRun.Views
 
 /-!
 # manager-only-entry
@@ -14,19 +14,20 @@ program, no certificate, no proof library, no particular hook.
 
 What a reader needs from the model:
 
-* `Msg` is a message: the code to run, the calldata, caller, value, gas, the remaining call
-  depth, the static flag, the block and the world state.
-* `initSevm msg` and `initDevm msg` are the frame that the machine starts for a message: the
-  part that stays fixed while the frame runs, and the first machine state, with an empty
-  stack, no memory, no return data and the gas of the message. Every frame of the model that
-  runs code starts this way, for a transaction and for a call inside one.
-* `Exec pc s d out` is an execution of one frame: the code `s.code` runs from program counter
-  `pc` in state `d` and ends with `out`. `out` is `.ok` after STOP, RETURN or SELFDESTRUCT,
-  and after the last byte of the code, which the model reads as STOP. `out` is `.error` after
-  REVERT and after an exceptional halt: no gas, a bad jump, an undefined instruction, a
-  write in a static frame.
-* `msg.caller` is what the instruction CALLER reads in the frame. `Adr.toNat` is an address
-  as a number below 2^160.
+* A `Frame` is a message with the state it is entered on: the code to run, the calldata,
+  caller, value, gas, the remaining call depth, the static flag, the block and the world
+  state.
+* `enter frame = .run start` says that the machine starts to run code for the frame, and
+  `start` is where: program counter 0, the context of the message, an empty stack, no memory,
+  no return data and the gas of the message. Every frame of the model that runs code starts
+  this way, for a transaction and for a call inside one.
+* `Frame.Run start (.exit out)` is an execution of one frame: the code `start.context.code`
+  runs from `start` and ends with `out`. `out` is `.ok (.finished output post)` after STOP,
+  RETURN or SELFDESTRUCT, and after the last byte of the code, which the model reads as STOP.
+  It is `.ok (.reverted ..)` after REVERT and `.ok (.halted ..)` after an exceptional halt:
+  no gas, a bad jump, an undefined instruction, a write in a static frame.
+* `start.context.caller` is what the instruction CALLER reads in the frame. `Address.toNat`
+  is an address as a number below 2^160.
 -/
 
 open Jaune
@@ -82,10 +83,10 @@ def Covered (fork : Fork) : Prop :=
 end ManagerOnlyEntry
 
 open ManagerOnlyEntry in
-/-- **manager-only-entry.** Take any message that runs `code` and whose calldata begins with
-the selector of one of the ten callbacks. Take any execution of the frame that the machine
-starts for it and that ends without an error: with STOP, RETURN or SELFDESTRUCT. Then the
-caller of the message is the address `manager`.
+/-- **manager-only-entry.** Take any frame that the machine starts to run for a message, with
+`code` as its code and with calldata that begins with the selector of one of the ten
+callbacks. Take any execution of that frame that ends without an error: with STOP, RETURN or
+SELFDESTRUCT. Then the caller of the message is the address `manager`.
 
 `manager` is the pool manager as a number. A number of 2^160 or more is no address: the rule
 then holds only for code whose callbacks never succeed.
@@ -98,10 +99,12 @@ The calldata is shorter than 2^256 bytes, as all calldata is. The model's CALLDA
 wraps at 2^256, so without this bound a message that cannot exist could reach the code path
 for empty calldata, which in many hooks accepts ether from anyone. -/
 def ManagerOnlyEntry (code : ByteArray) (manager : Nat) : Prop :=
-  ∀ (msg : Msg) (post : Devm) (_ : Exec 0 (initSevm msg) (initDevm msg) (.ok post)),
-    msg.code = code → Covered msg.benv.stat.fork →
-    msg.data.length < 2 ^ 256 → Selected msg.data →
-    msg.caller.toNat = manager
+  ∀ (frame : Frame) (start : Frame.Running) (output : Bytes) (post : Frame.State)
+    (_ : Frame.Run start (.exit (.ok (.finished output post)))),
+    enter frame = .run start →
+    start.context.code = code → Covered start.context.block.fork →
+    start.context.calldata.length < 2 ^ 256 → Selected start.context.calldata →
+    start.context.caller.toNat = manager
 
 /-- Uniswap v4's pool manager on Ethereum mainnet,
 `0x000000000004444c5dc75cB358380D2e3dE08A90`. -/
