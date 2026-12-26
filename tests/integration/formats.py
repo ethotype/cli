@@ -165,3 +165,65 @@ def save_copy(folder, name, table, blocks=None, model=None):
     }.items():
         (folder / file).write_bytes(data)
     return key
+
+
+# The fields of each kind of row that are numbers of earlier rows. A row `t` is in no proof.
+REFERENCES = {"a": (0, 1), "l": (0, 1), "p": (0, 1), "d": (0, 1, 2), "j": (2,), "b": (), "c": (), "n": (), "r": (), "s": ()}
+
+
+class Table:
+    """The rows of a proof, written by hand. Each row is known by its number."""
+
+    def __init__(self):
+        self.rows = []
+
+    def add(self, *fields):
+        self.rows.append(" ".join(map(str, fields)))
+        return len(self.rows) - 1
+
+    def paste(self, table):
+        """Add all rows of a rule or a proof. Returns what to add to a row number of that table."""
+        start = len(self.rows)
+        for row in table.decode().split("\n")[1:-1]:
+            kind, *fields = row.split(" ")
+            self.add(kind, *(int(field) + start if i in REFERENCES[kind] else field for i, field in enumerate(fields)))
+        return start
+
+    def apply(self, term, *args):
+        for arg in args:
+            term = self.add("a", term, arg)
+        return term
+
+    def inputs(self, count, above=0):
+        """The inputs as a term sees them that is below this many further binders. The last input is the nearest."""
+        return [self.add("b", i + above) for i in reversed(range(count))]
+
+    def proof(self, code, sign, last, test=None, library=None):
+        """The table as a proof of this contract. Its proof is the row last, which is written once more at the end."""
+        return "\n".join([proof_head(code, sign, test, library), *self.rows, self.rows[last]]).encode() + b"\n"
+
+
+def proof_head(code, sign, test=None, library=None):
+    """The first line of a proof. The sign is PASS or FAIL without inputs, and EVAL or IF with inputs. Then test is
+    the row of the evaluator. A proof-v3 names a library after the contract."""
+    return " ".join(["proof-v3" if library else "proof-v2", sign, str(len(code)), sha256(code).hexdigest(),
+                     *([library] if library else []), *([] if test is None else [str(test)])])
+
+
+def claim(table, sign, rule, test, count):
+    """Add what a proof with an evaluator proves for all inputs, and return its row.
+
+    EVAL: the rule holds exactly if the test is true. IF: if the test is true, the rule holds. rule is the row of the
+    rule applied to the contract, and test that of the evaluator. The arrow of the second claim binds a variable
+    too, so the inputs of the rule are one binder further away there.
+    """
+    nat = table.add("c", "Nat")
+    true = table.apply(table.add("c", "Eq", 1), table.add("c", "Bool"), table.apply(test, *table.inputs(count)),
+                       table.add("c", "Bool.true"))
+    if sign == "EVAL":
+        body = table.apply(table.add("c", "Iff"), table.apply(rule, *table.inputs(count)), true)
+    else:
+        body = table.add("p", true, table.apply(rule, *table.inputs(count, above=1)))
+    for _ in range(count):
+        body = table.add("p", nat, body)
+    return body

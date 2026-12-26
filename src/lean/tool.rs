@@ -12,7 +12,7 @@ use crate::{
     error::Result,
     identity, invalid,
     models::{self, Encoding, Export, Layer, Library, Rule},
-    need, sys, verifier,
+    need, proving, sys, verifier,
 };
 use std::{
     path::{Path, PathBuf},
@@ -225,6 +225,9 @@ fn export(args: &[String]) -> Result<i32> {
             let rule = rule(path)?;
             let code = runtime(&rule, code)?;
             let (table, answer) = export::proof(&rule, &code, Path::new(source), &[], own, log, limit)?;
+            if let Some(text) = proving::answers(&table) {
+                sys::progress(text);
+            }
             (output, table, Some(answer), false)
         }
         _ => return Err(invalid!("{EXPORT}")),

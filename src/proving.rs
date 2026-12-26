@@ -63,7 +63,22 @@ fn compile(
         "Composition differs from the requested properties"
     );
     need!((1..=composition::MAX_PROOF).contains(&raw.len()), "Empty proof or proof exceeds 1 MiB");
+    if let Some(text) = answers(&raw) {
+        progress(text);
+    }
     Ok((code, models::deflate(&raw, 6)))
+}
+
+/// What wallets get from this proof of a rule with inputs. Nothing about any other proof.
+pub fn answers(raw: &[u8]) -> Option<&'static str> {
+    if composition::one_way(raw) {
+        return Some(
+            "This is a one-way proof. Wallets get PASS from it for the inputs that evaluate accepts, UNKNOWN for all \
+             others, and never FAIL.",
+        );
+    }
+    let both = raw.starts_with(b"proof-v2 EVAL ") || raw.starts_with(b"proof-v3 EVAL ");
+    both.then_some("This proof decides the rule for all inputs. Wallets get PASS or FAIL from it.")
 }
 
 /// bytes: the rule takes plain bytes. Then the runtime is a list with a term for each byte, which the first proof
@@ -90,6 +105,8 @@ theorem certificate : {}Target.property Target.runtime := by
 
 -- Inputs in order: {}
 -- Replace this evaluator and its proof if the rule needs more than computation.
+-- A proof of only evaluate {args} = true → Target.property Target.runtime {args} is accepted too.
+-- From that one-way proof wallets get PASS or UNKNOWN, and never FAIL.
 {}def evaluate ({args} : Nat) : Bool :=
   @decide (Target.property Target.runtime {args}) (by unfold Target.property; infer_instance)
 
@@ -457,11 +474,26 @@ mod tests {
         let starter = fs::read_to_string(desk.path("SizeLimit.proof.lean")).unwrap();
         assert!(starter.contains("-- Inputs in order: storage:0, wallet:owner\n"));
         assert!(starter.contains("def evaluate (x0 x1 : Nat)"));
+        assert!(starter.contains("evaluate x0 x1 = true → Target.property Target.runtime x0 x1 is accepted too.\n"));
         assert!(custom.is_file() && !desk.out().exists());
         assert!(text.ends_with("\nethotype check size-limit ADDRESS --input owner=VALUE"), "{text}");
         let custom = elsewhere.path().join("p.pcc");
         let text = desk.prove(&rule, None, Some(&custom), &mut |_, _, _, _| Ok(PASS.into())).unwrap();
         assert!(text.ends_with(&format!(" --proof {}", custom.display())), "{text}");
+    }
+
+    #[test]
+    fn what_wallets_get_from_a_proof_with_inputs() {
+        for version in ["proof-v2", "proof-v3"] {
+            let answers = |sign: &str| answers(format!("{version} {sign} 2 0123 7\n").as_bytes());
+            let one_way = answers("IF").unwrap();
+            assert!(
+                one_way.starts_with("This is a one-way proof.") && one_way.ends_with("and never FAIL."),
+                "{one_way}"
+            );
+            assert!(answers("EVAL").unwrap().ends_with("Wallets get PASS or FAIL from it."));
+            assert_eq!(["PASS", "FAIL", "LINK", "IFF", ""].map(answers), [None; 5]);
+        }
     }
 
     #[test]

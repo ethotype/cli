@@ -17,20 +17,29 @@ private def certificate (env : Environment) (inputs : PCC.Inputs) (refs : List S
       throw <| IO.userError "evaluate must take each scalar input and return Bool"
     pure (some (mkConst `evaluate))
   else pure none
-  let (sign, goal) ← if !refs.isEmpty then do
+  let goals ← if !refs.isEmpty then do
     let ids ← PCC.premiseIndices refs inputs.codes
     let premises := (List.range refs.length).map fun i => mkConst (Name.str `Target s!"p{i}")
     let goal ← PCC.linkGoal (mkConst `Target.property) (mkConst `Target.runtime)
       inputs premises ids evaluator
-    pure ("LINK", goal)
+    pure [("LINK", goal)]
   else if let some f := evaluator then
-    pure ("EVAL", PCC.evaluationGoal target f inputs.count)
+    -- The equivalence, or only the direction that a PASS needs.
+    pure [("EVAL", PCC.evaluationGoal target f inputs.count), ("IF", PCC.oneWayGoal target f inputs.count)]
   else if info.type.isAppOf `Not then
-    pure ("FAIL", mkApp (mkConst `Not) target)
-  else pure ("PASS", target)
-  unless info.levelParams.isEmpty && (Kernel.isDefEq env {} info.type goal).toOption == some true do
-    throw <| IO.userError "certificate does not prove the selected goal"
-  return (sign, mkConst `certificate)
+    pure [("FAIL", mkApp (mkConst `Not) target)]
+  else pure [("PASS", target)]
+  let proves := fun (goal : Expr) =>
+    info.levelParams.isEmpty && (Kernel.isDefEq env {} info.type goal).toOption == some true
+  if let some (sign, _) := goals.find? (proves ·.2) then return (sign, mkConst `certificate)
+  if goals.length == 1 then
+    let hint := if refs.isEmpty || evaluator.isNone then ""
+      else ". A linked proof with inputs proves the equivalence and never only one direction"
+    throw <| IO.userError s!"certificate does not prove the selected goal{hint}"
+  let args := String.join ((List.range inputs.count).map (s!" x{·}"))
+  let (rule, test) := (s!"Target.property Target.runtime{args}", s!"evaluate{args} = true")
+  throw <| IO.userError <| "certificate has neither of the two forms for a rule with inputs. For all inputs, prove\n" ++
+    s!"  {rule} ↔ {test}\nor, for a one-way proof that covers only the inputs with {test},\n  {test} → {rule}"
 
 -- `start` has the types that the rule brings: their rows in the table of a rule, and their names for a proof.
 private def write (base env : Environment) (header : String) (term : Expr) (path : String)

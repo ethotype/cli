@@ -442,6 +442,12 @@ PROOFS = {
                         "theorem certificate (owner expected : Nat) :\n"
                         "    Target.property Target.runtime owner expected ↔ evaluate owner expected = true :=\n"
                         "  Lib.held _ (by decide) owner expected\n"),
+    # A one-way proof, for owners below 100.
+    "Some": ("Lemmas", "def evaluate (owner expected : Nat) : Bool := Lib.same owner expected && decide (owner < 100)\n"
+                       "theorem certificate (owner expected : Nat) :\n"
+                       "    evaluate owner expected = true → Target.property Target.runtime owner expected := by\n"
+                       "  intro h\n  rw [evaluate, Bool.and_eq_true] at h\n"
+                       "  exact (Lib.held _ (by decide) owner expected).mpr h.1\n"),
     "Paid": ("Pay", "theorem certificate : Target.property Target.runtime := Pay.fair _\n"),
     "Walked": ("Way", "theorem certificate : Target.property Target.runtime := Way.walk _\n"),
     "Paired": ("Par", "theorem certificate : Target.property Target.runtime := Par.three _ (by decide)\n"),
@@ -482,6 +488,10 @@ def run(*args, cwd, status=(0,), settings=None, program=(ETHOTYPE,)):
     done = subprocess.run([*program, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=600)
     assert done.returncode in status, (args, done.returncode, done.stdout[-500:], done.stderr[-1500:])
     return done
+
+
+# What a wallet reads if a one-way proof does not cover its values.
+OPEN = "The supplied proof covers only some inputs, and not these. So nothing is known about the rule here."
 
 
 def together(*jobs):
@@ -799,6 +809,7 @@ def main(work):
         proof("Upper", "Three", "three", *one, "--library", "Top.lean", "top.ndjson"),
         proof("Fourth", "Four", "four", *one),
         proof("Owner", "Owned", "three", *one),
+        proof("Some", "Owned", "three", *one),
         proof("Paid", "Data", "three", "--library", "Pay.lean", "pay.ndjson"),
         proof("Walked", "Walk", "three", "--library", "Way.lean", "way.ndjson"),
         proof("Paired", "Mutual", "three", "--library", "Par.lean", "par.ndjson"),
@@ -809,7 +820,7 @@ def main(work):
         proof("Latest", "Reach", "three", *early, "--library", "Later.lean", "later.ndjson"),
         proof("Moved", "Moves", "three", "--library", "Steps.lean", "steps.ndjson"),
         proof("Strode", "Into", "three", "--library", "Strides.lean", "strides.ndjson"))
-    assert [done.stdout for done in answers] == ["PASS\n", "FAIL\n", "PASS\n", "PASS\n", "PASS\n", "CHECKED\n",
+    assert [done.stdout for done in answers] == ["PASS\n", "FAIL\n", "PASS\n", "PASS\n", "PASS\n", "CHECKED\n", "CHECKED\n",
                                                  *["PASS\n"] * 10], answers
     # A rule that goes on into two fields has one name for their types. No single type of an author with two fits both.
     done = tool("lean-export", *model, "--library", "Steps.lean", "steps.ndjson", "Into.expr", "three.hex", "Moved.lean",
@@ -838,6 +849,8 @@ def main(work):
     first = world.copy(tables["Three"], layer["lemmas"])
     upper = world.copy(tables["Three"], layer["lemmas"], layer["top"])
     values = ("--input", "owner=12", "--input", "expected=12")
+    # Neither of these is covered by the one-way proof. The rule holds for the first ones and not for the second.
+    larger, broken = (("--input", f"owner={a}", "--input", f"expected={b}") for a, b in ((200, 200), (12, 13)))
     owned = world.copy(tables["Owned"], layer["lemmas"])
     both = [
         (first, three, files["Pass"], "PASS"),
@@ -858,6 +871,9 @@ def main(work):
         *((replayed, job) for job in both),
         (check, world.copy(tables["Four"], layer["lemmas"]), four, files["Fourth"], "PASS"),
         (check, owned, three, files["Owner"], "FAIL", *values[:3], "expected=13"),
+        (check, owned, three, files["Some"], "PASS", *values),
+        *((lambda values=values: check(owned, three, files["Some"], "UNKNOWN", *values, reason=OPEN),)
+          for values in (larger, broken)),
         (check, world.copy(tables["Data"], layer["pay"]), three, files["Paid"], "PASS"),
         (check, world.copy(tables["Walk"], layer["way"]), three, files["Walked"], "PASS"),
         (check, world.copy(tables["Nested"], layer["wood"]), three, files["Grown"], "PASS"),
