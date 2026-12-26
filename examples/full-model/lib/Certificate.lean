@@ -87,6 +87,11 @@ theorem Spine.of_tree {mask : List Bool} {f : SFunc}
   run.spineAll_of_tree (inv := fun _ => True) closed (fun _ _ ok => noCall_of_noMessage ok)
     (fun _ _ _ _ _ => trivial) free trivial fun _ eq => by cases eq
 
+/-- A walk that has come to a halting instruction: it is the last step of the frame, and it
+starts no message. -/
+theorem Spine.halt {l : HaltOp} (run : SFunc.RunPrefix c nd (.last l) none) : Spine nd none :=
+  SpineAll.halt run (noCall_of_noMessage (by rw [run.headOp_eq]; rfl))
+
 /-- Take bytes with a checked certificate and a frame that the machine starts to run for
 them, with any outcome. If the walk from the first tree of the certificate, with an empty
 stack and no memory, passes no call instruction, then no point of the execution starts a
