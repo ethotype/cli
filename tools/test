@@ -42,6 +42,23 @@ def suites(flows):
         yield f"flow/{name}", [sys.executable, "-EsBu", ROOT / f"tests/integration/{name}_flow.py"], ROOT
 
 
+def allowed():
+    """What each limit on this user, session or container leaves, in bytes. The file cache makes room."""
+    try:
+        group = Path("/proc/self/cgroup").read_text().split("::", 1)[1].splitlines()[0]
+    except (OSError, IndexError):
+        return
+    folder = Path("/sys/fs/cgroup" + group)
+    for folder in (folder, *folder.parents):
+        try:
+            most = int((folder / "memory.max").read_text())
+            used = dict(line.split() for line in (folder / "memory.stat").read_text().splitlines())
+            cache = int(used["file"]) - int(used["shmem"])
+            yield most - int((folder / "memory.current").read_text()) + cache
+        except (OSError, ValueError, KeyError):
+            pass  # no limit here, which reads max, or no such group
+
+
 def workers():
     # One Lean process may use 3 GB. Leave half of the cores to everything else.
     try:
@@ -50,7 +67,7 @@ def workers():
     except (OSError, StopIteration):
         # macOS does not say how much is available. Count on half of the memory.
         free = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2
-    return max(1, min(6, os.cpu_count() // 2, free // (3 << 30)))
+    return max(1, min(6, os.cpu_count() // 2, min([free, *allowed()]) // (3 << 30)))
 
 
 def run(name, command, cwd):

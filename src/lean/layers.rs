@@ -210,12 +210,16 @@ fn stock(cache: &Path) -> Vec<Kept> {
     found
 }
 
+/// How long a removal waits for the lock of a layer. The next check comes to a layer that is locked now. The unit
+/// tests share one process, and a program that one of them starts holds the locks of all others until it runs.
+const MOMENT: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::ZERO };
+
 /// Remove one layer: its two files, and then its folder if that is empty. A check that replays this layer holds
 /// its lock, so nothing is removed then, and nothing if a check has kept or used the layer since it was listed.
 /// A check that reads the layer at this moment finds it whole or not at all, see `take`, and it has its own name
 /// of a module that it compared. Returns the bytes that are gone.
 fn remove(layer: &Kept) -> u64 {
-    let Ok(Some(_lock)) = modules::lock_within(&layer.lock, Duration::ZERO) else { return 0 };
+    let Ok(Some(_lock)) = modules::lock_within(&layer.lock, MOMENT) else { return 0 };
     if !modules::private(&layer.folder) || state(&layer.folder) != Some((layer.used, layer.size)) {
         return 0;
     }
