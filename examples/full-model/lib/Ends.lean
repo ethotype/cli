@@ -19,7 +19,8 @@ walk comes to a STOP or a RETURN.
   returns, the walk goes on behind the call.
 * `Ends.enter`: a call of a helper that the walk goes into.
 * `Ends.sstore`, `Ends.log`: the two instructions that Blanc's walking lemmas leave out.
-* `Ends.return_`, `Ends.revert`: the end of a walk.
+* `Ends.plain`, `Ends.message`: any one instruction, with its effect left open.
+* `Ends.return_`, `Ends.stop`, `Ends.revert`: the end of a walk.
 
 Nothing here mentions a contract.
 -/
@@ -168,6 +169,40 @@ theorem log {n : Fin 5} {off size : U256} {topics rest : List U256}
     exact back next (body _ cont ((parentNext_context next).1.trans hc) stack (memory.trans hm)
       (world.trans hw))
 
+/-- An instruction that makes no message, for those that no lemma of its own fits. What it does is
+left to the reader of `run`. -/
+theorem plain {op : PlainOp} (hs : SFunc.RunPrefix c nd (.next (.plain op) f) out)
+    (hc : nd.start.context = ctx)
+    (body : ∀ x, NextOp.Run ctx nd.start.state (.plain op) x.start.state →
+      SFunc.RunPrefix c x f out → x.start.context = ctx → Ends P x out) : Ends P nd out := by
+  cases hs with
+  | cut hop last => exact of_fails last (by rw [Region.op, hop]; rfl)
+  | next _ run next _ cont =>
+    exact back next (body _ (hc ▸ run) cont ((parentNext_context next).1.trans hc))
+
+/-- An instruction that makes a message: a call or a creation. -/
+theorem message {op : MessageOp} (hs : SFunc.RunPrefix c nd (.next (.message op) f) out)
+    (hc : nd.start.context = ctx)
+    (body : ∀ x, NextOp.Run ctx nd.start.state (.message op) x.start.state →
+      SFunc.RunPrefix c x f out → x.start.context = ctx → Ends P x out) : Ends P nd out := by
+  cases hs with
+  | cut hop last => exact of_fails last (by rw [Region.op, hop]; rfl)
+  | next _ run next _ cont =>
+    exact back next (body _ (hc ▸ run) cont ((parentNext_context next).1.trans hc))
+
+/-- STOP: the frame ends in the state that the walk has come to. -/
+theorem stop (hs : SFunc.RunPrefix c nd (.last .stop) out) (here : P [] nd.start.state) :
+    Ends P nd out := by
+  intro output post ended
+  have halted : HaltOp.step nd.start.context nd.start.state .stop = .ok (.finished output post) := by
+    cases hs with
+    | cut hop _ | last hop =>
+      refine (prefix_of_halt nd.run ?_).2.symm.trans ended
+      unfold step
+      rw [show nd.start.getOp = some (.halt .stop) from hop]
+  cases halted
+  exact here
+
 /-- RETURN: the frame ends with the bytes of memory that the stack names, in the world that the
 walk has come to. -/
 theorem return_ {off size : U256} {rest : List U256}
@@ -193,5 +228,8 @@ theorem return_ {off size : U256} {rest : List U256}
 #print axioms log
 #print axioms return_
 #print axioms revert
+#print axioms plain
+#print axioms message
+#print axioms stop
 
 end Ends
