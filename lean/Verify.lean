@@ -47,6 +47,8 @@ private def readEvidence (path : String) (code : Runtime) (digest : String)
       throw <| IO.userError <| if linked then "A proof-v3 cannot be a linked proof or a part of one yet"
         else "A proof-v3 names a library, and none was loaded"
     | _, _, _ => throw <| IO.userError "invalid proof header"
+  if linked && sign == "IF" then
+    throw <| IO.userError "A one-way proof cannot be a linked proof or a part of one"
   unless size == toString code.size && hash == digest do
     throw <| IO.userError "invalid proof header"
   let some terms := decode rows (some (subject.getD (mkRawNatLit code.bytes))) proofRows
@@ -67,8 +69,17 @@ private def Evidence.evaluator (data : Evidence) (base : Kernel.Environment)
   discard <| (audit checked `_pcc.evaluate).run {}
   return value
 
+/-- What a proof with an evaluator proves, and what it means for values that make its evaluator false. Only a proof
+    of the equivalence says that the rule does not hold there. A one-way proof leaves such values open. -/
+private def Evidence.claim (data : Evidence) : IO ((Expr → Expr → Nat → Expr) × String) :=
+  match data.sign with
+  | "EVAL" => return (evaluationGoal, "FAIL")
+  | "IF" => return (oneWayGoal, "UNCOVERED")
+  | _ => throw <| IO.userError "expected evaluator proof"
+
+-- `refuted` is the answer if the evaluator is false.
 private def evaluateInputs (base : Kernel.Environment) (evaluator : Expr) (count : Nat)
-    (values : List String) : IO String := do
+    (refuted : String) (values : List String) : IO String := do
   unless values.length == count do throw <| IO.userError "missing or extra inputs"
   let observed ← values.mapM fun v => do
     unless v.utf8ByteSize ≤ 78 do throw <| IO.userError "oversized input"
@@ -77,7 +88,7 @@ private def evaluateInputs (base : Kernel.Environment) (evaluator : Expr) (count
     pure (mkRawNatLit n)
   let test := mkAppN evaluator observed.toArray
   -- Kernel reduction only. Stuck terms and timeouts never imply FAIL.
-  for (result, label) in [(`Bool.true, "PASS"), (`Bool.false, "FAIL")] do
+  for (result, label) in [(`Bool.true, "PASS"), (`Bool.false, refuted)] do
     let eq := mkApp3 (mkConst `Eq [.succ .zero]) (mkConst `Bool) test (mkConst result)
     let refl := mkApp2 (mkConst `Eq.refl [.succ .zero]) (mkConst `Bool) (mkConst result)
     let answer := Declaration.thmDecl {
@@ -138,21 +149,24 @@ private def verify (base : Kernel.Environment) (shelf : Shelf) (args : List Stri
     fixStatement model policy inputs.count
     meet (← shelf.load) read
   if inputs.count == 0 then
+    if data.sign == "IF" then throw <| IO.userError "A one-way proof is for a rule with inputs, and this rule has none"
     unless action != "prepare" && data.extra.isEmpty && values.isEmpty && (data.sign == "PASS" || data.sign == "FAIL") do
       throw <| IO.userError "unexpected inputs or proof type"
     checkTheorem base (if data.sign == "PASS" then policy else mkApp (mkConst `Not) policy) data.proof
     return ← IO.println data.sign
   let [index] := data.extra | throw <| IO.userError "missing evaluator index"
-  unless data.sign == "EVAL" do throw <| IO.userError "expected evaluator proof"
+  let (goal, refuted) ← data.claim
+  -- A prepared program has two answers, and its false is FAIL.
+  if action == "prepare" && data.sign != "EVAL" then throw <| IO.userError "A one-way proof cannot be prepared"
   let evaluator ← data.evaluator base inputs.count index
-  checkTheorem base (evaluationGoal policy evaluator inputs.count) data.proof
+  checkTheorem base (goal policy evaluator inputs.count) data.proof
   if action == "prepare" then
     let program ← programFor inputs.count evaluator
     let rebuilt ← readProgram inputs.count program
     checkTheorem base (evaluationGoal policy rebuilt inputs.count) data.proof
     return ← IO.println s!"PROGRAM {program}"
   if action == "validate" then return ← IO.println "CHECKED"
-  IO.println (← evaluateInputs base evaluator inputs.count values)
+  IO.println (← evaluateInputs base evaluator inputs.count refuted values)
 
 private def readDigest (path : String) : IO String := do
   let raw ← IO.FS.withFile path .read fun handle => handle.read 65
@@ -273,7 +287,7 @@ private def checkGraph (base : Kernel.Environment) (file : String → String) : 
   unless rest.length < 100 do throw <| IO.userError "too many input sets"
   let answers ← (first :: rest).mapM fun line => do
     if let some f := evaluator then
-      evaluateInputs base f count (if line.isEmpty then [] else line.splitOn " ")
+      evaluateInputs base f count "FAIL" (if line.isEmpty then [] else line.splitOn " ")
     else
       unless line.isEmpty do throw <| IO.userError "unexpected static inputs"
       pure "PASS"

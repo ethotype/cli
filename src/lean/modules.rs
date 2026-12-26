@@ -237,8 +237,8 @@ mod tests {
     fn one_key_for_these_sources() {
         // Worked out apart from this program, the way the first version did in modules.py. It changes with
         // every change to a Lean source, so that a cache from another version is never used.
-        assert_eq!(key(&FIRST), "021dc3d169d6cdd5c9da66a2f4a8f01ab5203263c2e4d5093dc532ab722da894");
-        assert_eq!(key(&LARGE), "ded25622c276f254fb5a4326d54c1b6142e050ebe0b8085a320f7783a890955b");
+        assert_eq!(key(&FIRST), "98d808e630135997930d4fe6e79b80b82d618760f535edf31e54d536270808c5");
+        assert_eq!(key(&LARGE), "ce495c2c4b939d58908b946056d9a8907a6124e7edbf832ec995eb0a0e1350a1");
     }
 
     #[test]

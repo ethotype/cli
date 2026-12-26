@@ -48,16 +48,18 @@ fn offers(world: &dyn World, prop: &str, code: &[u8], chosen: Option<&str>, visi
 
 /// The libraries that the proof in this block names, from the model of the rule upwards. Their blocks are fetched
 /// like those of a model. A proof-v2 names none. Only the proof that answers the question can name one: a premise
-/// cannot, and a rule with code:SLOT inputs has a linked proof.
+/// cannot, and a rule with code:SLOT inputs has a linked proof. The same holds for a one-way proof.
 fn libraries(world: &dyn World, rule: &Rule, block: &[u8], premise: bool) -> Result<Vec<Arc<Library>>> {
     // The verifier refuses a block that is no proof.
     let Ok(raw) = composition::unpack(block) else { return Ok(vec![]) };
-    let Some(named) = composition::library(&raw)? else { return Ok(vec![]) };
     let (paths, _) = inputs::split(&inputs::names(rule)?);
+    let alone = !premise && paths.is_empty();
     need!(
-        !premise && paths.is_empty(),
-        "A proof that names a library cannot be a premise or answer a rule with code:SLOT inputs yet"
+        alone || !composition::one_way(&raw),
+        "A one-way proof cannot be a premise or answer a rule with code:SLOT inputs"
     );
+    let Some(named) = composition::library(&raw)? else { return Ok(vec![]) };
+    need!(alone, "A proof that names a library cannot be a premise or answer a rule with code:SLOT inputs yet");
     property_dag::libraries(&|key, limit| world.get(key, limit), &named, rule)
 }
 
@@ -459,6 +461,33 @@ mod tests {
         let err = ask(&Proof::Cid(absent.clone())).unwrap_err();
         assert_eq!(err.text, format!("Fetching proof {absent} failed. No block {absent}"));
         assert_eq!(world.calls.take(), [format!("get {absent}")]);
+    }
+
+    #[test]
+    fn a_one_way_proof_answers_only_for_one_contract() {
+        let mut world = world();
+        let one_way = |code: &[u8]| deflate(format!("{} 0\n", composition::header(code, "IF")).as_bytes(), 9);
+        let refused = "A one-way proof cannot be a premise or answer a rule with code:SLOT inputs";
+        // For a rule with values it is a claim like any other proof.
+        let rule = Rule::plain("predicate-v1 storage:0\n");
+        let claimed = claim(&world, &rule, one_way(PROXY));
+        assert_eq!(claimed, Ok(Claim::new(vec![0], rule.clone(), one_way(PROXY))));
+        // The user learns why their proof cannot answer for two contracts, and one of an index is left out.
+        world.rules.insert(key("target"), Rule::plain("predicate-v1 code:1 storage:0\n"));
+        let rule = world.rules[&key("target")].clone();
+        let codes = [PROXY.to_vec(), IMPL.to_vec()];
+        let chosen = world.offer(&key("target"), PROXY, &one_way(PROXY));
+        for proof in [Proof::Cid(chosen), Proof::Block(one_way(PROXY))] {
+            let result = resolve(&world, &key("target"), &rule, &codes, Some(&proof), &mut |_| panic!("a candidate"));
+            assert_eq!(result.unwrap_err().text, refused);
+        }
+        assert!(candidates(&world, &[PROXY, IMPL], 9).is_empty());
+        // As a premise it is left out too, and the next proof of the premise is tried.
+        let top = offer(&mut world, "target", PROXY, &["1:leaf"], "");
+        world.offer(&key("leaf"), IMPL, &one_way(IMPL));
+        assert!(candidates(&world, &[PROXY, IMPL], 9).is_empty());
+        let leaf = offer(&mut world, "leaf", IMPL, &[], "");
+        assert_eq!(candidates(&world, &[PROXY, IMPL], 9), [[(leaf, vec![1]), (top, vec![0, 1])]]);
     }
 
     /// A rule on a model in several parts with these inputs, a library on the model, and a proof that names it.

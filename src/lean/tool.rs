@@ -12,7 +12,7 @@ use crate::{
     error::Result,
     identity, invalid,
     models::{self, Encoding, Export, Layer, Library, Rule},
-    need, sys,
+    need, sys, verifier,
 };
 use std::{
     path::{Path, PathBuf},
@@ -141,6 +141,8 @@ fn check(args: &[String]) -> Result<i32> {
     if words[0] == "inspect" {
         answer = display::quoted(&answer);
     }
+    // No verdict, so stdout stays empty and the status is that of UNKNOWN.
+    need!(words[0] != "verify" || answer != check::UNCOVERED, "This proof {}", verifier::UNCOVERED);
     sys::out(&format!("{answer}\n"))?;
     Ok(i32::from(answer == "FAIL" && matches!(words[0], "verify" | "validate")))
 }

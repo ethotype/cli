@@ -12,7 +12,7 @@ use crate::{
     property_dag, proving, sys,
     toolchain::Lean,
     uint::U256,
-    verifier::{self, Claim, Verdict},
+    verifier::{self, Claim},
 };
 use std::{
     path::{Path, PathBuf},
@@ -133,7 +133,7 @@ pub trait World {
         proving::saved(reference, code)
     }
 
-    fn verify(&self, prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], claims: &[Claim]) -> Result<Vec<Verdict>> {
+    fn verify(&self, prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], claims: &[Claim]) -> Result<verifier::Answer> {
         verifier::verify(prop, codes, rows, claims)
     }
 
@@ -168,10 +168,12 @@ impl World for Real {}
 pub mod fake {
     use super::*;
     use crate::{
+        composition,
         content::{cid, hex, sha256},
         error::{Error, Kind},
         identity, invalid,
         notices::Published,
+        verifier::Verdict,
     };
     use std::{
         cell::{Cell, RefCell},
@@ -493,10 +495,21 @@ pub mod fake {
             self.saved.clone()
         }
 
-        fn verify(&self, prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], claims: &[Claim]) -> Result<Vec<Verdict>> {
+        fn verify(
+            &self,
+            prop: &str,
+            codes: &[Vec<u8>],
+            rows: &[Vec<U256>],
+            claims: &[Claim],
+        ) -> Result<verifier::Answer> {
             self.verified.borrow_mut().push((prop.into(), codes.into(), rows.into(), claims.into()));
             let verdict = self.verdicts.borrow_mut().pop_front().unwrap_or(Verdict::Unknown);
-            Ok(vec![verdict; rows.len()])
+            // A one-way proof is unknown here because it does not cover the values, and any other one is refused.
+            // As in the real verifier, one proof that is not linked answers one row of values.
+            let one_way = claims.last().and_then(|claim| composition::unpack(&claim.proof).ok());
+            let one_way = rows.len() == 1 && one_way.is_some_and(|raw| composition::one_way(&raw));
+            let uncovered = verdict == Verdict::Unknown && one_way;
+            Ok(verifier::Answer { verdicts: vec![verdict; rows.len()], uncovered })
         }
 
         fn prepare(&self, _: &str, _: &[u8], claim: &Claim) -> Result<Vec<u8>> {
