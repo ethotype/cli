@@ -173,6 +173,15 @@ pub fn handle_signals(report: impl Fn(i32) + Send + 'static) {
     });
 }
 
+/// End the children that are still running when a command is over. Only a lookup that nobody waits for any
+/// more can have one, such as that of a list of notices.
+pub fn end_children() {
+    for &child in &mess().children {
+        // SAFETY: run_with removes a child from the list before it is reaped, so this ID is still ours.
+        unsafe { libc::kill(child as libc::pid_t, libc::SIGKILL) };
+    }
+}
+
 /// Keep file descriptor 3 away from children. Only this process may report a status.
 pub fn protect_report() {
     // SAFETY: a closed descriptor only returns an error.

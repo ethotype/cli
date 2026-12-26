@@ -68,7 +68,7 @@ class Corpus:
     def __init__(self, work):
         self.work = work
         # Nothing of this run shows up in ethotype list later.
-        self.env = dict(os.environ, XDG_CACHE_HOME=str(work / "cache"))
+        self.env = dict(os.environ, XDG_CACHE_HOME=str(work / "cache"), ETHOTYPE_NOTICES="none")
         self.tables, self.blocks = {}, {}
 
     def run(self, *args, cwd, status=(0,)):

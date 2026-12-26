@@ -24,6 +24,7 @@ pub mod lean;
 pub mod library;
 pub mod manual;
 pub mod models;
+pub mod notices;
 pub mod predicate;
 pub mod project;
 pub mod property_dag;

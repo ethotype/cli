@@ -7,12 +7,17 @@ use crate::{
     ethereum::{self, Snapshot, Target},
     ipfs, lean, library,
     models::Rule,
+    notices::{self, Published, Source},
     project::{self, Terms},
     property_dag, proving, sys, toolchain,
     uint::U256,
     verifier::{self, Claim, Verdict},
 };
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::Receiver,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 pub trait World {
     /// The folder with ethotype.toml. The empty path is the current one and keeps messages short.
@@ -93,6 +98,26 @@ pub trait World {
         snapshot.at(address)
     }
 
+    /// ETHOTYPE_NOTICES: the sources of notices about models in place of the usual ones, or the word for none.
+    fn notice_setting(&self) -> Option<String> {
+        sys::setting("NOTICES")
+    }
+
+    /// Start to read the list of notices of a source. The answer comes later, or never.
+    fn notices(&self, source: &Source) -> Receiver<Result<Published>> {
+        notices::ask(source)
+    }
+
+    /// How long a command waits for its lists of notices, counted from the start of their lookups.
+    fn patience(&self) -> Duration {
+        notices::PATIENCE
+    }
+
+    /// The Unix time of this machine. It says how old the copy of a list of notices is.
+    fn now(&self) -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
+    }
+
     /// Make sure that Lean is there.
     fn require(&self) -> Result {
         toolchain::require()
@@ -149,6 +174,7 @@ pub mod fake {
     use std::{
         cell::{Cell, RefCell},
         collections::{BTreeMap, VecDeque},
+        sync::mpsc::{self, Sender},
     };
 
     /// What verify was asked: the property, the codes, the rows and the claims.
@@ -203,6 +229,18 @@ pub mod fake {
         /// How many blocks it has lost. A snapshot after that is of a newer block.
         pub newer: Cell<u32>,
         pub saved: Vec<(PathBuf, Vec<u8>)>,
+        /// ETHOTYPE_NOTICES. A new world reads no list, so that only a test about notices has any.
+        pub notices: Option<String>,
+        /// What a domain says about its list of notices: its CID, or with a signature that it has none. A domain
+        /// that is not here cannot be reached.
+        pub lists: BTreeMap<String, Option<String>>,
+        /// Domains that have no record of a list, which nothing proves.
+        pub unproved: Vec<String>,
+        /// Sources that do not answer in time. Their lookups stay open here.
+        pub silent: Vec<String>,
+        pub open: RefCell<Vec<Sender<Result<Published>>>>,
+        /// The Unix time of this machine.
+        pub clock: Cell<u64>,
         /// One verdict for each call of verify. Then it is unknown.
         pub verdicts: RefCell<VecDeque<Verdict>>,
         pub verified: RefCell<Vec<Asked>>,
@@ -216,7 +254,7 @@ pub mod fake {
         /// Nothing is known yet. The library forgets what an earlier test did in this thread.
         pub fn new() -> Self {
             library::start(None);
-            Self::default()
+            Self { notices: Some("none".into()), ..Self::default() }
         }
 
         pub fn block(&self, data: &[u8], codec: Codec) -> String {
@@ -391,8 +429,41 @@ pub mod fake {
         fn at(&self, snapshot: &Snapshot, address: &str) -> Result<Snapshot> {
             self.call(format!("at {address}"));
             let mut found = self.contracts.get(address).cloned().ok_or_else(|| invalid!("Not deployed"))?;
-            found.block_hash = snapshot.block_hash.clone();
+            (found.block_hash, found.time) = (snapshot.block_hash.clone(), snapshot.time);
             Ok(found)
+        }
+
+        fn notice_setting(&self) -> Option<String> {
+            self.notices.clone()
+        }
+
+        fn notices(&self, source: &Source) -> Receiver<Result<Published>> {
+            self.call(format!("notices {source}"));
+            let (send, receive) = mpsc::channel();
+            if self.silent.contains(&source.to_string()) {
+                self.open.borrow_mut().push(send);
+                return receive;
+            }
+            let block = |key: &str| self.get(key, notices::LIMIT).map(Published::List);
+            let answer = match source {
+                Source::Cid(key) => block(key),
+                Source::Domain(domain) => match self.lists.get(domain) {
+                    Some(Some(key)) => block(key),
+                    Some(None) => Ok(Published::Nothing { proved: true }),
+                    None if self.unproved.contains(domain) => Ok(Published::Nothing { proved: false }),
+                    None => Err(invalid!("offline")),
+                },
+            };
+            send.send(answer).unwrap();
+            receive
+        }
+
+        fn patience(&self) -> Duration {
+            Duration::from_millis(5)
+        }
+
+        fn now(&self) -> u64 {
+            self.clock.get()
         }
 
         fn require(&self) -> Result {

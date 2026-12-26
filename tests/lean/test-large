@@ -63,7 +63,7 @@ READS = "import Target\ntheorem certificate : Target.property Target.runtime := 
 
 
 def run(*args, cwd, status=(0,)):
-    env = dict(os.environ, XDG_CACHE_HOME=str(Path(cwd) / "cache"))
+    env = dict(os.environ, XDG_CACHE_HOME=str(Path(cwd) / "cache"), ETHOTYPE_NOTICES="none")
     done = subprocess.run([ETHOTYPE, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=600)
     assert done.returncode in status, (args, done.returncode, done.stdout[-500:], done.stderr[-1500:])
     return done

@@ -88,7 +88,8 @@ MODULE, RECORD = "module.olean", "record"
 def settings(home, cwd, off=False):
     """What the program reads for the user with this home. No test asks anyone for a block: no gateway answers."""
     env = dict(os.environ, **LEAN, HOME=str(home), TMPDIR=str(home.parent / "tmp"),
-               XDG_CACHE_HOME=str(Path(cwd) / "cache"), ETHOTYPE_GATEWAYS="https://127.0.0.1:1")
+               XDG_CACHE_HOME=str(Path(cwd) / "cache"), ETHOTYPE_GATEWAYS="https://127.0.0.1:1",
+               ETHOTYPE_NOTICES="none")
     for name in ("IPFS_PATH", "ETHOTYPE_NO_CACHE", "PCC_NO_CACHE"):
         env.pop(name, None)
     return dict(env, ETHOTYPE_NO_CACHE="1") if off else env

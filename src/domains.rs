@@ -1,4 +1,5 @@
-//! Look up a single catalog under pcc.<domain>. Never follow offchain redirects.
+//! Look up a single catalog under pcc.<domain>, and a list of notices under notices.pcc.<domain>. Never follow
+//! offchain redirects.
 use crate::{
     content::{Codec, binary, hex, text, valid},
     dnssec::{self, Status},
@@ -34,9 +35,27 @@ pub fn name(domain: &str) -> Result<String> {
     Ok(format!("pcc.{domain}"))
 }
 
+/// The longest domain whose list of notices still has a name in DNS.
+const LONGEST_WITH_NOTICES: usize = 232;
+
+/// Where a domain publishes its list of notices: beside its catalog, one label further down.
+pub fn notices_name(domain: &str) -> Result<String> {
+    let host = name(domain)?;
+    need!(domain.len() <= LONGEST_WITH_NOTICES, "This domain is too long for a record of a list of notices");
+    Ok(format!("notices.{host}"))
+}
+
 /// Instructions for pointing a domain at a catalog.
 pub fn record(domain: &str, key: &str) -> Result<String> {
-    let host = name(domain)?;
+    record_at(&name(domain)?, key)
+}
+
+/// Instructions for pointing a domain at a list of notices.
+pub fn notices_record(domain: &str, key: &str) -> Result<String> {
+    record_at(&notices_name(domain)?, key)
+}
+
+fn record_at(host: &str, key: &str) -> Result<String> {
     if !host.ends_with(".eth") {
         return Ok(format!("_dnslink.{host}. IN TXT \"dnslink=/ipfs/{key}\""));
     }
@@ -50,24 +69,62 @@ pub fn resolve(domain: &str, browse: bool) -> Result<String> {
     if host.ends_with(".eth") {
         return catalog(&host, ethereum::endpoint("ENS_RPC_URL"), ethereum::endpoint("ETH_RPC_URL"), &rpc);
     }
+    dns(&|dns| dns.link(&host, browse))
+}
+
+/// What a domain says about its list of notices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Listed {
+    /// The CID of the list.
+    Link(String),
+    /// The domain has no record of a list. `proved`: a signed answer says so, or the service that is trusted for
+    /// ENS. Otherwise anybody on the way could have said it.
+    Nothing { proved: bool },
+}
+
+/// The list of notices that a domain publishes beside its catalog, found the same way. Only a signed answer
+/// names a list.
+pub fn notices(domain: &str) -> Result<Listed> {
+    name(domain)?;
+    // A name that DNS cannot have has no list.
+    let Ok(host) = notices_name(domain) else { return Ok(Listed::Nothing { proved: true }) };
+    if host.ends_with(".eth") {
+        return listed(&host, ethereum::endpoint("ENS_RPC_URL"), ethereum::endpoint("ETH_RPC_URL"), &rpc);
+    }
+    dns(&|dns| dns.notices(&host))
+}
+
+/// Ask DNS the way the settings of the user say.
+fn dns<T>(ask: &dyn Fn(&Dns) -> Result<T>) -> Result<T> {
     let server = match sys::setting("DNS_SERVER").filter(|server| !server.is_empty()) {
         Some(server) => Some(address(&server)?),
         None => None,
     };
     let installed = sys::which("delv").is_some();
-    Dns {
+    ask(&Dns {
         delv: if installed { Some(&delv) } else { None },
         builtin: &|query, server| {
             dnssec::lookup(query, server.map(String::from).or_else(dnssec::system_resolver).as_deref())
         },
         server,
         private: ipfs::use_kubo(),
-    }
-    .link(&host, browse)
+    })
 }
 
 /// The records in delv's notation, and whether they are signed.
 type Answer = (Status, Vec<String>);
+
+/// What one way of asking says about a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Reply {
+    Records(Answer),
+    /// A signed answer that the name has no such record.
+    Denied,
+    /// No record, and nothing proves that there is none.
+    Unproved,
+    /// Records without a signature, and nothing proves that the domain has none.
+    Unsigned,
+}
 
 /// Takes the query and the server.
 type Ask<'a, T> = &'a dyn Fn(&str, Option<&str>) -> Option<T>;
@@ -112,81 +169,110 @@ fn word(text: &str) -> (&str, &str) {
 
 impl Dns<'_> {
     /// Ask one resolver and check the signatures here. None means the answer did not validate.
-    fn delv(&self, query: &str, server: Option<&str>) -> Result<Option<Answer>> {
-        let Some((success, output)) = self.delv.and_then(|delv| delv(query, server)) else { return Ok(None) };
+    fn delv(&self, query: &str, server: Option<&str>) -> Option<Reply> {
+        let (success, output) = self.delv.and_then(|delv| delv(query, server))?;
         let mut lines = output.lines();
         let status = match lines.next() {
-            Some("; negative response, fully validated") => {
-                return Err(invalid!("No catalog is published at {query} Check the domain name."));
-            }
+            Some("; negative response, fully validated") => return Some(Reply::Denied),
             // Accept a direct TXT record only. Associate the trust marker with its own RRset.
             Some("; fully validated") => Status::Validated,
             Some("; unsigned answer") => Status::Unsigned,
-            _ => return Ok(None),
+            _ => return None,
         };
-        Ok(success.then(|| (status, lines.map(String::from).collect())))
+        success.then(|| Reply::Records((status, lines.map(String::from).collect())))
     }
 
     /// The same without delv. It cannot prove that a domain is unsigned, so it never returns such an answer.
-    fn builtin(&self, query: &str, server: Option<&str>) -> Result<Option<Answer>> {
+    fn builtin(&self, query: &str, server: Option<&str>) -> Option<Reply> {
         match (self.builtin)(query, server) {
-            Some(answer) if answer.0 == Status::Validated => Ok(Some(answer)),
-            Some((Status::Missing, _)) if server.is_some() => {
-                Err(invalid!("No catalog found at {query} Check the domain name."))
-            }
-            Some(_) if server.is_some() => Err(invalid!(
-                "The answer for {query} is not signed and may be forged. Ask the publisher to enable \
-                 DNSSEC, install BIND delv to browse unsigned domains, or use a reviewed catalog CID."
-            )),
-            _ => Ok(None),
+            Some(answer) if answer.0 == Status::Validated => Some(Reply::Records(answer)),
+            Some((Status::Missing, _)) if server.is_some() => Some(Reply::Unproved),
+            Some(_) if server.is_some() => Some(Reply::Unsigned),
+            _ => None,
         }
     }
 
     /// Either check may accept an answer. macOS brings a delv that cannot verify anything.
-    fn ask(&self, query: &str, server: Option<&str>) -> Result<Option<Answer>> {
-        match self.delv(query, server)? {
-            None => self.builtin(query, server),
-            answer => Ok(answer),
-        }
+    fn ask(&self, query: &str, server: Option<&str>) -> Option<Reply> {
+        self.delv(query, server).or_else(|| self.builtin(query, server))
     }
 
-    fn link(&self, host: &str, browse: bool) -> Result<String> {
-        let query = format!("_dnslink.{host}.");
-        let mut answer = self.ask(&query, self.server.as_deref())?;
+    /// Ask the resolver of the user, and a public one if that leaves the question open.
+    fn reply(&self, query: &str) -> Option<Reply> {
+        let answer = self.ask(query, self.server.as_deref());
         // Many routers and Ubuntu's default resolver drop signatures. A public resolver only carries
         // the signed answer, but it sees the name. Never ask it in private mode or against a choice.
         if answer.is_none() && self.server.is_none() && !self.private {
-            answer = self.ask(&query, Some(PUBLIC_DNS))?;
+            return self.ask(query, Some(PUBLIC_DNS));
         }
-        let (status, lines) = answer.ok_or_else(|| {
-            invalid!(
-                "No validated DNS response for {query} Set ETHOTYPE_DNS_SERVER to a \
-                 DNSSEC-capable resolver IP or use a reviewed catalog CID."
-            )
-        })?;
-        if status != Status::Validated {
-            need!(browse, "Unsigned DNSLink. Verify the CID independently or enable DNSSEC");
-            sys::progress("WARNING unsigned DNSLink, verify the CID independently");
-        }
+        answer
+    }
+
+    /// The CIDs that the DNSLinks in these records name.
+    fn links(query: &str, lines: &[String], what: &str) -> Result<Vec<String>> {
         let mut found = Vec::new();
-        for line in &lines {
+        for line in lines {
             let (owner, rest) = word(line);
             let (kind, value) = word(rest);
             need!(
-                owner.eq_ignore_ascii_case(&query) && kind == "TXT" && !value.is_empty(),
+                owner.eq_ignore_ascii_case(query) && kind == "TXT" && !value.is_empty(),
                 "Expected direct TXT records at {query}"
             );
             let value = value.replace("\" \"", "");
             if let Some(link) = value.strip_prefix("\"dnslink=") {
                 let key = link.strip_prefix("/ipfs/").and_then(|link| link.strip_suffix('"'));
                 let key = key.filter(|key| valid(key, Codec::Raw));
-                found.push(
-                    key.ok_or_else(|| invalid!("Expected a direct DNSLink to an Ethotype catalog CID"))?.to_string(),
-                );
+                found.push(key.ok_or_else(|| invalid!("Expected a direct DNSLink to {what}"))?.to_string());
             }
         }
-        match &found[..] {
+        Ok(found)
+    }
+
+    fn link(&self, host: &str, browse: bool) -> Result<String> {
+        let query = format!("_dnslink.{host}.");
+        let (status, lines) = match self.reply(&query) {
+            Some(Reply::Records(answer)) => answer,
+            Some(Reply::Denied) => {
+                return Err(invalid!("No catalog is published at {query} Check the domain name."));
+            }
+            Some(Reply::Unproved) => return Err(invalid!("No catalog found at {query} Check the domain name.")),
+            Some(Reply::Unsigned) => {
+                return Err(invalid!(
+                    "The answer for {query} is not signed and may be forged. Ask the publisher to enable \
+                     DNSSEC, install BIND delv to browse unsigned domains, or use a reviewed catalog CID."
+                ));
+            }
+            None => {
+                return Err(invalid!(
+                    "No validated DNS response for {query} Set ETHOTYPE_DNS_SERVER to a \
+                     DNSSEC-capable resolver IP or use a reviewed catalog CID."
+                ));
+            }
+        };
+        if status != Status::Validated {
+            need!(browse, "Unsigned DNSLink. Verify the CID independently or enable DNSSEC");
+            sys::progress("WARNING unsigned DNSLink, verify the CID independently");
+        }
+        match &Self::links(&query, &lines, "an Ethotype catalog CID")?[..] {
             [key] => Ok(key.clone()),
+            _ => Err(invalid!("Expected one DNSLink at {query}")),
+        }
+    }
+
+    /// The list of notices at a name. Only a signed answer names one. A signed answer without a DNSLink says
+    /// that the domain has none.
+    fn notices(&self, host: &str) -> Result<Listed> {
+        let query = format!("_dnslink.{host}.");
+        let lines = match self.reply(&query) {
+            Some(Reply::Records((Status::Validated, lines))) => lines,
+            Some(Reply::Denied) => return Ok(Listed::Nothing { proved: true }),
+            Some(Reply::Unproved) => return Ok(Listed::Nothing { proved: false }),
+            Some(_) => return Err(invalid!("The answer for {query} is not signed and may be forged")),
+            None => return Err(invalid!("No validated DNS response for {query}")),
+        };
+        match &Self::links(&query, &lines, "the CID of a list of notices")?[..] {
+            [] => Ok(Listed::Nothing { proved: true }),
+            [key] => Ok(Listed::Link(key.clone())),
             _ => Err(invalid!("Expected one DNSLink at {query}")),
         }
     }
@@ -213,6 +299,25 @@ fn contenthash(host: &str, ens: Option<String>, eth: Option<String>, rpc: Rpc) -
     ens::contenthash(host, &|params| {
         Ok(rpc("eth_call", params, url.as_deref())?.as_str().unwrap_or_default().to_string())
     })
+}
+
+/// The list of notices behind an ENS name. A name without a resolver or without a record has none. The service
+/// is trusted for that, as for every answer about ENS.
+fn listed(host: &str, ens: Option<String>, eth: Option<String>, rpc: Rpc) -> Result<Listed> {
+    let content = match contenthash(host, ens, eth, rpc) {
+        Ok(content) => content,
+        Err(err) if err.text.starts_with("No ENS resolver") => return Ok(Listed::Nothing { proved: true }),
+        // A call that reverts can mean a name that nobody has set up, or a resolver that is broken.
+        Err(err) if err.text.to_ascii_lowercase().contains("revert") => return Ok(Listed::Nothing { proved: false }),
+        Err(err) => return Err(invalid!("The ENS record of {host} could not be read. {err}")),
+    };
+    if content.is_empty() {
+        return Ok(Listed::Nothing { proved: true });
+    }
+    let key = content.strip_prefix(&IPFS_NS).map(text).filter(|key| valid(key, Codec::Raw));
+    Ok(Listed::Link(
+        key.ok_or_else(|| invalid!("Expected the ENS contenthash of {host} to point to a list of notices"))?,
+    ))
 }
 
 fn catalog(host: &str, ens: Option<String>, eth: Option<String>, rpc: Rpc) -> Result<String> {
@@ -416,6 +521,69 @@ mod tests {
         assert_eq!((found, asked), (Ok(key()), servers(&["192.0.2.1"])));
     }
 
+    /// What the two ways to ask say about the list of notices of the domain.
+    fn list(delv: Option<&str>, builtin: Option<Answer>, server: Option<&str>) -> std::result::Result<Listed, String> {
+        let query = "_dnslink.notices.pcc.example.org.";
+        let run = |asked: &str, _: Option<&str>| {
+            assert_eq!(asked, query);
+            delv.map(|text| (true, text.to_string()))
+        };
+        let lookup = |asked: &str, _: Option<&str>| {
+            assert_eq!(asked, query);
+            builtin.clone()
+        };
+        let delv: Option<Ask<(bool, String)>> = if delv.is_some() { Some(&run) } else { None };
+        let dns = Dns { delv, builtin: &lookup, server: server.map(String::from), private: false };
+        dns.notices(&notices_name(DOMAIN).unwrap()).map_err(|err| err.text)
+    }
+
+    #[test]
+    fn a_list_of_notices_has_its_own_record() {
+        let link = format!("dnslink=/ipfs/{}", key());
+        assert_eq!(
+            notices_record(DOMAIN, &key()).unwrap(),
+            format!("_dnslink.notices.pcc.example.org. IN TXT \"{link}\"")
+        );
+        let expected =
+            format!("notices.pcc.example.eth contenthash ipfs://{0} (0xe301{1})", key(), hex(&binary(&key()).unwrap()));
+        assert_eq!(notices_record("example.eth", &key()).unwrap(), expected);
+        // DNS has no name for such a record of the longest domains. They have no list.
+        let (fits, long) = (format!("{}comm", "a.".repeat(114)), format!("{}com", "a.".repeat(115)));
+        assert!(notices_name(&fits).is_ok() && name(&long).is_ok());
+        assert!(notices_name(&long).is_err() && notices_record(&long, &key()).is_err());
+        assert_eq!(notices(&long).unwrap(), Listed::Nothing { proved: true });
+        assert!(notices("Example.org").is_err() && notices_name("test").is_err());
+    }
+
+    #[test]
+    fn only_a_signed_answer_names_a_list_of_notices() {
+        let record = format!("_dnslink.notices.pcc.example.org. TXT \"dnslink=/ipfs/{}\"", key());
+        let signed = format!("; fully validated\n{record}");
+        let (nothing, unproved) = (Listed::Nothing { proved: true }, Listed::Nothing { proved: false });
+        let server = Some("192.0.2.1");
+        assert_eq!(list(Some(&signed), None, server), Ok(Listed::Link(key())));
+        assert_eq!(list(None, Some((Status::Validated, vec![record.clone()])), server), Ok(Listed::Link(key())));
+        // A signed answer can also say that there is none. Without delv nothing proves that.
+        assert_eq!(list(Some("; negative response, fully validated\n"), None, server), Ok(nothing.clone()));
+        assert_eq!(list(Some(&signed.replace("dnslink=/ipfs/", "v=spf1 ")), None, server), Ok(nothing));
+        for server in [server, None] {
+            assert_eq!(list(None, Some((Status::Missing, vec![])), server), Ok(unproved.clone()));
+        }
+        for (delv, builtin, reason) in [
+            (Some(format!("; unsigned answer\n{record}")), None, "may be forged"),
+            (None, Some((Status::Unsigned, vec![record.clone()])), "may be forged"),
+            (Some(record.clone()), None, "No validated DNS response"),
+            (None, None, "No validated DNS response"),
+            (Some(format!("{signed}\n{record}")), None, "Expected one DNSLink"),
+            (Some(signed.replace("/ipfs/", "/ipns/")), None, "Expected a direct DNSLink to the CID of a list"),
+            (Some(signed.replace(&key(), &cid(b"{}", Codec::Dag))), None, "Expected a direct DNSLink to the CID"),
+            (Some(signed.replace("notices.pcc", "pcc")), None, "Expected direct TXT records"),
+        ] {
+            let found = list(delv.as_deref(), builtin, server);
+            assert!(found.as_ref().is_err_and(|text| text.contains(reason)), "{found:?}");
+        }
+    }
+
     #[test]
     fn chosen_servers() {
         for good in ["192.0.2.1", "::1", "fe80::1%eth0"] {
@@ -465,9 +633,22 @@ mod tests {
             "No catalog found at pcc.example.eth, or its ENS record could not be read. Invalid ENS response"
         );
         let other = [&IPFS_NS[..], &binary(&cid(b"{}", Codec::Dag)).unwrap()].concat();
-        for bad in [[b"\xe5", &content[1..]].concat(), content[..37].to_vec(), [&content[..], b"\0"].concat(), other] {
+        for bad in
+            [[b"\xe5", &content[1..]].concat(), content[..37].to_vec(), [&content[..], b"\0"].concat(), other.clone()]
+        {
             let text = "Expected ENS contenthash to point to an Ethotype catalog CID";
             assert_eq!(error(&response(&bad)), text);
         }
+        // A list of notices is one label further down. A name without a record has none.
+        let notices = |answer: Result<&str>| {
+            let rpc = |_: &str, _: Value, _: Option<&str>| answer.clone().map(|answer| json!(answer));
+            listed("notices.pcc.example.eth", None, None, &rpc).map_err(|err| err.text)
+        };
+        assert_eq!(notices(Ok(&whole)), Ok(Listed::Link(key())));
+        assert_eq!(notices(Ok(&response(b""))), Ok(Listed::Nothing { proved: true }));
+        let reverted = notices(Err(invalid!("eth_call failed: execution reverted")));
+        assert_eq!(reverted, Ok(Listed::Nothing { proved: false }));
+        assert!(notices(Err(invalid!("eth_call failed: timeout"))).unwrap_err().contains("could not be read"));
+        assert!(notices(Ok(&response(&other))).unwrap_err().contains("to point to a list of notices"));
     }
 }

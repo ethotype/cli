@@ -55,7 +55,9 @@ def workers():
 
 def run(name, command, cwd):
     paths = [str(ROOT / "tests"), str(ROOT / "tests/integration"), *filter(None, [os.environ.get("PYTHONPATH")])]
-    env = dict(os.environ, PATH=PATH, ETHOTYPE=str(ETHOTYPE), PYTHONPATH=os.pathsep.join(paths), PYTHONDONTWRITEBYTECODE="1")
+    # No suite asks a real domain for notices about models. The suites about notices bring their own lists.
+    env = dict(os.environ, PATH=PATH, ETHOTYPE=str(ETHOTYPE), PYTHONPATH=os.pathsep.join(paths), PYTHONDONTWRITEBYTECODE="1",
+               ETHOTYPE_NOTICES="none")
     started = time.monotonic()
     try:
         done = subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,

@@ -2,6 +2,8 @@
 
 A wallet build can turn a reusable Lean proof into a small predicate. It ships the predicate with a trusted CID. Each account still needs fresh, authenticated runtime bytes and inputs.
 
+`ethotype prepare` and `ethotype evaluate` read no [notices about models](notices.md). Before you ship a predicate, run `ethotype show` on its rule to see what is said against its model, and look again when the chain forks.
+
 ```mermaid
 flowchart LR
     subgraph Build

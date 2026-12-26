@@ -8,6 +8,7 @@ use crate::{
     inputs, json, lean_source,
     library::Overview,
     models::Rule,
+    notices::Report,
     uint::U256,
     world::World,
 };
@@ -131,6 +132,8 @@ pub struct Record {
     pub components: Vec<String>,
     pub codes: Vec<String>,
     pub observed: Option<Observations>,
+    /// The notices about the model of the rule, and the lists of notices that could not be read.
+    pub notices: Option<Report>,
 }
 
 #[derive(Debug)]
@@ -182,6 +185,9 @@ impl Record {
             record["components"] = json!(self.components);
             record["codes"] = json!(self.codes);
         }
+        if let Some(report) = &self.notices {
+            report.json(&mut record);
+        }
         json::canonical(&record)
     }
 
@@ -212,6 +218,7 @@ impl Record {
             rows.push(("Code", format!("sha256 {}", observed.runtime)));
         }
         rows.extend(self.proof.iter().map(|proof| ("Proof", proof.clone())));
+        rows.extend(self.notices.iter().flat_map(Report::rows));
         let rows: Vec<_> = rows.iter().map(|(name, value)| format!("{name:<9}  {}", harmless(value))).collect();
         out + &rows.join("\n")
     }

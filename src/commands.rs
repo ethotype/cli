@@ -188,7 +188,9 @@ pub static COMMANDS: [Command; 19] = [
         usage: &["[-h] [--print NAME] PROPERTY"],
         about: "Check and print the Lean expression, public inputs and property CID. \
                 Domain names use the network. A built or fetched short name works offline. \
-                A domain or catalog CID alone lists its rules.",
+                A domain or catalog CID alone lists its rules. Definitions is the CID of the \
+                model of the rule. A line that starts with Notice is what a publisher says \
+                against this model. See ethotype help check.",
         args: &[PROPERTY, option("--print", "NAME", "Unfold a named model definition")],
         examples: "ethotype show winterlock.app/right-to-exit\n\
                    ethotype show winterlock.app/right-to-exit --print Exit.ExitWithin",
@@ -230,19 +232,24 @@ pub static COMMANDS: [Command; 19] = [
         usage: &[
             "PROPERTY TARGET [OPTIONS] [--json]",
             "PROPERTY ADDRESS --also ADDRESS [OPTIONS]",
-            "CATALOG TARGET [--input NAME=VALUE]...",
+            "CATALOG TARGET [--input NAME=VALUE]...
+                      [--accept-model CID]...",
         ],
         about: concat!(
             "Check a contract on Ethereum mainnet or a file with its runtime bytecode. Proofs in this directory \
              are tried first, then those that the catalog's proof indexes list. Set ETHOTYPE_INDEXES to \
              search your own list of index CIDs or IPNS names before them. A rule given as a CID alone has \
              no catalog. Then Ethotype looks in the indexes of the catalogs that you have read. Set \
-             ETH_RPC_URL to use your own RPC endpoint or another chain. Rules that read storage need an address. ",
+             ETH_RPC_URL to use your own RPC endpoint or another chain. Rules that read storage need an address. \
+             A proof holds in the model of its rule. The domain of the catalog and winterlock.app can publish \
+             a notice that a model is wrong, or that it describes a chain only before a time. Then PASS and \
+             FAIL become UNKNOWN with the notice as the reason, unless --accept-model names the model. Set \
+             ETHOTYPE_NOTICES to domains or CIDs of lists of notices to read these and no others, or to none. ",
             exits!()
         ),
         more: "PROPERTY is DOMAIN/NAME, CATALOG_CID/NAME, a CID or a local name.\n\
-               TARGET is an address or a runtime file. OPTIONS are --input and\n\
-               --proof. CATALOG is DOMAIN, --local or --catalog CID.",
+               TARGET is an address or a runtime file. OPTIONS are --input, --proof\n\
+               and --accept-model. CATALOG is DOMAIN, --local or --catalog CID.",
         args: &[
             place("inputs", "").optional().takes(Takes::Several).hidden(),
             flag("--local", "Check all rules in ethotype.toml").exclusive(),
@@ -253,6 +260,8 @@ pub static COMMANDS: [Command; 19] = [
             option("--input", "NAME=VALUE", "Public input in decimal or 0x hex. Repeat for distinct names")
                 .takes(Takes::Each),
             option("--also", "ADDRESS", "Repeat for matching deployments, up to 100 addresses in total")
+                .takes(Takes::Each),
+            option("--accept-model", "CID", "Let verdicts stand in spite of the notices against this model")
                 .takes(Takes::Each),
         ],
         examples: "ethotype check size-limit runtime.hex\n\

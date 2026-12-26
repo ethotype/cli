@@ -21,7 +21,7 @@ No catalog comes with the CLI. Until you read one, the overview only says how: `
 
 For scripts, `ethotype list --all --json` returns `catalogs` and `fetched`. A single catalog or project listing with `--json` returns its name-to-CID map.
 
-Ethotype stores catalog snapshots and absolute directory paths in `$XDG_CACHE_HOME/ethotype/library`, normally `~/.cache/ethotype/library`. Clearing that directory leaves fetched files and project choices in place. `ETHOTYPE_NO_CACHE=1` skips the browsing history, [downloaded blocks](ipfs.md#reading-through-https) and the Lean module cache.
+Ethotype stores catalog snapshots and absolute directory paths in `$XDG_CACHE_HOME/ethotype/library`, normally `~/.cache/ethotype/library`. Clearing that directory leaves fetched files and project choices in place. `ETHOTYPE_NO_CACHE=1` skips the browsing history, [downloaded blocks](ipfs.md#reading-through-https), the copies of [lists of notices](notices.md#how-old-a-list-can-be) and the Lean module cache.
 
 ## Reopen the copy
 

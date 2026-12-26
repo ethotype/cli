@@ -110,7 +110,8 @@ CODES = {"three": "60f400", "two": "60f4"}
 
 def run(*args, cwd, status=(0,), settings=None):
     # No test asks anyone for a block. What a copy lacks is in no cache, and no gateway answers here.
-    env = dict(os.environ, XDG_CACHE_HOME=str(Path(cwd) / "cache"), ETHOTYPE_GATEWAYS="https://127.0.0.1:1")
+    env = dict(os.environ, XDG_CACHE_HOME=str(Path(cwd) / "cache"), ETHOTYPE_GATEWAYS="https://127.0.0.1:1",
+               ETHOTYPE_NOTICES="none")
     for name in ("IPFS_PATH", "ETHOTYPE_BLOCKS", "PCC_BLOCKS"):
         env.pop(name, None)
     env.update(settings or {})

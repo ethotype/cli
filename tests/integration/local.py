@@ -56,9 +56,11 @@ def node(key):
     with tempfile.TemporaryDirectory(prefix="ethotype-ipfs-") as home:
         repo = Path(home) / "repo"
         # Everybody uses the Lean of this machine.
+        # Nobody asks a real domain for notices about models. A flow about notices names its own sources.
         env = dict(PATH=PATH, HOME=home, IPFS_PATH=str(repo), LIBP2P_FORCE_PNET="1", LIBP2P_TCP_MUX="false",
                    ELAN_HOME=os.environ.get("ELAN_HOME", str(HOME / ".elan")),
-                   XDG_DATA_HOME=os.environ.get("XDG_DATA_HOME", str(HOME / ".local/share")))
+                   XDG_DATA_HOME=os.environ.get("XDG_DATA_HOME", str(HOME / ".local/share")),
+                   ETHOTYPE_NOTICES="none")
         run("ipfs", "init", "--profile=test", env=env, cwd=Path(home))
         # Fail before startup if the Kubo test profile ever stops isolating its network.
         cfg = json.loads((repo / "config").read_text())

@@ -7,6 +7,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 export LEAN_PATH="$work/ignored"
+# ethotype show reads notices about the model of a rule. No test asks a real domain for them.
+export ETHOTYPE_NOTICES=none
 mkdir ignored
 printf 'invalid' > ignored/Bytecode.olean
 printf 'invalid' > ignored/ExitModel.olean

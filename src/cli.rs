@@ -14,7 +14,9 @@ use crate::{
     lean::runtime::read_runtime,
     library,
     models::{self, Rule},
-    need, predicate, project,
+    need,
+    notices::{Effect, Scope, Watch},
+    predicate, project,
     project::Terms,
     property_dag, proving,
     resolver::{self, Observed, Proof},
@@ -194,6 +196,8 @@ struct Given<'a> {
     proof: Option<&'a Proof>,
     /// Whether other rules are answered at the same block, as in a check of a whole catalog.
     shared: bool,
+    /// The lists of notices about models that count for this rule.
+    notices: Scope<'a>,
 }
 
 /// One rule to check.
@@ -343,7 +347,7 @@ impl<'a> Question<'a> {
             Ok(false)
         })?;
         if !results.is_empty() {
-            return Ok(results);
+            return self.noticed(first, record, results);
         }
         let unread = unread.map(|domain| format!(" The catalog of {domain} could not be read."));
         let reason = if self.given.proof.is_some() {
@@ -376,6 +380,24 @@ impl<'a> Question<'a> {
         record.verdict = "UNKNOWN".into();
         record.reason = Some(reason);
         Ok(vec![(Verdict::Unknown, line); rows.len()])
+    }
+
+    /// What the notices about the model of this rule leave of the verdicts of Lean: all of them as they are, or
+    /// none. A notice never makes a verdict, and it is read after the proof was chosen and checked.
+    fn noticed(&self, snapshot: &Snapshot, record: &mut Record, results: Vec<Outcome>) -> Result<Vec<Outcome>> {
+        Ok(match self.given.notices.effect(&self.rule, snapshot, &mut record.notices)? {
+            Effect::Stands => results,
+            Effect::Accepted(model) => {
+                let accepted = |(verdict, line)| (verdict, format!("{line} accepted_model={model}"));
+                results.into_iter().map(accepted).collect()
+            }
+            Effect::Withheld(reason) => {
+                let line = harmless(&format!("UNKNOWN {} {reason}", self.world.provenance(snapshot)));
+                (record.verdict, record.reason, record.proof) = ("UNKNOWN".into(), Some(reason), None);
+                (record.components, record.codes) = (vec![], vec![]);
+                vec![(Verdict::Unknown, line); results.len()]
+            }
+        })
     }
 
     /// quiet leaves the words of the catalog to the caller.
@@ -462,22 +484,34 @@ fn check_batch(world: &dyn World, prop: &str, local: Option<Rule>, targets: &[Ta
 }
 
 /// Check every rule of a catalog, or of this directory without a source.
-fn check_all(world: &dyn World, source: Option<&str>, target: &Target, wallet: &Wallet) -> Result<i32> {
+fn check_all(
+    world: &dyn World,
+    source: Option<&str>,
+    target: &Target,
+    wallet: &Wallet,
+    accepted: Vec<String>,
+) -> Result<i32> {
     let mut terms = if source.is_none() { local_terms(world, true)? } else { None };
     let entries = match &terms {
         Some(terms) => world.described(terms)?.entries,
         None => catalog::load(world, source, false)?.entries,
     };
     let sources = if source.is_none() && terms.is_none() { saved_sources(world) } else { BTreeMap::new() };
+    // The domain of this catalog can publish notices, and so can each domain that a choice was saved from.
+    let domain = source.and_then(notice_domain);
+    let asked: Vec<&str> = domain.into_iter().chain(sources.values().map(String::as_str)).collect();
+    let watch = Watch::start(world, &asked, accepted)?;
     let snapshot = world.subject(target)?;
     let mut used = BTreeSet::new();
-    let mut results: BTreeMap<&str, Outcome> = BTreeMap::new();
+    // One answer for each rule and the domain that it was saved from, which says whose notices count for it.
+    let mut results: BTreeMap<(&str, Option<&str>), Outcome> = BTreeMap::new();
     for (label, prop) in &entries {
-        if !results.contains_key(prop.as_str()) {
+        let source = sources.get(label).map(String::as_str);
+        if !results.contains_key(&(prop.as_str(), source)) {
             let mut ask = || {
                 let local = terms.as_mut().and_then(|terms| terms.remove(label));
-                let source = sources.get(label).map(String::as_str);
-                let given = Given { reference: Some(label), source, wallet, proof: None, shared: true };
+                let notices = watch.scope(source.or(domain));
+                let given = Given { reference: Some(label), source, wallet, proof: None, shared: true, notices };
                 let question = Question::new(world, prop, local, given)?;
                 used.extend(question.labels()?);
                 question.verdict(&snapshot, &mut Record::default(), false)
@@ -485,9 +519,9 @@ fn check_all(world: &dyn World, source: Option<&str>, target: &Target, wallet: &
             let outcome = ask().unwrap_or_else(|err| {
                 (Verdict::Unknown, harmless(&format!("UNKNOWN {} {err}", world.provenance(&snapshot))))
             });
-            results.insert(prop, outcome);
+            results.insert((prop, source), outcome);
         }
-        world.print(&format!("{label} {} property={prop}", results[prop.as_str()].1))?;
+        world.print(&format!("{label} {} property={prop}", results[&(prop.as_str(), source)].1))?;
     }
     need!(wallet.keys().all(|name| used.contains(name)), "Unused wallet input in catalog check");
     Ok(status(results.into_values().map(|(verdict, _)| verdict)))
@@ -509,6 +543,13 @@ fn listing(world: &dyn World, source: Option<&str>) -> Result<Catalog> {
         return world.described(&terms);
     }
     catalog::load(world, source, true)
+}
+
+/// The domain whose catalog a rule is read through. It can publish notices beside the catalog. None for a
+/// catalog that is named by its CID, and for a name of this directory.
+fn notice_domain(reference: &str) -> Option<&str> {
+    let source = reference.split_once('/').map_or(reference, |(source, _)| source);
+    Some(source).filter(|source| is_domain(source) && domains::name(source).is_ok())
 }
 
 /// A property CID, and the rule itself if this directory has it. Compiles the author's own rules if needed.
@@ -600,9 +641,15 @@ fn show(world: &dyn World, reference: &str, definition: Option<&str>) -> Result 
         return Ok(());
     }
     let (key, local) = resolve(world, reference, true)?;
+    let sources = if local.is_none() { saved_sources(world) } else { BTreeMap::new() };
+    let domain = sources.get(reference).map(String::as_str).or_else(|| notice_domain(reference));
     let rule = read_rule(world, &key, local)?;
+    // The lists are read while Lean prints the rule.
+    let watch = Watch::start(world, &domain.into_iter().collect::<Vec<_>>(), vec![])?;
     world.print(&display::overview(&rule, reference, library::about(&key).as_ref())?)?;
-    world.print(&format!("\n{}", render(world, &key, &rule, definition)?))
+    world.print(&format!("\n{}", render(world, &key, &rule, definition)?))?;
+    // What a publisher says against the model of this rule. Nobody verifies it.
+    watch.scope(domain).lines(&rule)?.iter().try_for_each(|line| world.print(line))
 }
 
 fn fetch(world: &dyn World, args: &Args) -> Result {
@@ -725,6 +772,10 @@ fn check_command(world: &dyn World, args: &Args) -> Result<i32> {
     if args.has("--json") && (every || !also.is_empty()) {
         return Err(usage("--json currently supports one property and one target"));
     }
+    let accepted = args.all("--accept-model");
+    if !accepted.iter().all(|model| valid(model, Codec::Dag)) {
+        return Err(usage("--accept-model requires the CID of a model, which ethotype show prints as Definitions"));
+    }
     let reference = match reference {
         Some(reference) if !every => reference,
         domain => {
@@ -732,7 +783,7 @@ fn check_command(world: &dyn World, args: &Args) -> Result<i32> {
                 return Err(usage("--proof requires a single property"));
             }
             let target = target_of(&target).map_err(|err| usage(&err.text))?;
-            return check_all(world, fixed.or(domain.as_deref()), &target, &wallet);
+            return check_all(world, fixed.or(domain.as_deref()), &target, &wallet, accepted);
         }
     };
     let proof = proof_source(args, true)?;
@@ -742,7 +793,13 @@ fn check_command(world: &dyn World, args: &Args) -> Result<i32> {
     need!(valid(&prop, Codec::Dag), "Expected a property CID. Use --catalog for a catalog CID");
     let sources = if local.is_none() { saved_sources(world) } else { BTreeMap::new() };
     let source = sources.get(&reference).map(String::as_str);
-    let given = Given { reference: Some(&reference), source, wallet: &wallet, proof: proof.as_ref(), shared: false };
+    let domain = source.or_else(|| notice_domain(&reference));
+    // The lists of notices are read beside the check, which does not wait for them before it has a verdict.
+    let watch = Watch::start(world, &domain.into_iter().collect::<Vec<_>>(), accepted)?;
+    let watch = watch.shown_by_caller(also.is_empty() && (args.has("--json") || world.terminal()));
+    let notices = watch.scope(domain);
+    let (wallet, proof) = (&wallet, proof.as_ref());
+    let given = Given { reference: Some(&reference), source, wallet, proof, shared: false, notices };
     if also.is_empty() {
         return check(world, &prop, local, &target, given, args.has("--json"));
     }
@@ -865,10 +922,13 @@ fn main(world: &dyn World, args: &Args) -> Result<i32> {
 
 /// Report every failure in one line, with the exit codes scripts rely on.
 pub fn run(args: &[String]) -> i32 {
-    lean::tool(args).unwrap_or_else(|| run_in(&Real, args))
+    let status = lean::tool(args).unwrap_or_else(|| run_in(&Real, args));
+    // A lookup of notices that the command no longer waits for can still have a child.
+    sys::end_children();
+    status
 }
 
-fn run_in(world: &dyn World, args: &[String]) -> i32 {
+pub(crate) fn run_in(world: &dyn World, args: &[String]) -> i32 {
     let result = commands::parse(args).and_then(|args| args.map_or(Ok(0), |args| main(world, &args)));
     let err = match result {
         Ok(status) => return status,

@@ -173,6 +173,8 @@ pub struct Snapshot {
     pub address: Option<String>,
     pub block: Option<String>,
     pub block_hash: Option<String>,
+    /// The Unix time in the header of the block. None for a runtime file, and if the service names no time.
+    pub time: Option<u64>,
     observed: RefCell<BTreeMap<String, U256>>,
 }
 
@@ -237,7 +239,8 @@ impl Snapshot {
 
     /// Read a related deployment at this exact block, never at a new head.
     pub fn at(&self, address: &str) -> Result<Snapshot> {
-        deployed(address, self.block.as_deref(), self.block_hash.as_deref(), &chain)
+        let found = deployed(address, self.block.as_deref(), self.block_hash.as_deref(), &chain)?;
+        Ok(Snapshot { time: self.time, ..found })
     }
 }
 
@@ -252,7 +255,10 @@ fn latest(address: &str, call: Call) -> Result<Snapshot> {
     validate(address)?;
     let read = || {
         let head = call("eth_getBlockByNumber", json!(["latest", false]))?;
-        deployed(address, head["number"].as_str(), head["hash"].as_str(), call)
+        let found = deployed(address, head["number"].as_str(), head["hash"].as_str(), call)?;
+        // The time is in the same header as the hash. Only a notice about the model of a rule asks for it.
+        let time = head["timestamp"].as_str().filter(|time| quantity(time));
+        Ok::<_, Error>(Snapshot { time: time.and_then(|time| u64::from_str_radix(&time[2..], 16).ok()), ..found })
     };
     // The service does not have the block that it named, also after the waits of `patient`. Nothing else was read
     // at that block, so the one that is newest now serves as well. This happens once.
@@ -274,6 +280,7 @@ fn deployed(address: &str, block: Option<&str>, hash: Option<&str>, call: Call) 
         address: Some(address.into()),
         block: block.map(String::from),
         block_hash: hash.map(String::from),
+        time: None,
         observed: RefCell::default(),
     })
 }

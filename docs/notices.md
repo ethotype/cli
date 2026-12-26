@@ -1,0 +1,158 @@
+# Notices about models
+
+Lean checks a proof against the model that the rule links. Nothing checks that the model describes Ethereum correctly, and a published model cannot be corrected, because its CID follows from its content. Two things can make a correct proof say something untrue:
+
+- The model is found wrong.
+- The model describes a chain only up to some fork. The full EVM model, for example, covers Prague, Osaka, BPO1 and BPO2. After the next fork a contract can run in another way than the model says.
+
+So a publisher can say this in a list of notices. A check reads the lists and answers UNKNOWN where a notice speaks against the model of its rule. **A notice can only take a verdict away.** It never makes a PASS or a FAIL, never chooses a proof and never changes what a rule means.
+
+## What a check does
+
+`ethotype show` prints the CID of a rule's model as `Definitions`, and after it what publishers say against this model.
+
+```console
+$ ethotype show right-to-exit
+…
+Property     bafyreic747h3bqm26rrealdkcn2ioe3bqtqx7cflwf7qxm6qj2sywfv6q4
+Definitions  bafyreihkv6igf7gicjma6duva3h7ycv3cwecmy7w726xpn7ih5mxcstere
+Notice       winterlock.app: The model is known to be wrong. SSTORE refunds are wrong.
+```
+
+A check first works as always: it finds a proof and Lean checks it. Only if Lean says PASS or FAIL does the check look for notices about the model. If one speaks against this check, the answer is UNKNOWN with exit code 2, and the reason names the source and the notice.
+
+```console
+$ ethotype check right-to-exit runtime.hex
+UNKNOWN source=runtime Lean accepted a proof, but its verdict does not count, because a notice speaks against the model of this rule. winterlock.app: The model is known to be wrong. SSTORE refunds are wrong. To let the verdict count anyway, add --accept-model bafyreihkv6igf7gicjma6duva3h7ycv3cwecmy7w726xpn7ih5mxcstere
+```
+
+The answer does not say whether Lean found PASS or FAIL. With `--json` the result has the same reason and these fields:
+
+```json
+{"model":"bafyreihkv6…","notices":[{"applies":true,"kind":"wrong","reason":"SSTORE refunds are wrong.","source":"winterlock.app"}],"reason":"Lean accepted a proof, but …","verdict":"UNKNOWN"}
+```
+
+| Field | Meaning |
+|---|---|
+| `model` | The CID of the model of the rule. Only there if a list has a notice about it. |
+| `notices` | Each notice about the model with its `source`, and `applies`: whether it speaks against this check. A notice that this version cannot read has `"unread":true` in place of its fields. |
+| `accepted_model` | The model, if a notice speaks against the check and you accepted the model. Then the verdict stands. |
+| `unread_notice_lists` | The sources whose list could not be read, each with `copy_age` in seconds if an older copy was used. |
+
+A result without notices and with every list read has none of these fields, and is the result of earlier versions.
+
+A notice that does not speak against this check changes nothing in the answer. It is still shown: on stderr for a line, in `notices` for JSON, and as a row of the answer on a terminal. A check of a whole catalog says it once, not for each rule.
+
+```console
+$ ethotype check right-to-exit runtime.hex
+Notice from winterlock.app: The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM. It does not speak against this check.
+PASS source=runtime proof=bafkreifvesw3t73hdm4tkrx4todjnmqi46qcujxhcv3bqa7okziqgqwb5m runtime_sha256=eabc7a70…
+```
+
+## When a notice speaks against a check
+
+A list maps the CID of a model to notices. Only the notices under the CID of the model of the rule count, and only after Lean gave a verdict. There are two kinds.
+
+| Kind | Says | Speaks against |
+|---|---|---|
+| `wrong` | The model is wrong. | Every check of a rule on this model, of an address or of a file. |
+| `covers` | The model describes the chain with the number `chain` only before the Unix time `until`. | A check of a deployed address, if the service answers `eth_chainId` with `chain` and the block that the check read has a `timestamp` of `until` or later. |
+
+A `covers` notice says nothing about a check on another chain, and nothing about a check of a runtime file, which reads no chain. One second before `until` it has no effect. What cannot be found out counts against the model: if the service does not say which chain it serves, or the block has no time, the answer is UNKNOWN.
+
+The time is the time of the block that the check read, not the time of your clock. A publisher who wants to warn earlier writes an earlier time.
+
+A notice of a kind that this version does not know, or with fields that it cannot read, counts against the model for every check. The reason says so and asks you to update Ethotype. Its text is not shown.
+
+## Accept a model in spite of a notice
+
+Read the notice. If you still want the verdict, name the model with its exact CID:
+
+```console
+$ ethotype check right-to-exit runtime.hex --accept-model bafyreihkv6igf7gicjma6duva3h7ycv3cwecmy7w726xpn7ih5mxcstere
+Notice from winterlock.app: The model is known to be wrong. SSTORE refunds are wrong. You accept the model with --accept-model, so the verdict stands.
+PASS source=runtime proof=bafkreifvesw3t7… runtime_sha256=eabc7a70… accepted_model=bafyreihkv6igf7gicjma6duva3h7ycv3cwecmy7w726xpn7ih5mxcstere
+```
+
+The line of a verdict that stands against a notice ends with `accepted_model=`, so a script can tell it from a verdict that nobody questions. The option accepts one model. Repeat it for a catalog with rules on several models. A CID of another model changes nothing, and a value that is no model CID is a wrong command line. There is no way to accept all models at once.
+
+## Where the lists come from
+
+| The rule is named as | Lists that count |
+|---|---|
+| `DOMAIN/NAME`, or `DOMAIN` for the whole catalog | The list of that domain and the list of `winterlock.app`. |
+| A name that `ethotype add` saved from a domain | The list of that domain and the list of `winterlock.app`. |
+| A catalog CID, a property CID, a fetched copy, or a rule of your own project | The list of `winterlock.app`. |
+
+A domain publishes its list beside its catalog, one label further down, and Ethotype finds it the same way.
+
+| Domain | Catalog | List of notices |
+|---|---|---|
+| DNS | DNSLink TXT at `_dnslink.pcc.example.org.` | DNSLink TXT at `_dnslink.notices.pcc.example.org.` with value `dnslink=/ipfs/<list>` |
+| ENS | contenthash on `pcc.wallet.eth` | contenthash on `notices.pcc.wallet.eth` pointing to `ipfs://<list>` |
+
+Only an answer with a valid DNSSEC signature names a list. Ethotype never reads a list from an unsigned answer, also not with a warning. For ENS the Ethereum service is trusted for the answer, as for a catalog. `winterlock.app` is the one source that comes with the program. Its list is published like every other one, and nothing else about notices is built in.
+
+`ETHOTYPE_NOTICES` replaces all of these sources, for every rule:
+
+```sh
+export ETHOTYPE_NOTICES=example.org,bafkrei…   # up to 8 domains or CIDs of lists
+export ETHOTYPE_NOTICES=none                   # read no list
+```
+
+A value that is neither is an error, and the check answers UNKNOWN. A service on a machine without a network gets the list as a block in the [folder of `ETHOTYPE_BLOCKS`](ipfs.md#blocks-from-a-folder) and names its CID in `ETHOTYPE_NOTICES`. Somebody has to bring it a new list when there is one.
+
+Ethotype downloads a whole list and looks for the model on your machine. So a resolver sees the name `_dnslink.notices.pcc.<domain>.` and a gateway sees the CID of the list. Neither learns which rule or model you check. With `IPFS_PATH` set, the list comes through your own node, and 1.1.1.1 is never asked.
+
+## How old a list can be
+
+A check must not get slow or fail because of a list. So Ethotype keeps the last list that it read from each domain, with the time, in `$XDG_CACHE_HOME/ethotype/notices`, normally `~/.cache/ethotype/notices`.
+
+- A copy that is less than a day old is used, and nobody is asked.
+- After a day Ethotype asks again, beside the check. It waits at most four seconds for the answer, counted from the start of the lookup.
+- If asking fails, the check uses the copy and gives its verdict. It asks again after an hour at the earliest.
+- If the copy is then older than a week, or there is none, the check says so in one line on stderr and in `unread_notice_lists`, and gives its verdict.
+
+```
+The list of notices of winterlock.app could not be read. No validated DNS response for _dnslink.notices.pcc.winterlock.app. The copy in use is 8 days old, so a notice about a model can go unseen.
+```
+
+A list that is named by its CID in `ETHOTYPE_NOTICES` is read each time and has no copy.
+
+This has a price, and you should know it:
+
+- **A new notice reaches a machine up to a day late.**
+- **Whoever can block the lookup can hide a new notice.** That is somebody who controls your network, your resolver or the gateways. For a week after the last read nothing shows this. After that every check says that the list could not be read, for as long as the lookup is blocked, and still gives its verdict. A script that does not read stderr or `unread_notice_lists` never notices.
+- Nobody can add a notice without the signature of the domain. A notice that your machine has read keeps counting while the list cannot be read, however long.
+- **Whoever can forge DNS answers can hide the list of a catalog's domain from a machine that never read it, without a sign and for as long as he does it.** Most domains have no list. A machine can often not prove that: Ethotype's own DNSSEC check verifies records and not their absence, and only BIND `delv` does both. So an answer "no such record" without proof is believed for the domain of a catalog from which this machine never read a list. It is not believed for `winterlock.app`, for a source in `ETHOTYPE_NOTICES`, or for a domain whose list this machine has read. There it counts as a lookup that failed.
+- Whoever can write into the folder of copies can hide notices. Ethotype uses the folder only if it and the folders above it are yours and nobody else can write to them. With `ETHOTYPE_NO_CACHE=1` there are no copies and every check asks.
+
+If a verdict must not stand on an old list, treat a result with `unread_notice_lists` as UNKNOWN in your own code.
+
+`ethotype prepare` and `ethotype evaluate` read no notices. [A prepared predicate](runtime.md) runs offline with no model at hand, so the wallet that ships it has to follow the notices about the model itself.
+
+## Format
+
+A list is a raw IPFS block of canonical JSON, up to 32 KiB, like a [catalog](catalogs.md#format-and-trust):
+
+```json
+{"format":"pcc-notices-v1","models":{"bafyreihkv6igf7gicjma6duva3h7ycv3cwecmy7w726xpn7ih5mxcstere":[{"chain":1,"kind":"covers","reason":"Amsterdam changes the EVM.","until":1800921600},{"kind":"wrong","reason":"SSTORE refunds are wrong."}]}}
+```
+
+- `models` maps up to 64 DAG-CBOR model CIDs to 1–8 notices each. It can be empty.
+- `kind` is a name of up to 32 lowercase letters, digits and single hyphens. `reason` is 1–160 characters on one line without control or invisible characters. `chain` is a positive integer and `until` a Unix time before the year 10000, both below 2^64.
+- A `wrong` notice has exactly `kind` and `reason`. A `covers` notice has exactly `chain`, `kind`, `reason` and `until`.
+- Sort keys in ASCII order, omit whitespace, escape everything outside ASCII and write numbers as integers. A block that is not the canonical form of what it says is no list.
+
+A later version can add kinds and fields. A notice that this version cannot read as `wrong` or `covers` stays in the list, counts against its model and never shows its text. A block that is no list at all is treated like a lookup that failed.
+
+The reason is the publisher's word. Nobody verifies it, and Ethotype prints it only inside a line that starts with other words, so it cannot look like a verdict.
+
+## Run it locally
+
+The unit tests try every state of both sources with every verdict and compare each answer with the same check without notices. The [black-box test](../tests/lean/test-notices) checks real proofs with lists from a folder of blocks.
+
+```sh
+cargo test notice
+tools/test notices          # real proofs, with lists from a folder
+```

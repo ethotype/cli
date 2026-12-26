@@ -47,6 +47,8 @@ Ethotype reads public catalogs, properties and certificates through HTTPS gatewa
 
 For a domain name such as `winterlock.app`, Ethotype asks DNS which rules the domain publishes. It asks your own resolver first. Many routers and Ubuntu's default setup drop the DNSSEC signatures it needs, so it then asks 1.1.1.1. The signature is always checked on your machine, by BIND's `delv` if you have a working one and otherwise by [a small validator](../src/dnssec.rs) that is part of Ethotype. The `delv` that comes with macOS cannot check signatures. The public resolver sees which domain you looked up. To avoid that, set `ETHOTYPE_DNS_SERVER` to a DNSSEC-capable resolver you prefer. Ethotype never asks 1.1.1.1 when that is set or when you read through Kubo. You can also use a [fixed catalog](catalogs.md#winterlock-snapshot).
 
+A check also asks DNS for the [notices about models](notices.md) that the domain of the catalog and `winterlock.app` publish, once a day for each. The resolver sees these two names and not what you check. Set `ETHOTYPE_NOTICES=none` to ask nobody, or name your own sources there.
+
 For a deployed address or a name such as `johba37.eth`, Ethotype asks a public Ethereum mainnet service and names it in the result. It tries four operators in a fixed order and uses the first that answers. That service sees which address you check, and a wrong answer from it can lead to a wrong verdict. Set `ETH_RPC_URL` to an endpoint you trust, or to one for another chain, and Ethotype uses only that. To check code from your build, give a file with its runtime bytecode instead of an address. That works for rules that need no chain state.
 
 ## Behind a proxy
