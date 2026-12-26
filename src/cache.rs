@@ -60,12 +60,18 @@ pub fn make(folder: &Path) -> std::io::Result<()> {
 
 /// Unverified bytes. The caller must check them against the CID.
 pub fn load_block(key: &str, limit: usize) -> Option<Vec<u8>> {
-    load(&directory("blocks")?.join(key), limit)
+    load(&directory("blocks")?.join(key), limit, false)
 }
 
-fn load(path: &Path, limit: usize) -> Option<Vec<u8>> {
-    // Never follow a link or wait on a pipe.
-    let file = fs::File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
+/// Unverified bytes from a folder that the user names. A link there is followed: only the CID of the bytes counts.
+pub fn load_given(folder: &Path, key: &str, limit: usize) -> Option<Vec<u8>> {
+    load(&folder.join(key), limit, true)
+}
+
+fn load(path: &Path, limit: usize, links: bool) -> Option<Vec<u8>> {
+    // Never wait on a pipe, and in the cache never follow a link.
+    let flags = if links { libc::O_NONBLOCK } else { libc::O_NOFOLLOW | libc::O_NONBLOCK };
+    let file = fs::File::options().read(true).custom_flags(flags).open(path).ok()?;
     let info = file.metadata().ok()?;
     if !info.is_file() || info.len() > limit as u64 {
         return None;
@@ -156,13 +162,22 @@ mod tests {
         let home = TempDir::new().unwrap();
         let file = |name: &str| home.path().join(name);
         fs::write(file("block"), b"1234").unwrap();
-        assert_eq!(load(&file("block"), 4).unwrap(), b"1234");
-        assert_eq!(load(&file("block"), 3), None);
         symlink(file("block"), file("link")).unwrap();
+        symlink(file("absent"), file("dangling")).unwrap();
+        symlink("/dev/zero", file("endless")).unwrap();
         assert!(Command::new("mkfifo").arg(file("pipe")).status().unwrap().success());
-        for bad in ["link", "pipe", "absent", ""] {
-            assert_eq!(load(&file(bad), 4), None, "{bad}");
+        for links in [false, true] {
+            assert_eq!(load(&file("block"), 4, links).unwrap(), b"1234");
+            assert_eq!(load(&file("block"), 3, links), None);
+            for bad in ["pipe", "absent", "dangling", "endless", ""] {
+                assert_eq!(load(&file(bad), 4, links), None, "{bad}");
+            }
         }
+        // Only a folder that the user names may hold links.
+        assert_eq!(load(&file("link"), 4, false), None);
+        assert_eq!(load(&file("link"), 4, true).unwrap(), b"1234");
+        assert_eq!(load(&file("link"), 3, true), None);
+        assert_eq!(load_given(home.path(), "link", 4).unwrap(), b"1234");
     }
 
     #[test]

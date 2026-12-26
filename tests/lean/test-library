@@ -108,10 +108,12 @@ PROOFS = {
 CODES = {"three": "60f400", "two": "60f4"}
 
 
-def run(*args, cwd, status=(0,)):
+def run(*args, cwd, status=(0,), settings=None):
     # No test asks anyone for a block. What a copy lacks is in no cache, and no gateway answers here.
     env = dict(os.environ, XDG_CACHE_HOME=str(Path(cwd) / "cache"), ETHOTYPE_GATEWAYS="https://127.0.0.1:1")
-    env.pop("IPFS_PATH", None)
+    for name in ("IPFS_PATH", "ETHOTYPE_BLOCKS", "PCC_BLOCKS"):
+        env.pop(name, None)
+    env.update(settings or {})
     done = subprocess.run([ETHOTYPE, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=600)
     assert done.returncode in status, (args, done.returncode, done.stdout[-500:], done.stderr[-1500:])
     return done
@@ -215,10 +217,10 @@ class World:
         return folder
 
 
-def check(folder, code, proof, verdict, *more, reason=""):
+def check(folder, code, proof, verdict, *more, reason="", settings=None):
     """The answer of ethotype check for a copy, which must be this verdict with its status."""
     status = ("PASS", "FAIL", "UNKNOWN").index(verdict)
-    done = run("check", "rule", code, "--proof", proof, *more, cwd=folder, status=(status,))
+    done = run("check", "rule", code, "--proof", proof, *more, cwd=folder, status=(status,), settings=settings)
     said = done.stdout + done.stderr
     assert done.stdout.startswith(verdict) and reason in said, (verdict, reason, done.stdout, done.stderr[-800:])
 
@@ -334,6 +336,20 @@ def main(work):
         # A proof-v2 is checked as before, whatever is in the cache.
         (check, one, three, files["alone"], "PASS"))
     assert "Plain.Sized code 3" in run("show", "rule", cwd=one).stdout
+    # A service without a network hands the blocks over in a folder, each in a file named by its CID, and lets
+    # the wallet ask no gateway. The cache of this copy has no block of a library.
+    bare, store = world.copy(table), work / "blocks"
+    store.mkdir()
+    for name, data in {**low.files(), **top.files()}.items():
+        (store / name).write_bytes(data)
+    offline = {"ETHOTYPE_BLOCKS": str(store), "ETHOTYPE_GATEWAYS": "none"}
+    check(bare, three, files["pass"], "PASS", settings=offline)
+    # Without the folder nobody is asked. A file with other bytes under the name of a block is no block.
+    nobody = "ETHOTYPE_GATEWAYS is none, so no gateway was asked"
+    check(bare, three, files["pass"], "UNKNOWN", settings={"ETHOTYPE_GATEWAYS": "none"}, reason=nobody)
+    (store / top.cid).write_bytes(low.listed)
+    check(bare, three, files["pass"], "UNKNOWN", settings=offline,
+          reason=f"The folder in ETHOTYPE_BLOCKS has no such block, and {nobody}")
     state = dict(work=work, world=world, table=table, text=text, low=low, top=top, proofs=proofs, files=files)
     counts = [part(**state) for part in (axioms, meaning, lists, chains, budget)]
     print(f"Proofs with one, two and four libraries checked, and {sum(counts)} proofs, libraries and lists refused")

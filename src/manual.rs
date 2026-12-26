@@ -152,7 +152,15 @@ For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. etho
         "Up to four comma-separated HTTPS origins serving raw blocks. \
          Defaults to https://ipfs.winterlock.app, https://ipfs.filebase.io, \
          https://gateway.pinata.cloud and https://trustless-gateway.link. The next one is asked after an error or \
-         one second. Gateways see requested IDs. Ethotype checks each CID. IPNS lookups are untrusted hints.",
+         one second. Gateways see requested IDs. Ethotype checks each CID. IPNS lookups are untrusted hints. \
+         Set to none to ask no gateway. A block that is neither in the folder of ETHOTYPE_BLOCKS nor among \
+         the downloaded blocks then ends the command at once.",
+    );
+    page.paragraph(
+        "ETHOTYPE_BLOCKS",
+        "A folder of blocks, each in a file named by its CID, for use without a network. Ethotype looks \
+         there first and checks each file against its CID like the answer of a gateway. For a block that \
+         the folder lacks, it goes on to its downloaded blocks and the gateways, or to your node.",
     );
     page.paragraph(
         "IPFS_PATH",

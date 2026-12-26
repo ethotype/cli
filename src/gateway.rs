@@ -1,4 +1,5 @@
-//! Read bounded IPFS blocks over HTTPS. Only immutable blocks are cached, and every read checks the CID.
+//! Read bounded IPFS blocks from a folder that the user names or over HTTPS. Only immutable blocks are cached, and
+//! every read checks the CID.
 use crate::{
     cache,
     content::{Codec, cid, link_target, valid},
@@ -7,6 +8,7 @@ use crate::{
 };
 use std::{
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    path::Path,
     sync::{Arc, Mutex, Once, mpsc},
     thread,
     time::Duration,
@@ -25,8 +27,14 @@ type Block = (Vec<u8>, Codec);
 /// Asks one gateway.
 type Fetch = dyn Fn(&str) -> Result<Block> + Send + Sync;
 
-/// Hosts with an optional port, in order.
+/// The value of ETHOTYPE_GATEWAYS that lets a command ask no gateway at all.
+const NONE: &str = "none";
+
+/// Hosts with an optional port, in order. None of them for the word `none`.
 fn origins(setting: &str) -> Result<Vec<String>> {
+    if setting == NONE {
+        return Ok(vec![]);
+    }
     let values: Vec<_> = setting.split(',').collect();
     need!(values.len() <= 4, "ETHOTYPE_GATEWAYS accepts up to four HTTPS origins");
     let mut hosts = Vec::new();
@@ -37,7 +45,7 @@ fn origins(setting: &str) -> Result<Vec<String>> {
             !host.is_empty()
                 && host.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')
                 && port.is_none_or(|port| (1..=5).contains(&port.len()) && port.bytes().all(|c| c.is_ascii_digit())),
-            "Use comma-separated HTTPS origins in ETHOTYPE_GATEWAYS, e.g. https://ipfs.winterlock.app"
+            "Use comma-separated HTTPS origins in ETHOTYPE_GATEWAYS, e.g. https://ipfs.winterlock.app, or none"
         );
         need!(
             port.is_none_or(|port| port.parse::<u16>().is_ok_and(|port| port > 0)),
@@ -142,10 +150,41 @@ impl Memory {
 
 static MEMORY: Mutex<Memory> = Mutex::new(Memory(Vec::new()));
 
-/// Read one verified block. Without a codec, key is an IPNS name of an index.
+/// A block from a folder of blocks: the file whose name is the CID, if its bytes are that block. A file that is
+/// missing, longer than the limit or of other bytes is no answer, like such an answer of a gateway.
+fn stored(folder: &Path, key: &str, codec: Codec, limit: usize) -> Result<Option<Vec<u8>>> {
+    need!(folder.is_dir(), "ETHOTYPE_BLOCKS must name a folder of blocks, each in a file named by its CID");
+    // Only a CID is the name of a file there, so no key leads out of the folder.
+    let found = if valid(key, codec) { cache::load_given(folder, key, limit) } else { None };
+    Ok(found.filter(|data| cid(data, codec) == key))
+}
+
+/// A verified block from the folder that ETHOTYPE_BLOCKS names. None without the setting or without the block.
+pub fn given(key: &str, codec: Codec, limit: usize) -> Result<Option<Vec<u8>>> {
+    match sys::setting("BLOCKS") {
+        Some(folder) => stored(Path::new(&folder), key, codec, limit),
+        None => Ok(None),
+    }
+}
+
+/// What a command says about a block if it may ask no gateway.
+fn unasked(key: &str, folder: bool) -> String {
+    let folder = if folder { "The folder in ETHOTYPE_BLOCKS has no such block, and " } else { "" };
+    format!("Could not retrieve {key}. {folder}ETHOTYPE_GATEWAYS is {NONE}, so no gateway was asked.")
+}
+
+/// Read one verified block. Without a codec, key is an IPNS name of an index. A block comes from the folder of
+/// ETHOTYPE_BLOCKS if it is there, and from nowhere else then.
 pub fn read(key: &str, codec: Option<Codec>, limit: usize) -> Result<(Vec<u8>, Codec)> {
     let hosts = origins(&sys::setting("GATEWAYS").unwrap_or_else(|| DEFAULT.into()))?;
+    if let Some(codec) = codec
+        && let Some(data) = given(key, codec, limit)?
+    {
+        return Ok((data, codec));
+    }
     let ask = || {
+        // A name is in no folder.
+        need!(!hosts.is_empty(), "{}", unasked(key, codec.is_some() && sys::setting("BLOCKS").is_some()));
         let wanted = key.to_string();
         race(&hosts, key, HEAD_START, Arc::new(move |host| fetch(host, &wanted, codec, limit)), &over_limit)
     };
@@ -349,8 +388,24 @@ mod tests {
     fn settings() {
         assert_eq!(origins(DEFAULT).unwrap().len(), 4);
         assert_eq!(origins("https://a.b/,https://a.b,https://c:8443").unwrap(), ["a.b", "c:8443"]);
+        // One word asks nobody. It is no host, and nothing else means the same.
+        assert_eq!(origins("none").unwrap(), [""; 0]);
+        let key = cid(BLOCK, Codec::Raw);
+        assert_eq!(
+            unasked(&key, false),
+            format!("Could not retrieve {key}. ETHOTYPE_GATEWAYS is none, so no gateway was asked.")
+        );
+        assert!(
+            unasked(&key, true).contains(". The folder in ETHOTYPE_BLOCKS has no such block, and ETHOTYPE_GATEWAYS is")
+        );
         for bad in [
             "",
+            "None",
+            "none,none",
+            "none,https://host",
+            "https://none,none",
+            " none",
+            "off",
             "http://host",
             "https://",
             "https:///",
@@ -368,6 +423,45 @@ mod tests {
             &["https://one.test"; 5].join(","),
         ] {
             assert!(origins(bad).unwrap_err().text.contains("ETHOTYPE_GATEWAYS"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_folder_of_blocks() {
+        let home = sys::TempDir::new().unwrap();
+        let folder = home.path().join("blocks");
+        std::fs::create_dir(&folder).unwrap();
+        let (raw, dag) = (cid(BLOCK, Codec::Raw), cid(BLOCK, Codec::Dag));
+        let other = cid(b"other", Codec::Raw);
+        let read = |key: &str, codec, limit| stored(&folder, key, codec, limit).unwrap();
+        assert_eq!(read(&raw, Codec::Raw, 5), None);
+        std::fs::write(folder.join(&raw), BLOCK).unwrap();
+        assert_eq!(read(&raw, Codec::Raw, 5), Some(BLOCK.to_vec()));
+        assert_eq!(read(&raw, Codec::Raw, usize::MAX), Some(BLOCK.to_vec()));
+        // The limit of the question holds for a file as for a gateway.
+        assert_eq!(read(&raw, Codec::Raw, 4), None);
+        // The same bytes are another block under another codec, and its file has another name.
+        assert_eq!(read(&dag, Codec::Dag, 5), None);
+        assert_eq!(read(&raw, Codec::Dag, 5), None);
+        std::os::unix::fs::symlink(folder.join(&raw), folder.join(&dag)).unwrap();
+        assert_eq!(read(&dag, Codec::Dag, 5), Some(BLOCK.to_vec()));
+        // Other bytes under the name of a block are no block, whatever their length.
+        for wrong in [&b"blocK"[..], b"", b"block\n", &[0; 9]] {
+            std::fs::write(folder.join(&other), wrong).unwrap();
+            assert_eq!(read(&other, Codec::Raw, 99), None, "{wrong:?}");
+        }
+        // Only a CID is asked for. No other name is read, also not one that exists.
+        std::fs::write(home.path().join("secret"), BLOCK).unwrap();
+        std::fs::write(folder.join("plain"), BLOCK).unwrap();
+        for name in
+            ["../secret", "plain", "", ".", &format!("../blocks/{raw}"), &format!("{raw}/"), &raw.to_uppercase()]
+        {
+            assert_eq!(read(name, Codec::Raw, 5), None, "{name}");
+        }
+        // A setting that names no folder is an error, and never a reason to ask somebody else.
+        for bad in [folder.join(&raw), folder.join("absent"), "".into()] {
+            let err = stored(&bad, &raw, Codec::Raw, 5).unwrap_err();
+            assert!(err.text.starts_with("ETHOTYPE_BLOCKS must name a folder"), "{err}");
         }
     }
 

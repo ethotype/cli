@@ -26,9 +26,24 @@ flowchart LR
 
 Ethotype requests [raw IPFS blocks](https://docs.ipfs.tech/reference/http/gateway/) from `https://ipfs.winterlock.app`, which holds the Winterlock rules and proofs. The public gateways `https://ipfs.filebase.io`, `https://gateway.pinata.cloud` and `https://trustless-gateway.link` follow in that order. Every block must match its CID and size limit. Ethotype asks the next gateway after a redirect, HTTP error, oversized response or CID mismatch, or if there is no answer within a second. The first verified answer wins. Lean checks the certificate locally. If Ethotype cannot establish a verdict, `check` returns UNKNOWN.
 
-Gateway operators can see your IP address and requested identifiers. Configure up to four comma-separated HTTPS origins with `ETHOTYPE_GATEWAYS` to replace the defaults. Each origin must serve `/ipfs/<cid>?format=raw` directly. Ethotype keeps up to 64 MiB of downloaded blocks in `$XDG_CACHE_HOME/ethotype/blocks`, normally `~/.cache/ethotype/blocks`, and checks each one against its CID again before use. IPNS lookups are never stored. The folder shows which rules and proofs you looked at. You can delete it at any time, or set `ETHOTYPE_NO_CACHE=1` to disable reuse.
+Gateway operators can see your IP address and requested identifiers. Configure up to four comma-separated HTTPS origins with `ETHOTYPE_GATEWAYS` to replace the defaults, or `none` to [ask no gateway](#blocks-from-a-folder). Each origin must serve `/ipfs/<cid>?format=raw` directly. Ethotype keeps up to 64 MiB of downloaded blocks in `$XDG_CACHE_HOME/ethotype/blocks`, normally `~/.cache/ethotype/blocks`, and checks each one against its CID again before use. IPNS lookups are never stored. The folder shows which rules and proofs you looked at. You can delete it at any time, or set `ETHOTYPE_NO_CACHE=1` to disable reuse.
 
 For local or private data, set `IPFS_PATH` to the Kubo repository before running Ethotype. This setting and `LIBP2P_FORCE_PNET=1` disable all gateway requests, including fallback on a miss, and leave the block folder unused. Publishing always uses the node you configure this way.
+
+## Blocks from a folder
+
+A service that checks proofs on a machine without a network can hand Ethotype the blocks in a folder. Set `ETHOTYPE_BLOCKS` to a folder in which each block is a file named by its CID. The files in `~/.cache/ethotype/blocks` have this form, and `ipfs block get "$cid" > "$cid"` writes one.
+
+```sh
+export ETHOTYPE_BLOCKS=/srv/blocks ETHOTYPE_GATEWAYS=none
+ethotype check "$property" runtime.hex --proof "$proof_cid"
+```
+
+Ethotype looks in this folder first for every block that it reads by a CID: a property, its rule and model, a library, a proof and the fixed snapshot of a proof index. It compares the bytes with the CID and with the size limit of the block, exactly as it does with the answer of a gateway. So the folder needs no trust, and a file in it may be a link. Nothing from it is copied into the folder of downloaded blocks.
+
+If the folder lacks a block, or the file under that name holds other bytes, Ethotype goes on as it does without the setting: to its downloaded blocks and then to the gateways, or to Kubo if `IPFS_PATH` is set. Kubo still resolves a proof index itself. A setting that names no folder is an error, and never a reason to ask a gateway.
+
+`ETHOTYPE_GATEWAYS=none` lets Ethotype ask no gateway at all. A block that is neither in the folder nor among the downloaded blocks then ends the check at once with UNKNOWN, and the message names the block. A proof index under an IPNS name cannot be read without a gateway, so give such a service the CID of a snapshot in `ETHOTYPE_INDEXES`, or the proof itself.
 
 ## Check values that can change
 
@@ -203,7 +218,7 @@ proof-v3 PASS 117 21f1…c9bc bafyrei…
 proof-v3 EVAL 117 21f1…c9bc bafyrei… 7
 ```
 
-The wallet fetches the libraries like the blocks of a model, from the gateways, its block folder or Kubo. A [saved copy](saving.md) of a rule does not hold them. The wallet compares every block with its CID and every index with the one spelling, and it follows `base` down to the model. If that is not the model of the rule, the answer is UNKNOWN. Then Lean works in this order:
+The wallet fetches the libraries like the blocks of a model, from [a folder that it is given](#blocks-from-a-folder), the gateways, its block folder or Kubo. A [saved copy](saving.md) of a rule does not hold them. The wallet compares every block with its CID and every index with the one spelling, and it follows `base` down to the model. If that is not the model of the rule, the answer is UNKNOWN. Then Lean works in this order:
 
 1. It loads the model, reads the rule and checks that the rule uses only what the model and `Init` and `Std` declare. The kernel checks the statement about this contract. Now the question is fixed, and nothing of a library has been read.
 2. It loads each library from the lowest one upwards. The kernel checks every declaration. A library may use everything below it, and it declares only names that are new. So it cannot change a definition of the model, of Lean or of another library, and it cannot define a name of the rule. It cannot add an axiom, a constant without a visible definition or anything that Lean calls unsafe, and none of its names begins with `_pcc`.
