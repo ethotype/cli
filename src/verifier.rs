@@ -1,267 +1,205 @@
 //! Offline Lean replay. The caller chooses the property and supplies trusted observations.
 use crate::{
-    composition,
-    content::{hex, sha256},
+    composition::{self, Claim, Header},
     error::Result,
     identity, inputs, invalid,
     lean::{
         Limit, Log,
-        check::{self, Question},
+        check::{self, Folder, Question},
         modules,
-        runtime::MAX_RUNTIME,
     },
-    models::{self, Layer, Library, Rule},
-    need, predicate,
-    sys::{self, TempDir},
+    limits,
+    models::{Library, Rule},
+    need,
     uint::U256,
 };
-use std::{collections::BTreeMap, fmt::Write, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
-pub const MAX_BATCH: usize = 100;
-const SECONDS: u64 = 240;
-
-/// One predicate table and compressed proof block, applied to ordered code positions.
+/// One rule and a compressed proof block for it, about contracts by their places in the question.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Claim {
+pub struct Evidence {
     pub positions: Vec<usize>,
     pub rule: Rule,
     pub proof: Vec<u8>,
-    /// The libraries that a proof-v3 names, from the model of the rule upwards. No other proof has any.
+    /// The libraries that the proof names, from the model of the rule upwards.
     pub libraries: Vec<Arc<Library>>,
 }
 
-impl Claim {
-    /// A claim whose proof names no library.
+impl Evidence {
+    /// With a proof that names no library.
     pub fn new(positions: Vec<usize>, rule: Rule, proof: Vec<u8>) -> Self {
         Self { positions, rule, proof, libraries: vec![] }
     }
 }
 
-/// The libraries that the checker loads for a claim, with their CIDs. Only a proof-v3 has any. It names the
-/// uppermost one, and they must lead from there to the model of the rule.
-fn layers(claim: &Claim, proof: &[u8]) -> Result<Vec<Layer>> {
-    match composition::library(proof)? {
-        Some(named) => identity::chain(&claim.rule, &claim.libraries, &named),
-        None => {
-            need!(claim.libraries.is_empty(), "Only a proof-v3 names a library");
-            Ok(vec![])
-        }
-    }
-}
-
+/// What a proof says for one row of values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Verdict {
     Pass,
     Fail,
-    Unknown,
-}
-
-/// What the claims say about the observation rows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Answer {
-    /// One for each row, in their order.
-    pub verdicts: Vec<Verdict>,
-    /// Lean accepted a one-way proof, and it does not cover the values. Then the verdict is UNKNOWN, and this
+    /// Lean accepted a proof with the claim IF, and it does not cover these values. For a user this is UNKNOWN, and it
     /// only says why.
-    pub uncovered: bool,
+    Uncovered,
+    Unknown,
 }
 
 /// The end of the sentence about a proof that Lean accepted and that does not cover the values.
 pub const UNCOVERED: &str = "covers only some inputs, and not these. So nothing is known about the rule here.";
 
 /// Only an exact answer is a verdict.
-fn verdict(line: &str) -> Verdict {
+pub fn verdict(line: &str) -> Verdict {
     match line {
         "PASS" => Verdict::Pass,
         "FAIL" => Verdict::Fail,
+        check::UNCOVERED => Verdict::Uncovered,
         _ => Verdict::Unknown,
     }
 }
 
-/// The unmodified checker. Tests use another one.
-type Ask<'a> = &'a mut dyn FnMut(Question) -> Result<String>;
-
-fn lean(question: Question) -> Result<String> {
-    // Loading the libraries of a proof takes longer than everything else.
-    let seconds = match question {
-        Question::Proof { libraries: [_, ..], .. } => models::LIBRARY_SECONDS,
-        _ => SECONDS,
-    };
-    check::ask(question, None, &mut Log::quiet(), Limit::seconds(seconds))
+/// The exit status for these verdicts. FAIL takes precedence over UNKNOWN, then PASS.
+pub fn status(verdicts: impl IntoIterator<Item = Verdict>) -> i32 {
+    let found: Vec<_> = verdicts.into_iter().collect();
+    if found.contains(&Verdict::Fail) {
+        1
+    } else if found.is_empty() || found.iter().any(|verdict| *verdict != Verdict::Pass) {
+        2
+    } else {
+        0
+    }
 }
 
-/// One verdict per observation row. The expected property CID is independent of the untrusted claims,
-/// in dependency order with the root last. Codes and rows follow the property's input order.
-pub fn verify(prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], claims: &[Claim]) -> Result<Answer> {
-    need!((1..=MAX_BATCH).contains(&rows.len()), "Expected 1–100 observation rows");
-    Ok(answer(prop, codes, rows, claims, &mut |question| {
+/// The unmodified checker. Tests use another one.
+pub type Ask<'a> = &'a mut dyn FnMut(Question) -> Result<String>;
+
+pub fn lean(question: Question) -> Result<String> {
+    check::ask(question, &mut Log::quiet(), Limit::seconds(limits::WAIT))
+}
+
+/// One verdict per observation row. The expected property CID is independent of the untrusted evidence, in dependency
+/// order with the root last. Codes and rows follow the property's input order.
+pub fn verify(prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], evidence: &[Evidence]) -> Result<Vec<Verdict>> {
+    need!((1..=limits::ROWS).contains(&rows.len()), "Expected 1–{} observation rows", limits::ROWS);
+    let found = replay(prop, codes, rows, evidence, &mut |question| {
         modules::private_cache(); // Tells the user if it is refused. The output of the checker stays hidden.
         lean(question)
-    }))
-}
-
-fn answer(prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], claims: &[Claim], ask: Ask) -> Answer {
-    let mut uncovered = false;
-    let verdicts = replay(prop, codes, rows, claims, &mut |question| {
-        let said = ask(question)?;
-        uncovered = said == check::UNCOVERED;
-        Ok(said)
     });
-    Answer { verdicts: verdicts.unwrap_or_else(|_| vec![Verdict::Unknown; rows.len()]), uncovered }
+    Ok(found.unwrap_or_else(|_| vec![Verdict::Unknown; rows.len()]))
 }
 
-/// An error means UNKNOWN for all rows.
-fn replay(prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], claims: &[Claim], ask: Ask) -> Result<Vec<Verdict>> {
-    let wrong = || invalid!("The claims do not fit the question");
-    let root = claims.last().filter(|_| claims.len() <= composition::MAX_NODES).ok_or_else(wrong)?;
+/// The libraries that one check loads for all of this evidence, from the model upwards. One environment of the kernel
+/// holds them, so they are one chain, and each proof names a library of it or none.
+pub fn libraries(evidence: &[Evidence]) -> Result<Vec<Arc<Library>>> {
+    let mut chains = vec![];
+    for part in evidence {
+        let layers = identity::stack(part.rule.model(), &part.libraries)?;
+        chains.push((layers.into_iter().map(|layer| layer.cid).collect::<Vec<_>>(), &part.libraries));
+    }
+    let Some((longest, found)) = chains.iter().max_by_key(|(cids, _)| cids.len()) else { return Ok(vec![]) };
+    for (cids, _) in &chains {
+        if let Some((other, own)) = cids.iter().zip(longest).find(|(other, own)| other != own) {
+            return Err(invalid!(
+                "These proofs use the libraries {own} and {other}, and neither rests on the other. One check can only \
+                 load libraries that rest on each other"
+            ));
+        }
+    }
+    Ok((*found).clone())
+}
+
+/// Reconstruct the graph from the supplied blocks. Never trust how a resolver came to it. An error means UNKNOWN for
+/// all rows.
+fn replay(prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], evidence: &[Evidence], ask: Ask) -> Result<Vec<Verdict>> {
+    let wrong = || invalid!("The evidence does not fit the question");
+    let root = evidence.last().filter(|_| evidence.len() <= limits::NODES).ok_or_else(wrong)?;
     let (paths, scalars) = inputs::split(&inputs::names(&root.rule)?);
-    if claims.iter().any(|claim| claim.proof.len() > composition::MAX_PROOF)
-        || identity::property_id(&root.rule)? != prop
+    if identity::property_id(&root.rule)? != prop
         || codes.len() != paths.len() + 1
         || !root.positions.iter().copied().eq(0..codes.len())
-        || codes.iter().any(|code| !(1..=MAX_RUNTIME).contains(&code.len()))
+        || codes.iter().any(|code| !(1..=limits::CONTRACT).contains(&code.len()))
         || rows.iter().any(|row| row.len() != scalars.len())
     {
         return Err(wrong());
     }
-    if let ([claim], [code], [row]) = (claims, codes, rows) {
-        let proof = composition::unpack(&claim.proof)?;
-        let libraries = layers(claim, &proof)?;
-        let values: Vec<String> = row.iter().map(U256::to_string).collect();
-        let (rule, libraries) = (&claim.rule, &libraries[..]);
-        let question = Question::Proof { action: "verify", rule, code, proof: &proof, values: &values, libraries };
-        let found = verdict(&ask(question)?);
-        // The checker says so itself. A one-way proof refutes nothing, whatever becomes of that.
-        need!(found != Verdict::Fail || !composition::one_way(&proof), "A one-way proof cannot give FAIL");
-        return Ok(vec![found]);
-    }
-    need!(claims.len() > 1, "A single claim answers one question");
-    graph(codes, rows, claims, ask)
-}
-
-/// Reconstruct edges from the supplied blocks. Never trust a resolver's graph manifest.
-fn graph(codes: &[Vec<u8>], rows: &[Vec<U256>], claims: &[Claim], ask: Ask) -> Result<Vec<Verdict>> {
-    let wrong = || invalid!("Invalid graph subject or predicate");
-    let work = TempDir::new()?;
-    let write = |name: String, data: &[u8]| sys::create_new(&work.path().join(name), data);
-    for (i, code) in codes.iter().enumerate() {
-        write(format!("c{i}.hex"), hex(code).as_bytes())?;
-        write(format!("c{i}.digest"), hex(&sha256(code)).as_bytes())?;
-    }
-    let lines = rows.iter().map(|row| row.iter().map(U256::to_string).collect::<Vec<_>>().join(" ") + "\n");
-    write("values".into(), lines.collect::<String>().as_bytes())?;
-    let (mut rules, mut known, mut graph) = (BTreeMap::new(), BTreeMap::new(), String::new());
-    for (i, Claim { positions, rule, proof, libraries }) in claims.iter().enumerate() {
+    let (model, libraries) = (root.rule.model(), libraries(evidence)?);
+    let rows: Vec<Vec<String>> = rows.iter().map(|row| row.iter().map(U256::to_string).collect()).collect();
+    let mut folder = Folder::new(codes, &rows)?;
+    let (mut rules, mut known, mut claim) = (BTreeMap::new(), BTreeMap::new(), Claim::Pass);
+    for (at, Evidence { positions, rule, proof, libraries }) in evidence.iter().enumerate() {
         let (paths, scalars) = inputs::split(&inputs::names(rule)?);
-        // A linked proof hands contracts on as Demo.Code, so no rule about plain bytes is part of one. Nor is a
-        // proof that names a library, which exists only on a model in several parts.
-        if models::select(rule)? != models::bytecode()
-            || !libraries.is_empty()
-            || inputs::plain_bytes(rule)
+        let last = at + 1 == evidence.len();
+        if rule.model() != model
             || positions.len() != 1 + paths.len()
             || positions.iter().enumerate().any(|(at, j)| *j >= codes.len() || positions[..at].contains(j))
-            || !scalars.is_empty() && i + 1 != claims.len()
+            || !scalars.is_empty() && !last
         {
             return Err(wrong());
         }
         let prop = identity::property_id(rule)?;
-        need!(!known.contains_key(&(prop.clone(), positions.clone())), "Duplicate claim");
+        need!(!known.contains_key(&(prop.clone(), positions.clone())), "Two proofs of the same");
+        need!(proof.len() <= limits::BLOCK, "Oversized proof");
         let raw = composition::unpack(proof)?;
-        need!(
-            composition::library(&raw)?.is_none(),
-            "A proof that names a library cannot be part of a linked proof yet"
-        );
-        need!(!composition::one_way(&raw), "A one-way proof cannot be a linked proof or a part of one");
-        let mut children: Vec<usize> = vec![];
-        if raw.starts_with(b"proof-v2 LINK ") {
-            for (local, child) in composition::premises(&raw, &codes[positions[0]])? {
-                let term: &Rule = rules.get(&child).copied().ok_or_else(wrong)?;
-                let selected = composition::subjects(&paths, positions, &local, term)?;
-                children.push(*known.get(&(child, selected)).ok_or_else(wrong)?);
-            }
+        let header = Header::read(&raw, &codes[positions[0]])?;
+        need!(last || header.claim == Claim::Pass, "A premise needs a proof with the claim PASS");
+        identity::chain(model, libraries, header.library.as_deref())?;
+        let mut premises: Vec<usize> = vec![];
+        for (local, child) in header.premises {
+            let term: &Rule = rules.get(&child).copied().ok_or_else(wrong)?;
+            let selected = composition::subjects(&paths, positions, &local, term)?;
+            premises.push(*known.get(&(child, selected)).ok_or_else(wrong)?);
         }
         rules.insert(prop.clone(), rule);
-        known.insert((prop, positions.clone()), i);
-        write(format!("n{i}.expr"), rule)?;
-        write(format!("n{i}.pcc"), &raw)?;
-        let children = if children.is_empty() { "-".into() } else { composition::csv(&children) };
-        let _ = writeln!(graph, "{} {children}", composition::csv(positions));
+        known.insert((prop, positions.clone()), at);
+        folder.add(rule, &raw, positions, &premises)?;
+        claim = header.claim;
     }
-    write("graph".into(), graph.as_bytes())?;
-    let answer = ask(Question::Link { action: "link-check", folder: work.path() })?;
-    let verdicts: Vec<Verdict> = answer.split('\n').map(verdict).collect();
-    // No partial results.
-    need!(verdicts.len() == rows.len() && !verdicts.contains(&Verdict::Unknown), "Lean gave an unexpected answer");
-    Ok(verdicts)
-}
-
-/// Check a standalone scalar theorem and its extracted program once. Returns the packet for ethotype evaluate.
-pub fn prepare(prop: &str, code: &[u8], claim: &Claim) -> Result<Vec<u8>> {
-    let (names, program) = extract(prop, code, claim, &mut lean)?;
-    predicate::package(prop, code, &names, &claim.proof, &program)
-}
-
-fn extract(prop: &str, code: &[u8], claim: &Claim, ask: Ask) -> Result<(Vec<String>, String)> {
-    need!(
-        (1..=MAX_RUNTIME).contains(&code.len())
-            && claim.positions == [0]
-            && claim.proof.len() <= composition::MAX_PROOF
-            && identity::property_id(&claim.rule)? == prop,
-        "Expected a standalone claim for the selected property and runtime"
-    );
-    let (paths, names) = inputs::split(&inputs::names(&claim.rule)?);
-    need!(paths.is_empty() && !names.is_empty(), "Preparation requires a single runtime and scalar inputs");
-    let proof = composition::unpack(&claim.proof)?;
-    need!(
-        claim.libraries.is_empty() && composition::library(&proof)?.is_none(),
-        "A proof that names a library cannot be prepared yet. Use ethotype check instead"
-    );
-    need!(
-        !composition::one_way(&proof),
-        "A one-way proof cannot be prepared. It covers only some inputs, and ethotype evaluate would answer FAIL for \
-         the others. Use ethotype check instead"
-    );
-    let (rule, libraries) = (&claim.rule, &[][..]);
-    let question = Question::Proof { action: "prepare", rule, code, proof: &proof, values: &[], libraries };
-    let answer = ask(question).or_else(|err| match err.kind {
-        crate::error::Kind::Invalid => Ok(String::new()),
-        _ => Err(err),
-    })?;
-    let program = answer
-        .strip_prefix("PROGRAM ")
-        .ok_or_else(|| invalid!("Lean could not prepare this proof. Check the runtime and supported comparisons"))?;
-    Ok((names, program.to_string()))
+    let answer = ask(folder.question("check", model, &libraries)?)?;
+    let found: Vec<Verdict> = answer.split('\n').map(verdict).collect();
+    // The checker knows itself what a claim can say. A proof with the claim IF refutes nothing, whatever becomes of that.
+    let possible = |verdict: &Verdict| match verdict {
+        Verdict::Pass => claim != Claim::Fail,
+        Verdict::Fail => matches!(claim, Claim::Fail | Claim::Iff),
+        Verdict::Uncovered => claim == Claim::If,
+        Verdict::Unknown => true,
+    };
+    need!(found.len() == rows.len() && found.iter().all(possible), "Lean gave an unexpected answer");
+    Ok(found)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        composition::header,
+        content::{hex, sha256},
         error::{Error, Kind},
-        models::deflate,
+        models::{Text, deflate},
     };
     use std::fs;
 
     const CODE: &[u8] = &[0, 1];
     const CHILD: &[u8] = &[0, 2];
-    const RULE: &str = "predicate-v1 code:1 storage:0 wallet:owner\n";
-    const LEAF: &str = "predicate-v1\n";
+    const RULE: &str = "pcc-rule-v1 code:1 storage:0 wallet:owner\n";
+    const LEAF: &str = "pcc-rule-v1\n";
 
     fn id(rule: &str) -> String {
         identity::property_id(&Rule::plain(rule)).unwrap()
     }
 
-    fn claim(positions: &[usize], rule: &str, proof: &str) -> Claim {
-        Claim::new(positions.into(), Rule::plain(rule), deflate(proof.as_bytes(), 6))
+    fn evidence(positions: &[usize], rule: &str, header: &Header) -> Evidence {
+        let line = header.line(if positions[0] == 0 { CODE } else { CHILD }) + "\n";
+        Evidence::new(positions.into(), Rule::plain(rule), deflate(line.as_bytes(), 6))
     }
 
-    fn fact() -> Claim {
-        claim(&[1], LEAF, &format!("{}\n", header(CHILD, "PASS")))
+    fn fact() -> Evidence {
+        evidence(&[1], LEAF, &Header::new(Claim::Pass))
     }
 
-    fn link() -> Claim {
-        claim(&[0, 1], RULE, &format!("{} 0 1:{}\n", header(CODE, "LINK"), id(LEAF)))
+    fn with(claim: Claim, premises: &[(&[usize], &str)]) -> Header {
+        let premises = premises.iter().map(|(contracts, rule)| (contracts.to_vec(), id(rule))).collect();
+        Header { premises, ..Header::new(claim) }
+    }
+
+    fn link() -> Evidence {
+        evidence(&[0, 1], RULE, &with(Claim::Iff, &[(&[1], LEAF)]))
     }
 
     fn codes() -> Vec<Vec<u8>> {
@@ -276,16 +214,25 @@ mod tests {
         panic!("Lean ran for {question:?}")
     }
 
+    fn shelve(base: &str, text: &[u8]) -> (String, Arc<Library>) {
+        let library = Arc::new(Library::new(base, Text::cut(text).unwrap()).unwrap());
+        (identity::library_cid(&library), library)
+    }
+
     #[test]
     fn reconstruct_graph_and_preserve_rows() {
         let mut ask = |question: Question| {
-            let Question::Link { action: "link-check", folder } = question else { panic!("{question:?}") };
+            let Question::Folder { action: "check", folder, model, libraries: [] } = question else {
+                panic!("{question:?}")
+            };
             let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
+            assert!(model.parts().is_empty());
             assert_eq!(read("graph"), "1 -\n0,1 0\n");
             assert_eq!(read("values"), "42 42\n77 42\n");
             assert_eq!(read("c1.hex"), "0002");
             assert_eq!(read("c1.digest"), hex(&sha256(CHILD)));
             assert_eq!(read("n1.expr"), RULE);
+            assert_eq!(read("n1.pcc"), with(Claim::Iff, &[(&[1], LEAF)]).line(CODE) + "\n");
             Ok("PASS\nFAIL".into())
         };
         let rows = [row(&[42, 42]), row(&[77, 42])];
@@ -295,54 +242,78 @@ mod tests {
 
     #[test]
     fn reject_substitution_before_lean() {
-        let with = |base: Claim, edit: fn(&mut Claim)| {
-            let mut claim = base;
-            edit(&mut claim);
-            claim
+        let edited = |mut part: Evidence, edit: fn(&mut Evidence)| {
+            edit(&mut part);
+            part
         };
-        let mut many = vec![fact(); composition::MAX_NODES];
+        let mut many = vec![fact(); limits::NODES];
         many.push(link());
-        for claims in [
+        for parts in [
             vec![],
             vec![link()],
             vec![fact(), fact(), link()],
             vec![link(), fact()],
-            vec![with(fact(), |c| c.rule = Rule::plain("predicate-v1\nc False\n")), link()],
-            vec![with(fact(), |c| c.positions = vec![0]), link()],
-            vec![with(fact(), |c| c.positions = vec![2]), link()],
-            vec![with(fact(), |c| c.proof = b"bad".into()), link()],
-            vec![fact(), with(link(), |c| c.rule = Rule::plain(RULE.replace("storage:0", "storage:3")))],
-            vec![fact(), with(link(), |c| c.positions = vec![1, 0])],
+            vec![edited(fact(), |c| c.rule = Rule::plain("pcc-rule-v1\nc False\n")), link()],
+            vec![edited(fact(), |c| c.positions = vec![0]), link()],
+            vec![edited(fact(), |c| c.positions = vec![2]), link()],
+            vec![edited(fact(), |c| c.proof = b"bad".into()), link()],
+            vec![fact(), edited(link(), |c| c.rule = Rule::plain(RULE.replace("storage:0", "storage:3")))],
+            vec![fact(), edited(link(), |c| c.positions = vec![1, 0])],
             many,
         ] {
-            assert!(replay(&id(RULE), &codes(), &[row(&[42, 42])], &claims, &mut never).is_err(), "{claims:?}");
+            assert!(replay(&id(RULE), &codes(), &[row(&[42, 42])], &parts, &mut never).is_err(), "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn a_premise_is_a_rule_that_holds() {
+        // Only the claim PASS makes it a fact, and a rule with a value is none.
+        for claim in [Claim::Fail, Claim::Iff, Claim::If] {
+            let parts = [evidence(&[1], LEAF, &Header::new(claim)), link()];
+            let error = replay(&id(RULE), &codes(), &[row(&[1, 2])], &parts, &mut never).unwrap_err().text;
+            assert_eq!(error, "A premise needs a proof with the claim PASS");
+        }
+        let leaf = "pcc-rule-v1 storage:0\n";
+        let parts = [
+            evidence(&[1], leaf, &Header::new(Claim::Pass)),
+            evidence(&[0, 1], RULE, &with(Claim::If, &[(&[1], leaf)])),
+        ];
+        assert!(replay(&id(RULE), &codes(), &[row(&[1, 2])], &parts, &mut never).is_err());
+        // The proof that uses it can have every claim. FAIL and PASS are for rules without values.
+        for (claim, said) in [(Claim::Pass, "PASS"), (Claim::Fail, "FAIL")] {
+            let rule = "pcc-rule-v1 code:1\n";
+            let parts = [fact(), evidence(&[0, 1], rule, &with(claim, &[(&[1], LEAF)]))];
+            let found = replay(&id(rule), &codes(), &[vec![]], &parts, &mut |_| Ok(said.into())).unwrap();
+            assert_eq!(found, [verdict(said)]);
         }
     }
 
     #[test]
     fn reject_undeclared_relative_paths_even_for_identical_code() {
-        let parent = "predicate-v1 code:1 code:2 code:1/2\n";
-        let child = "predicate-v1 code:2\n";
-        let linked = |positions: &[usize], rule, refs: String| {
-            claim(positions, rule, &format!("{} - {refs}\n", header(CODE, "LINK")))
+        let parent = "pcc-rule-v1 code:1 code:2 code:1/2\n";
+        let child = "pcc-rule-v1 code:2\n";
+        let linked = |positions: &[usize], rule, premise: (&[usize], &str)| {
+            let line = with(Claim::Pass, &[premise]).line(CODE) + "\n";
+            Evidence::new(positions.into(), Rule::plain(rule), deflate(line.as_bytes(), 6))
         };
         // The intermediate subject's slot 2 must map to position 3. Position 2
         // refers to the original target's slot 2 and is not interchangeable.
-        let root = linked(&[0, 1, 2, 3], parent, format!("1,2:{}", id(child)));
-        let mid = linked(&[1, 2], child, format!("1:{}", id(LEAF)));
-        let leaf = claim(&[2], LEAF, &format!("{}\n", header(CODE, "PASS")));
+        let root = linked(&[0, 1, 2, 3], parent, (&[1, 2], child));
+        let mid = linked(&[1, 2], child, (&[1], LEAF));
+        let line = Header::new(Claim::Pass).line(CODE) + "\n";
+        let leaf = Evidence::new(vec![2], Rule::plain(LEAF), deflate(line.as_bytes(), 6));
         let codes = vec![CODE.to_vec(); 4];
         assert!(replay(&id(parent), &codes, &[vec![]], &[leaf.clone(), mid, root], &mut never).is_err());
         // The same graph with the right positions reaches Lean.
-        let root = linked(&[0, 1, 2, 3], parent, format!("1,3:{}", id(child)));
-        let mid = linked(&[1, 3], child, format!("1:{}", id(LEAF)));
-        let leaf = Claim { positions: vec![3], ..leaf };
+        let root = linked(&[0, 1, 2, 3], parent, (&[1, 3], child));
+        let mid = linked(&[1, 3], child, (&[1], LEAF));
+        let leaf = Evidence { positions: vec![3], ..leaf };
         assert!(replay(&id(parent), &codes, &[vec![]], &[leaf, mid, root], &mut |_| Ok("PASS".into())).is_ok());
     }
 
     #[test]
     fn reject_bad_observations_and_unexpected_property() {
-        let claims = [fact(), link()];
+        let parts = [fact(), link()];
         let good = [row(&[1, 2])];
         for codes in [
             vec![],
@@ -350,224 +321,181 @@ mod tests {
             vec![CODE.to_vec(), vec![]],
             vec![CHILD.to_vec(), CODE.to_vec()],
             vec![CODE.to_vec(), CHILD.to_vec(), CODE.to_vec()],
-            vec![CODE.to_vec(), vec![0; MAX_RUNTIME + 1]],
+            vec![CODE.to_vec(), vec![0; limits::CONTRACT + 1]],
         ] {
-            assert!(replay(&id(RULE), &codes, &good, &claims, &mut never).is_err());
+            assert!(replay(&id(RULE), &codes, &good, &parts, &mut never).is_err());
         }
         for bad in [row(&[]), row(&[0]), row(&[1, 2, 3])] {
-            assert!(replay(&id(RULE), &codes(), &[good[0].clone(), bad], &claims, &mut never).is_err());
+            assert!(replay(&id(RULE), &codes(), &[good[0].clone(), bad], &parts, &mut never).is_err());
         }
-        assert!(replay(&id(LEAF), &codes(), &good, &claims, &mut never).is_err());
-        assert!(verify(&id(RULE), &codes(), &[], &claims).is_err());
-        assert!(verify(&id(RULE), &codes(), &vec![good[0].clone(); 101], &claims).is_err());
-        let unknown = Answer { verdicts: vec![Verdict::Unknown], uncovered: false };
-        assert_eq!(verify(&id(LEAF), &codes(), &good, &claims), Ok(unknown));
+        assert!(replay(&id(LEAF), &codes(), &good, &parts, &mut never).is_err());
+        assert!(verify(&id(RULE), &codes(), &[], &parts).is_err());
+        assert!(verify(&id(RULE), &codes(), &vec![good[0].clone(); 101], &parts).is_err());
+        assert_eq!(verify(&id(LEAF), &codes(), &good, &parts), Ok(vec![Verdict::Unknown]));
     }
 
     #[test]
-    fn no_partial_or_unexpected_results() {
+    fn every_row_has_its_own_answer() {
         let rows = [row(&[1, 2]), row(&[3, 4])];
-        for bad in ["PASS", "", "PASS\nUNKNOWN", "PASS\nUNCOVERED", "UNCOVERED", "PASS\nFAIL\nPASS", "CHECKED\nPASS"] {
-            let mut ask = |_: Question| Ok(bad.into());
-            assert!(replay(&id(RULE), &codes(), &rows, &[fact(), link()], &mut ask).is_err(), "{bad:?}");
-        }
-        let mut ask = |_: Question| Err(Error::new(Kind::Timeout, ""));
-        assert!(replay(&id(RULE), &codes(), &rows, &[fact(), link()], &mut ask).is_err());
-    }
-
-    #[test]
-    fn plain_bytes_are_no_part_of_a_linked_proof() {
-        let leaf = "predicate-v2\n";
-        let fact = claim(&[1], leaf, &format!("{}\n", header(CHILD, "PASS")));
-        let link = claim(&[0, 1], RULE, &format!("{} 0 1:{}\n", header(CODE, "LINK"), id(leaf)));
-        assert!(replay(&id(RULE), &codes(), &[row(&[42, 42])], &[fact, link], &mut never).is_err());
-        // On its own, such a rule is asked like any other.
-        let rule = "predicate-v2 storage:0\n";
-        let single = claim(&[0], rule, "proof");
-        let mut ask = |question: Question| {
-            assert!(matches!(question, Question::Proof { action: "verify", code: CODE, .. }), "{question:?}");
-            Ok("FAIL".into())
+        let found = |claim, said: Result<&str>| {
+            let parts = [fact(), evidence(&[0, 1], RULE, &with(claim, &[(&[1], LEAF)]))];
+            replay(&id(RULE), &codes(), &rows, &parts, &mut |_| said.clone().map(String::from))
         };
-        let found = replay(&id(rule), &[CODE.to_vec()], &[row(&[7])], std::slice::from_ref(&single), &mut ask);
-        assert_eq!(found, Ok(vec![Verdict::Fail]));
+        let (pass, fail, open, unknown) = (Verdict::Pass, Verdict::Fail, Verdict::Uncovered, Verdict::Unknown);
+        assert_eq!(found(Claim::Iff, Ok("PASS\nUNKNOWN")), Ok(vec![pass, unknown]));
+        assert_eq!(found(Claim::Iff, Ok("UNKNOWN\nFAIL")), Ok(vec![unknown, fail]));
+        assert_eq!(found(Claim::If, Ok("UNCOVERED\nPASS")), Ok(vec![open, pass]));
+        // An answer for more or fewer rows is none.
+        for bad in ["PASS", "", "PASS\nFAIL\nPASS"] {
+            assert!(found(Claim::Iff, Ok(bad)).is_err(), "{bad:?}");
+        }
+        // Nor is one that the claim cannot give. Whatever the checker says, there is no FAIL from the claim IF.
+        for bad in ["FAIL\nPASS", "PASS\nFAIL"] {
+            assert!(found(Claim::If, Ok(bad)).is_err() && found(Claim::Iff, Ok(bad)).is_ok(), "{bad:?}");
+        }
+        assert!(found(Claim::Iff, Ok("PASS\nUNCOVERED")).is_err());
+        assert!(found(Claim::Iff, Err(Error::new(Kind::Timeout, ""))).is_err());
+        let single = |claim, said: &str| {
+            let parts = [evidence(&[0], LEAF, &Header::new(claim))];
+            replay(&id(LEAF), &[CODE.to_vec()], &[vec![]], &parts, &mut |_| Ok(said.into()))
+        };
+        assert_eq!((single(Claim::Pass, "PASS"), single(Claim::Fail, "FAIL")), (Ok(vec![pass]), Ok(vec![fail])));
+        assert!(single(Claim::Pass, "FAIL").is_err() && single(Claim::Fail, "PASS").is_err());
     }
 
     #[test]
-    fn one_claim() {
-        let rule = "predicate-v1 storage:0\n";
-        let single = claim(&[0], rule, "proof");
+    fn one_proof() {
+        let rule = "pcc-rule-v1 storage:0\n";
+        let single = evidence(&[0], rule, &Header::new(Claim::Iff));
         let codes = [CODE.to_vec()];
-        for (text, want) in [("PASS", Verdict::Pass), ("FAIL", Verdict::Fail), ("CHECKED", Verdict::Unknown)] {
-            let mut ask = |question: Question| {
-                let Question::Proof {
-                    action: "verify",
-                    rule: given,
-                    code: CODE,
-                    proof: b"proof",
-                    values,
-                    libraries: [],
-                } = question
-                else {
-                    panic!("{question:?}")
-                };
-                assert_eq!((&given[..], values), (rule.as_bytes(), &["7".to_string()][..]));
-                Ok(text.into())
+        let mut ask = |question: Question| {
+            let Question::Folder { action: "check", folder, libraries: [], .. } = question else {
+                panic!("{question:?}")
             };
+            let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
             assert_eq!(
-                replay(&id(rule), &codes, &[row(&[7])], std::slice::from_ref(&single), &mut ask),
-                Ok(vec![want])
+                (read("graph"), read("values"), read("n0.expr")),
+                ("0 -\n".into(), "7\n8\n".into(), rule.into())
             );
-        }
-        assert!(replay(&id(rule), &codes, &[row(&[7]), row(&[8])], std::slice::from_ref(&single), &mut never).is_err());
+            Ok("PASS\nFAIL".into())
+        };
+        // One proof answers many rows of values, like a graph.
+        let rows = [row(&[7]), row(&[8])];
+        let found = replay(&id(rule), &codes, &rows, std::slice::from_ref(&single), &mut ask);
+        assert_eq!(found, Ok(vec![Verdict::Pass, Verdict::Fail]));
         // A rule with its own model is another rule than its table alone.
-        let own = models::pin(rule, vec![deflate(b"{}\n", 9)]).unwrap();
+        let own = Rule::new(rule, Arc::new(Text::cut(b"{}\n").unwrap()));
         let key = identity::property_id(&own).unwrap();
         assert!(replay(&key, &codes, &[row(&[7])], std::slice::from_ref(&single), &mut never).is_err());
-        let own = Claim { rule: own, ..single.clone() };
-        assert!(replay(&key, &codes, &[row(&[7])], &[own], &mut |_| Ok("PASS".into())).is_ok());
-
+        let own = Evidence { rule: own, ..single };
         let mut ask = |question: Question| {
-            assert!(matches!(question, Question::Proof { action: "prepare", values: [], .. }));
-            Ok("PROGRAM 0z=".into())
+            assert!(matches!(question, Question::Folder { model, .. } if model.parts().len() == 1));
+            Ok("PASS".into())
         };
-        let found = extract(&id(rule), CODE, &single, &mut ask).unwrap();
-        assert_eq!(found, (vec!["storage:0".to_string()], "0z=".to_string()));
-        for bad in [claim(&[1], rule, "proof"), claim(&[0], LEAF, "proof"), claim(&[0], RULE, "proof")] {
-            assert!(extract(&identity::property_id(&bad.rule).unwrap(), CODE, &bad, &mut never).is_err());
-        }
-        let err = extract(&id(rule), CODE, &single, &mut |_| Err(invalid!("x"))).unwrap_err();
-        assert!(err.text.starts_with("Lean could not prepare this proof."));
+        assert!(replay(&key, &codes, &[row(&[7])], &[own], &mut ask).is_ok());
     }
 
     #[test]
-    fn a_one_way_proof() {
-        let rule = "predicate-v1 storage:0\n";
-        let two_way = claim(&[0], rule, &format!("{} 0\n", header(CODE, "EVAL")));
-        let one_way = claim(&[0], rule, &format!("{} 0\n", header(CODE, "IF")));
-        let (code, one) = ([CODE.to_vec()], [row(&[7])]);
-        let found = |claim: &Claim, said: Result<&str>| {
-            answer(&id(rule), &code, &one, std::slice::from_ref(claim), &mut |_| said.clone().map(String::from))
+    fn one_model_for_a_graph() {
+        let model = Arc::new(Text::cut(b"model\n").unwrap());
+        let on = |part: Evidence| Evidence { rule: Rule::new(&part.rule[..], model.clone()), ..part };
+        let leaf = identity::property_id(&on(fact()).rule).unwrap();
+        let line = Header { premises: vec![(vec![1], leaf)], ..Header::new(Claim::Iff) }.line(CODE) + "\n";
+        let root = Evidence { proof: deflate(line.as_bytes(), 6), ..link() };
+        let ask = |parts: &[Evidence], ask: Ask| {
+            replay(&identity::property_id(&parts[1].rule).unwrap(), &codes(), &[row(&[1, 2])], parts, ask)
         };
-        let expected = |verdict, uncovered| Answer { verdicts: vec![verdict], uncovered };
-        // Values that it does not cover are UNKNOWN, and only the checker says that it is for this reason.
-        assert_eq!(found(&one_way, Ok("PASS")), expected(Verdict::Pass, false));
-        assert_eq!(found(&one_way, Ok("UNCOVERED")), expected(Verdict::Unknown, true));
-        assert_eq!(found(&one_way, Err(invalid!("refused"))), expected(Verdict::Unknown, false));
-        assert_eq!(found(&one_way, Ok("CHECKED")), expected(Verdict::Unknown, false));
-        // Whatever the checker says, there is no FAIL from it. Other proofs keep theirs.
-        assert_eq!(found(&one_way, Ok("FAIL")), expected(Verdict::Unknown, false));
-        assert_eq!(found(&two_way, Ok("FAIL")), expected(Verdict::Fail, false));
-        // Like every single proof, it answers one row of values.
-        let rows = [row(&[7]), row(&[8])];
-        let two = answer(&id(rule), &code, &rows, std::slice::from_ref(&one_way), &mut never);
-        assert_eq!(two, Answer { verdicts: vec![Verdict::Unknown; 2], uncovered: false });
-        // It is prepared by nobody. Lean is not asked.
-        let error = extract(&id(rule), CODE, &one_way, &mut never).unwrap_err().text;
-        assert!(
-            error.starts_with("A one-way proof cannot be prepared.") && error.contains("ethotype check"),
-            "{error}"
-        );
-        assert!(extract(&id(rule), CODE, &two_way, &mut |_| Ok("PROGRAM 0z=".into())).is_ok());
-    }
-
-    #[test]
-    fn a_one_way_proof_is_no_part_of_a_linked_proof() {
-        let with = |mut claim: Claim, line: String| {
-            claim.proof = deflate(line.as_bytes(), 6);
-            claim
-        };
-        let error =
-            |claims: &[Claim]| replay(&id(RULE), &codes(), &[row(&[42, 42])], claims, &mut never).unwrap_err().text;
-        let refused = "A one-way proof cannot be a linked proof or a part of one";
-        assert_eq!(error(&[with(fact(), format!("{}\n", header(CHILD, "IF"))), link()]), refused);
-        for rest in ["0".to_string(), format!("0 1:{}", id(LEAF))] {
-            assert_eq!(error(&[fact(), with(link(), format!("{} {rest}\n", header(CODE, "IF")))]), refused);
-        }
+        assert!(ask(&[on(fact()), root.clone()], &mut never).is_err());
+        assert!(ask(&[on(fact()), on(root)], &mut |_| Ok("PASS".into())).is_ok());
     }
 
     #[test]
     fn a_proof_with_libraries() {
-        // A rule on a model in several parts, and two libraries on it.
-        let table = "predicate-v2 wallet:owner\n";
-        let rule = models::pin_large(table, models::cut(b"model\n").unwrap()).unwrap();
-        let (prop, base) = (identity::property_id(&rule).unwrap(), identity::model_cid(rule.own().unwrap()));
-        let shelve = |base: &str, text: &[u8]| {
-            let library = Arc::new(Library::new(base, models::cut(text).unwrap()).unwrap());
-            (identity::library_cid(&library), library)
-        };
+        let rule = Rule::new("pcc-rule-v1 wallet:owner\n", Arc::new(Text::cut(b"model\n").unwrap()));
+        let (prop, base) = (identity::property_id(&rule).unwrap(), identity::model_cid(rule.model()));
         let (low, lower) = shelve(&base, b"lower\n");
         let (high, upper) = shelve(&low, b"upper\n");
-        let named =
-            |version: &str, sign: &str, key: &str| format!("{version} {sign} 2 {} {key} 0\n", hex(&sha256(CODE)));
-        let with = |proof: &str, libraries: &[&Arc<Library>]| Claim {
+        let named = |claim, key: &str| Header { library: Some(key.into()), ..Header::new(claim) }.line(CODE) + "\n";
+        let with = |proof: &str, libraries: &[&Arc<Library>]| Evidence {
             positions: vec![0],
             rule: rule.clone(),
             proof: deflate(proof.as_bytes(), 6),
             libraries: libraries.iter().map(|&library| library.clone()).collect(),
         };
         let (codes, rows) = ([CODE.to_vec()], [row(&[7])]);
-        // The checker gets the libraries that the proof names, with their CIDs, from the model upwards.
-        let good = with(&named("proof-v3", "EVAL", &high), &[&lower, &upper]);
-        let mut ask = |question: Question| {
-            let Question::Proof { action: "verify", libraries: [first, second], values: [_], .. } = question else {
-                panic!("{question:?}")
+        // The checker gets the libraries that the proof names, from the model upwards.
+        for claim in [Claim::Iff, Claim::If] {
+            let good = with(&named(claim, &high), &[&lower, &upper]);
+            let mut ask = |question: Question| {
+                let Question::Folder { libraries: [first, second], .. } = question else { panic!("{question:?}") };
+                assert_eq!((first, second), (&lower, &upper));
+                Ok("PASS".into())
             };
-            assert_eq!((&first.cid, &first.library, &second.cid, &second.library), (&low, &lower, &high, &upper));
-            Ok("PASS".into())
-        };
-        assert_eq!(replay(&prop, &codes, &rows, std::slice::from_ref(&good), &mut ask), Ok(vec![Verdict::Pass]));
-        assert_eq!(composition::library(named("proof-v3", "EVAL", &high).as_bytes()).unwrap(), Some(high.clone()));
-        // A one-way proof names them in the same way, and never gives FAIL.
-        let one_way = with(&named("proof-v3", "IF", &high), &[&lower, &upper]);
-        for (said, verdict, uncovered) in
-            [("PASS", Verdict::Pass, false), ("UNCOVERED", Verdict::Unknown, true), ("FAIL", Verdict::Unknown, false)]
-        {
-            let found = answer(&prop, &codes, &rows, std::slice::from_ref(&one_way), &mut |_| Ok(said.into()));
-            assert_eq!(found, Answer { verdicts: vec![verdict], uncovered });
+            assert_eq!(replay(&prop, &codes, &rows, &[good], &mut ask), Ok(vec![Verdict::Pass]));
         }
         // Lean is not asked about a proof that names something else than it comes with.
-        let dag = identity::property_id(&Rule::plain(LEAF)).unwrap();
+        let dag = id(LEAF);
         for (proof, libraries) in [
-            (named("proof-v3", "EVAL", &high), &[&lower][..]),
-            (named("proof-v3", "EVAL", &high), &[&upper]),
-            (named("proof-v3", "EVAL", &high), &[&upper, &lower]),
-            (named("proof-v3", "EVAL", &high), &[]),
-            (named("proof-v3", "EVAL", &low), &[&lower, &upper]),
-            (named("proof-v3", "EVAL", &base), &[&lower]),
-            (named("proof-v3", "EVAL", &dag), &[&lower, &upper]),
-            // A proof-v2 has no library, and a proof-v3 has the CID of one where it belongs.
-            (named("proof-v2", "EVAL", &high), &[&lower, &upper]),
-            (format!("{}\n", header(CODE, "PASS")), &[&lower]),
-            (named("proof-v3", "EVAL", "none"), &[&lower, &upper]),
-            (named("proof-v3", "EVAL", &high[..58]), &[&lower, &upper]),
-            (format!("proof-v3 EVAL 2 {}\n", hex(&sha256(CODE))), &[&lower, &upper]),
-            (format!("proof-v3  EVAL 2 {} {high} 0\n", hex(&sha256(CODE))), &[&lower, &upper]),
+            (named(Claim::Iff, &high), &[&lower][..]),
+            (named(Claim::Iff, &high), &[&upper]),
+            (named(Claim::Iff, &high), &[&upper, &lower]),
+            (named(Claim::Iff, &high), &[]),
+            (named(Claim::Iff, &low), &[&lower, &upper]),
+            (named(Claim::Iff, &base), &[&lower]),
+            (named(Claim::Iff, &dag), &[&lower, &upper]),
+            (Header::new(Claim::Iff).line(CODE) + "\n", &[&lower]),
+            (named(Claim::Iff, "none"), &[&lower, &upper]),
+            (named(Claim::Iff, &high[..58]), &[&lower, &upper]),
         ] {
-            let claim = with(&proof, libraries);
-            assert!(replay(&prop, &codes, &rows, &[claim], &mut never).is_err(), "{proof}");
+            let part = with(&proof, libraries);
+            assert!(replay(&prop, &codes, &rows, &[part], &mut never).is_err(), "{proof}");
         }
-        // More than four libraries, or a rule on the definitions that come with the program.
+        // More than four libraries, or a library on another model.
         let mut many = vec![lower.clone()];
-        for _ in 0..models::MAX_LIBRARIES {
+        for _ in 0..limits::LIBRARIES {
             many.push(shelve(&identity::library_cid(many.last().unwrap()), b"more\n").1);
         }
         let all: Vec<_> = many.iter().collect();
         let top = identity::library_cid(many.last().unwrap());
-        assert!(replay(&prop, &codes, &rows, &[with(&named("proof-v3", "EVAL", &top), &all)], &mut never).is_err());
-        let old = "predicate-v1 wallet:owner\n";
-        let (_, on_old) = shelve(&identity::model_cid(models::bytecode()), b"lower\n");
-        let mut claim = with(&named("proof-v3", "EVAL", &identity::library_cid(&on_old)), &[&on_old]);
-        claim.rule = Rule::plain(old);
-        assert!(replay(&id(old), &codes, &rows, &[claim], &mut never).is_err());
-        // Such a proof is neither prepared nor a part of a linked proof.
-        let error = extract(&prop, CODE, &good, &mut never).unwrap_err().text;
-        assert_eq!(error, "A proof that names a library cannot be prepared yet. Use ethotype check instead");
-        assert!(extract(&prop, CODE, &with(&named("proof-v3", "EVAL", &high), &[]), &mut never).is_err());
-        let mut leaf = fact();
-        leaf.proof = deflate(format!("proof-v3 PASS 2 {} {high}\n", hex(&sha256(CHILD))).as_bytes(), 6);
-        assert!(replay(&id(RULE), &self::codes(), &[row(&[42, 42])], &[leaf, link()], &mut never).is_err());
-        let mut leaf = fact();
-        leaf.libraries = vec![lower.clone()];
-        assert!(replay(&id(RULE), &self::codes(), &[row(&[42, 42])], &[leaf, link()], &mut never).is_err());
+        assert!(replay(&prop, &codes, &rows, &[with(&named(Claim::Iff, &top), &all)], &mut never).is_err());
+        let other = Evidence { rule: Rule::plain(&rule[..]), ..with(&named(Claim::Iff, &low), &[&lower]) };
+        assert!(replay(&id("pcc-rule-v1 wallet:owner\n"), &codes, &rows, &[other], &mut never).is_err());
+    }
+
+    #[test]
+    fn the_libraries_of_a_graph_are_one_chain() {
+        let base = identity::model_cid(&Text::default());
+        let (low, lower) = shelve(&base, b"lower\n");
+        let (high, upper) = shelve(&low, b"upper\n");
+        let (side, beside) = shelve(&low, b"beside\n");
+        let on = |part: Evidence, header: Header, key: Option<&str>, libraries: &[&Arc<Library>]| {
+            let code = if part.positions[0] == 0 { CODE } else { CHILD };
+            let line = Header { library: key.map(String::from), ..header }.line(code) + "\n";
+            let libraries = libraries.iter().map(|&library| library.clone()).collect();
+            Evidence { proof: deflate(line.as_bytes(), 6), libraries, ..part }
+        };
+        let leaf = |key, libraries: &[_]| on(fact(), Header::new(Claim::Pass), key, libraries);
+        let root = |key, libraries: &[_]| on(link(), with(Claim::Iff, &[(&[1], LEAF)]), key, libraries);
+        let both = [lower.clone(), upper.clone()];
+        // Each proof names a library of the chain or none, and the check loads the whole chain once.
+        for parts in [
+            [leaf(None, &[]), root(Some(&high), &[&lower, &upper])],
+            [leaf(Some(&low), &[&lower]), root(Some(&high), &[&lower, &upper])],
+            [leaf(Some(&high), &[&lower, &upper]), root(None, &[])],
+            [leaf(Some(&high), &[&lower, &upper]), root(Some(&high), &[&lower, &upper])],
+        ] {
+            assert_eq!(libraries(&parts), Ok(both.to_vec()));
+            let mut ask = |question: Question| {
+                assert!(matches!(question, Question::Folder { libraries, .. } if *libraries == both));
+                Ok("PASS".into())
+            };
+            assert!(replay(&id(RULE), &codes(), &[row(&[1, 2])], &parts, &mut ask).is_ok());
+        }
+        let apart = [leaf(Some(&side), &[&lower, &beside]), root(Some(&high), &[&lower, &upper])];
+        let error = replay(&id(RULE), &codes(), &[row(&[1, 2])], &apart, &mut never).unwrap_err().text;
+        assert!(error.contains(&side) && error.contains(&high) && error.contains("neither rests on the other"));
+        // No proof uses what only another one names.
+        let hidden = [leaf(None, &[&lower]), root(Some(&high), &[&lower, &upper])];
+        assert!(replay(&id(RULE), &codes(), &[row(&[1, 2])], &hidden, &mut never).is_err());
     }
 }

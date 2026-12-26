@@ -1,24 +1,15 @@
 //! Ordered, CID-bound sources for runtime bytes and uint256 observations.
-use crate::{content, error::Result, invalid, need, uint::U256};
+use crate::{content, error::Result, invalid, limits, need, uint::U256};
 use std::collections::BTreeMap;
 
-pub const MAX_INPUTS: usize = 8;
-/// The first argument of such a rule is the contract as Demo.Code.
-const CODE: &str = "predicate-v1";
-/// The first argument of such a rule is the contract as plain bytes, Lean's ByteArray.
-const BYTES: &str = "predicate-v2";
-/// Such a rule about plain bytes can bring types of its own, which its table declares before the term.
-const TYPED: &str = "predicate-v3";
-const MAX_HEADER: usize = CODE.len() + MAX_INPUTS * (6 + 79 * MAX_INPUTS);
+/// The first word of a rule.
+const FORMAT: &str = "pcc-rule-v1";
+/// The longest first line: every input a path of so many slots.
+const MAX_HEADER: usize = FORMAT.len() + limits::INPUTS * (6 + 79 * limits::SLOTS);
 
-/// Encode the first line without a newline. Order determines argument order. Lean writes the other first word if
-/// the rule that it compiles takes plain bytes.
+/// Encode the first line without a newline. Order determines argument order.
 pub fn header(names: &[String]) -> Result<Vec<u8>> {
-    line(CODE, names)
-}
-
-fn line(version: &str, names: &[String]) -> Result<Vec<u8>> {
-    need!(names.len() <= MAX_INPUTS, "Expected a list of at most eight input sources");
+    need!(names.len() <= limits::INPUTS, "Expected a list of at most eight input sources");
     for (index, name) in names.iter().enumerate() {
         if let Some(path) = name.strip_prefix("code:") {
             need!(index == 0 || names[index - 1].starts_with("code:"), "Declare code inputs before scalar values");
@@ -38,7 +29,7 @@ fn line(version: &str, names: &[String]) -> Result<Vec<u8>> {
         }
         need!(!names[..index].contains(name), "Duplicate input source");
     }
-    let mut line = version.as_bytes().to_vec();
+    let mut line = FORMAT.as_bytes().to_vec();
     for name in names {
         line.push(b' ');
         line.extend(name.as_bytes());
@@ -55,28 +46,13 @@ pub fn names(table: &[u8]) -> Result<Vec<String>> {
         .ok_or_else(|| invalid!("Missing or oversized predicate header"))?;
     let line = std::str::from_utf8(&table[..end]).map_err(|_| invalid!("Invalid predicate header"))?;
     let mut words = line.split(' ');
-    let version = words.next().filter(|word| [CODE, BYTES, TYPED].contains(word));
-    let version = version.ok_or_else(|| invalid!("Invalid predicate header"))?;
+    need!(words.next() == Some(FORMAT), "Invalid predicate header");
     let sources: Vec<String> = words.map(String::from).collect();
-    need!(self::line(version, &sources)? == line.as_bytes(), "Invalid predicate header");
-    need!(
-        version == CODE || !sources.iter().any(|name| name.starts_with("code:")),
-        "A rule about plain bytes cannot take code:SLOT inputs yet"
-    );
+    need!(header(&sources)? == line.as_bytes(), "Invalid predicate header");
     Ok(sources)
 }
 
-/// Whether a rule takes the contract as plain bytes. Only for a table that `names` accepts.
-pub fn plain_bytes(table: &[u8]) -> bool {
-    table.starts_with(BYTES.as_bytes()) || typed(table)
-}
-
-/// Whether a rule can bring types of its own. Only for a table that `names` accepts.
-pub fn typed(table: &[u8]) -> bool {
-    table.starts_with(TYPED.as_bytes())
-}
-
-/// Code paths form a prefix. Each expands to two Nat arguments. Returns the paths without code: and the scalars.
+/// Code paths form a prefix. Each is one more contract. Returns the paths without code: and the scalars.
 pub fn split(sources: &[String]) -> (Vec<String>, Vec<String>) {
     let n = sources.iter().filter(|name| name.starts_with("code:")).count();
     (sources[..n].iter().map(|name| name["code:".len()..].to_string()).collect(), sources[n..].to_vec())
@@ -149,42 +125,11 @@ mod tests {
         ] {
             assert!(header(&list(bad)).is_err(), "{bad}");
         }
-        for bad in ["predicate-v1", "predicate-v4\n", "predicate-v1 \n", "predicate-v1  address\n", "x\n", "\n"] {
+        for bad in ["pcc-rule-v1", "pcc-rule-v2\n", "pcc-rule-v1 \n", "pcc-rule-v1  address\n", "x\n", "\n", ""] {
             assert!(names(bad.as_bytes()).is_err(), "{bad:?}");
         }
         let (paths, scalars) = split(&list("code:0 code:0/1 address"));
         assert_eq!((paths, scalars), (list("0 0/1"), list("address")));
-    }
-
-    #[test]
-    fn plain_bytes_take_no_other_code() {
-        for (table, sources) in [
-            ("predicate-v2\n", ""),
-            ("predicate-v2 storage:7 wallet:owner address\n", "storage:7 wallet:owner address"),
-        ] {
-            assert_eq!(names(table.as_bytes()).unwrap(), list(sources));
-            assert!(plain_bytes(table.as_bytes()));
-        }
-        assert!(!plain_bytes(b"predicate-v1 address\n"));
-        let refused = names(b"predicate-v2 code:0 address\n").unwrap_err();
-        assert_eq!(refused.text, "A rule about plain bytes cannot take code:SLOT inputs yet");
-        for bad in ["predicate-v2", "predicate-v2 \n", "predicate-v2 storage:01\n", "predicate-v2 address address\n"] {
-            assert!(names(bad.as_bytes()).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn a_rule_with_types_of_its_own_is_about_plain_bytes() {
-        for (table, sources) in
-            [("predicate-v3\n", ""), ("predicate-v3 storage:7 wallet:owner\n", "storage:7 wallet:owner")]
-        {
-            assert_eq!(names(table.as_bytes()).unwrap(), list(sources));
-            assert!(plain_bytes(table.as_bytes()) && typed(table.as_bytes()));
-        }
-        assert!(!typed(b"predicate-v2\n") && !typed(b"predicate-v1\n"));
-        for bad in ["predicate-v3", "predicate-v3 \n", "predicate-v3 code:0\n", "predicate-v30\n"] {
-            assert!(names(bad.as_bytes()).is_err(), "{bad:?}");
-        }
     }
 
     #[test]

@@ -7,7 +7,6 @@ use ring::digest::{SHA256, digest};
 pub enum Codec {
     Raw,
     Dag,
-    Pb,
 }
 
 impl Codec {
@@ -18,7 +17,6 @@ impl Codec {
             match self {
                 Codec::Raw => 0x55,
                 Codec::Dag => 0x71,
-                Codec::Pb => 0x70,
             },
             0x12,
             0x20,
@@ -30,7 +28,6 @@ impl Codec {
         match self {
             Codec::Raw => "raw",
             Codec::Dag => "dag-cbor",
-            Codec::Pb => "dag-pb",
         }
     }
 }
@@ -184,7 +181,7 @@ mod tests {
     #[test]
     fn known_cids() {
         assert_eq!(cid(b"", Codec::Raw), "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku");
-        for codec in [Codec::Raw, Codec::Dag, Codec::Pb] {
+        for codec in [Codec::Raw, Codec::Dag] {
             let key = cid(b"x", codec);
             assert!(valid(&key, codec) && key.len() == 59);
             assert_eq!(text(&binary(&key).unwrap()), key);

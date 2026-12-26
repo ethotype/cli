@@ -12,8 +12,8 @@ use crate::{
     inputs::{self, Wallet},
     invalid, ipfs, json, lean,
     lean::runtime::read_runtime,
-    library,
-    models::{self, Rule},
+    library, limits,
+    models::Rule,
     need,
     notices::{self, Effect, Scope, Watch},
     predicate, project,
@@ -21,7 +21,7 @@ use crate::{
     property_dag, proving,
     resolver::{self, Observed, Proof},
     sys, toolchain,
-    verifier::{Claim, MAX_BATCH, UNCOVERED, Verdict},
+    verifier::{Evidence, UNCOVERED, Verdict, status},
     world::{Real, World},
 };
 use std::{
@@ -37,19 +37,7 @@ fn word(verdict: Verdict) -> &'static str {
     match verdict {
         Verdict::Pass => "PASS",
         Verdict::Fail => "FAIL",
-        Verdict::Unknown => "UNKNOWN",
-    }
-}
-
-/// FAIL takes precedence over UNKNOWN, then PASS.
-fn status(verdicts: impl IntoIterator<Item = Verdict>) -> i32 {
-    let found: BTreeSet<_> = verdicts.into_iter().collect();
-    if found.contains(&Verdict::Fail) {
-        1
-    } else if found.contains(&Verdict::Unknown) || found.is_empty() {
-        2
-    } else {
-        0
+        Verdict::Uncovered | Verdict::Unknown => "UNKNOWN",
     }
 }
 
@@ -104,7 +92,7 @@ fn proof_source(args: &Args, check: bool) -> Result<Option<Proof>> {
         let text = format!("No proof file at {}. Supply a local .pcc file or raw proof CID", source.display());
         return Err(if check { args.command.error(&text) } else { invalid!("{text}") });
     }
-    let block = sys::read_limited(&source, ipfs::MAX_BLOCK)?.filter(|block| !block.is_empty());
+    let block = sys::read_limited(&source, limits::BLOCK)?.filter(|block| !block.is_empty());
     Ok(Some(Proof::Block(block.ok_or_else(|| invalid!("Empty proof file or block exceeds 1 MiB"))?)))
 }
 
@@ -123,9 +111,9 @@ fn prepare(world: &dyn World, args: &Args) -> Result {
     world.require()?;
     world.progress("Checking the proof and extracted predicate with Lean…");
     let mut packet = None;
-    resolver::resolve(world, &prop, &rule, std::slice::from_ref(&code), proof.as_ref(), &mut |claims| {
-        let [claim] = &claims[..] else { return Ok(true) };
-        match world.prepare(&prop, &code, claim) {
+    resolver::resolve(world, &prop, &rule, std::slice::from_ref(&code), proof.as_ref(), &mut |evidence| {
+        let [evidence] = &evidence[..] else { return Ok(true) };
+        match world.prepare(&prop, &code, evidence) {
             Ok(data) => packet = Some(data),
             Err(err) if proof.is_some() || matches!(err.kind, Kind::Os | Kind::Timeout) => return Err(err),
             Err(_) => {}
@@ -235,22 +223,25 @@ impl<'a> Question<'a> {
     fn candidates(
         &self,
         codes: &[Vec<u8>],
-        visit: &mut dyn FnMut(Vec<Claim>) -> Result<bool>,
+        visit: &mut dyn FnMut(Vec<Evidence>) -> Result<bool>,
     ) -> Result<Option<&'a str>> {
-        if let ([code], None) = (codes, self.given.proof) {
-            for (path, proof) in self.world.saved(self.given.reference.unwrap_or(self.prop), code) {
+        if self.given.proof.is_none() {
+            for (path, proof) in self.world.saved(self.given.reference.unwrap_or(self.prop), &codes[0]) {
                 let name = display::filename(&path);
-                // A proof here can name a library, which is fetched like the blocks of a model.
-                let claim = match resolver::claim(self.world, &self.rule, proof) {
-                    Ok(claim) => claim,
-                    Err(err) => {
-                        self.world.progress(&format!("Leaving out {name}. {err}"));
-                        continue;
-                    }
+                let mut more = Ok(true);
+                let mut ask = |evidence| {
+                    self.world.progress(&format!("Checking {name} with Lean…"));
+                    more = visit(evidence);
+                    Ok(matches!(more, Ok(true)))
                 };
-                self.world.progress(&format!("Checking {name} with Lean…"));
-                if !visit(vec![claim])? {
+                // The libraries and the premises of a proof here are fetched like those of any other.
+                let proof = Proof::Block(proof);
+                let found = resolver::resolve(self.world, self.prop, &self.rule, codes, Some(&proof), &mut ask);
+                if !more? {
                     return Ok(None);
+                }
+                if let Err(err) = found {
+                    self.world.progress(&format!("Leaving out {name}. {err}"));
                 }
             }
         }
@@ -262,9 +253,9 @@ impl<'a> Question<'a> {
         // Whether one of the published proofs gave an answer.
         let mut published = || {
             let mut done = false;
-            resolver::resolve(self.world, self.prop, &self.rule, codes, self.given.proof, &mut |claims| {
+            resolver::resolve(self.world, self.prop, &self.rule, codes, self.given.proof, &mut |evidence| {
                 self.world.progress("Checking the proof with Lean…");
-                done = !visit(claims)?;
+                done = !visit(evidence)?;
                 Ok(!done)
             })?;
             Ok::<_, Error>(done)
@@ -313,103 +304,140 @@ impl<'a> Question<'a> {
         let first = &snapshots[0];
         let Observed { codes, addresses, rows } = observed;
         record.observed = Some(display::observations(world, first, &rows[0], &names));
-        need!(
-            codes.len() == 1 || !matches!(self.given.proof, Some(Proof::Block(_))),
-            "Local proof files support one runtime. Linked proofs need IPFS discovery"
-        );
         let provenance = world.provenance(first);
-        let (mut attempted, mut uncovered, mut results) = (false, false, vec![]);
-        let searched = self.candidates(&codes, &mut |claims| {
+        let mut attempted = false;
+        let mut uncovered = vec![false; rows.len()];
+        let mut results: Vec<Option<Outcome>> = vec![None; rows.len()];
+        let searched = self.candidates(&codes, &mut |evidence| {
             attempted = true;
             world.require()?;
-            let answer = world.verify(self.prop, &codes, &rows, &claims)?;
-            let verdicts = answer.verdicts;
-            need!(verdicts.len() == rows.len(), "Expected one verdict per target");
-            if verdicts.contains(&Verdict::Unknown) {
-                // Another proof can still cover these values.
-                uncovered |= answer.uncovered;
-                return Ok(true);
-            }
-            let mut cids: Vec<_> = claims.iter().map(|claim| cid(&claim.proof, Codec::Raw)).collect();
+            // Each target keeps the answer that it has. Another proof can still have one for the others.
+            let open: Vec<usize> = (0..rows.len()).filter(|&at| results[at].is_none()).collect();
+            let asked: Vec<_> = open.iter().map(|&at| rows[at].clone()).collect();
+            let verdicts = world.verify(self.prop, &codes, &asked, &evidence)?;
+            need!(verdicts.len() == asked.len(), "Expected one verdict per target");
+            let mut cids: Vec<_> = evidence.iter().map(|part| cid(&part.proof, Codec::Raw)).collect();
             let proof = cids.pop().unwrap_or_default();
             let mut details = format!("{provenance} proof={proof} runtime_sha256={}", hex(&sha256(&codes[0])));
             if let Some(hash) = &first.block_hash {
                 details += &format!(" block_hash={hash}");
             }
-            for (verdict, row) in verdicts.iter().zip(&addresses) {
-                let mut line = format!("{} {details}", word(*verdict));
+            for (&at, &verdict) in open.iter().zip(&verdicts) {
+                uncovered[at] |= verdict == Verdict::Uncovered;
+                if !matches!(verdict, Verdict::Pass | Verdict::Fail) {
+                    continue;
+                }
+                let mut line = format!("{} {details}", word(verdict));
                 if !cids.is_empty() {
-                    line += &format!(" codes={} components={}", row.join(","), cids.join(","));
+                    line += &format!(" codes={} components={}", addresses[at].join(","), cids.join(","));
                 }
-                results.push((*verdict, line));
+                results[at] = Some((verdict, line));
+                if at == 0 {
+                    (record.verdict, record.proof) = (word(verdict).into(), Some(proof.clone()));
+                    if !cids.is_empty() {
+                        (record.components, record.codes) = (cids.clone(), addresses[0].clone());
+                    }
+                }
             }
-            record.verdict = word(verdicts[0]).into();
-            record.proof = Some(proof);
-            if !cids.is_empty() {
-                (record.components, record.codes) = (cids, addresses[0].clone());
-            }
-            Ok(false)
+            Ok(results.iter().any(Option::is_none))
         });
-        let some = format!("The proof for this contract and rule {UNCOVERED}");
-        let unread = searched.map_err(|err| {
-            let text = format!("{some} The search for another one failed. {err}");
-            if uncovered { Error::new(err.kind, text) } else { err }
-        })?;
-        if !results.is_empty() {
-            return self.noticed(first, record, results);
+        let answered = results.iter().any(Option::is_some);
+        let unread = match searched {
+            Ok(unread) => unread.map(|domain| format!(" The catalog of {domain} could not be read.")),
+            // What is known about other targets stays.
+            Err(err) if answered => Some(format!(" The search for another one failed. {err}")),
+            Err(err) if uncovered[0] => {
+                let text =
+                    format!("The proof for this contract and rule {UNCOVERED} The search for another one failed.");
+                return Err(Error::new(err.kind, format!("{text} {err}")));
+            }
+            Err(err) => return Err(err),
+        };
+        if answered {
+            results = self.noticed(first, record, results)?;
         }
-        let unread = unread.map(|domain| format!(" The catalog of {domain} could not be read."));
-        let reason = if self.given.proof.is_some() {
-            let refused = "is not valid for this contract and rule.";
-            format!("The supplied proof {}", if uncovered { UNCOVERED } else { refused })
-        } else if uncovered {
-            format!("{some}{}", unread.unwrap_or_default())
-        } else if attempted {
-            let refused = "No valid proof found for this contract and rule. Lean refused the ones that exist.";
-            format!("{refused}{}", unread.unwrap_or_default())
-        } else {
-            // Without an index nothing was looked up. That is not the same as nothing found, and the user can change it.
-            let mut reason = match (world.indexed()?, unread) {
-                (true, unread) => {
-                    format!("No published proof found for this contract and rule.{}", unread.unwrap_or_default())
-                }
-                (false, unread) => {
-                    let advice = " Name the rule as DOMAIN/NAME, or use --proof CID_OR_FILE.".to_string();
-                    format!(
-                        "No proof can be found without a catalog that says where proofs are, or a proof file.{}",
-                        unread.unwrap_or(advice)
-                    )
+        let known = answered || uncovered.contains(&true);
+        let mut lines = vec![];
+        for (at, result) in results.into_iter().enumerate() {
+            let outcome = match result {
+                Some(outcome) => outcome,
+                None => {
+                    let reason = self.reason(record, attempted, known, uncovered[at], unread.as_deref())?;
+                    let line = harmless(&format!("UNKNOWN {provenance} {reason}"));
+                    if at == 0 {
+                        (record.verdict, record.reason) = ("UNKNOWN".into(), Some(reason));
+                    }
+                    (Verdict::Unknown, line)
                 }
             };
-            if let Some(name) = self.given.reference.filter(|name| content::slug(name)) {
-                let chain = record.target.is_empty() || record.target.starts_with("0x");
-                let file = if chain { "FILE".into() } else { display::shell(&record.target) };
-                reason += &format!(" To prove it yourself, run ethotype prove {name} {file}");
-            }
-            reason
+            lines.push(outcome);
+        }
+        Ok(lines)
+    }
+
+    /// Why there is no verdict. known: Lean accepted a proof, which says something about other values at least.
+    fn reason(
+        &self,
+        record: &Record,
+        attempted: bool,
+        known: bool,
+        uncovered: bool,
+        unread: Option<&str>,
+    ) -> Result<String> {
+        let silent = "has no answer for these values.";
+        if self.given.proof.is_some() {
+            let refused = if known { silent } else { "is not valid for this contract and rule." };
+            return Ok(format!("The supplied proof {}", if uncovered { UNCOVERED } else { refused }));
+        }
+        if known {
+            let why = if uncovered { UNCOVERED } else { silent };
+            return Ok(format!("The proof for this contract and rule {why}{}", unread.unwrap_or_default()));
+        }
+        if attempted {
+            let refused = "No valid proof found for this contract and rule. Lean refused the ones that exist.";
+            return Ok(format!("{refused}{}", unread.unwrap_or_default()));
+        }
+        // Without an index nothing was looked up. That is not the same as nothing found, and the user can change it.
+        let mut reason = if self.world.indexed()? {
+            format!("No published proof found for this contract and rule.{}", unread.unwrap_or_default())
+        } else {
+            let advice = " Name the rule as DOMAIN/NAME, or use --proof CID_OR_FILE.";
+            let nowhere = "No proof can be found without a catalog that says where proofs are, or a proof file.";
+            format!("{nowhere}{}", unread.unwrap_or(advice))
         };
-        let line = harmless(&format!("UNKNOWN {provenance} {reason}"));
-        record.verdict = "UNKNOWN".into();
-        record.reason = Some(reason);
-        Ok(vec![(Verdict::Unknown, line); rows.len()])
+        if let Some(name) = self.given.reference.filter(|name| content::slug(name)) {
+            let chain = record.target.is_empty() || record.target.starts_with("0x");
+            let file = if chain { "FILE".into() } else { display::shell(&record.target) };
+            reason += &format!(" To prove it yourself, run ethotype prove {name} {file}");
+        }
+        Ok(reason)
     }
 
     /// What the notices about the model of this rule leave of the verdicts of Lean: all of them as they are, or
     /// none. A notice never makes a verdict, and it is read after the proof was chosen and checked.
-    fn noticed(&self, snapshot: &Snapshot, record: &mut Record, results: Vec<Outcome>) -> Result<Vec<Outcome>> {
-        Ok(match self.given.notices.effect(&self.rule, snapshot, &mut record.notices)? {
-            Effect::Stands => results,
+    fn noticed(
+        &self,
+        snapshot: &Snapshot,
+        record: &mut Record,
+        mut results: Vec<Option<Outcome>>,
+    ) -> Result<Vec<Option<Outcome>>> {
+        match self.given.notices.effect(&self.rule, snapshot, &mut record.notices)? {
+            Effect::Stands => {}
             Effect::Accepted(model) => {
-                let accepted = |(verdict, line)| (verdict, format!("{line} accepted_model={model}"));
-                results.into_iter().map(accepted).collect()
+                for (_, line) in results.iter_mut().flatten() {
+                    line.push_str(&format!(" accepted_model={model}"));
+                }
             }
             Effect::Withheld(reason) => {
                 let line = harmless(&format!("UNKNOWN {} {reason}", self.world.provenance(snapshot)));
-                (record.verdict, record.reason, record.proof) = ("UNKNOWN".into(), Some(reason), None);
-                (record.components, record.codes) = (vec![], vec![]);
-                vec![(Verdict::Unknown, line); results.len()]
+                if results[0].is_some() {
+                    (record.verdict, record.reason, record.proof) = ("UNKNOWN".into(), Some(reason), None);
+                    (record.components, record.codes) = (vec![], vec![]);
+                }
+                results.iter_mut().flatten().for_each(|outcome| *outcome = (Verdict::Unknown, line.clone()));
             }
-        })
+        }
+        Ok(results)
     }
 
     /// quiet leaves the words of the catalog to the caller.
@@ -484,7 +512,7 @@ fn check(
 
 /// Check one rule for several deployments of the same code.
 fn check_batch(world: &dyn World, prop: &str, local: Option<Rule>, targets: &[Target], given: Given) -> Result<i32> {
-    need!(targets.len() <= MAX_BATCH, "A batch accepts at most 100 addresses");
+    need!(targets.len() <= limits::ROWS, "A batch accepts at most {} addresses", limits::ROWS);
     let mut question = Question::new(world, prop, local, Given { reference: None, ..given })?;
     question.exact()?;
     let first = world.subject(&targets[0])?;
@@ -615,12 +643,9 @@ fn publish_rules(world: &dyn World, rules: &BTreeMap<String, Rule>) -> Result {
         need!(cid(&block, Codec::Dag) == *key, "Rule differs from catalog");
         world.inspect(rule, None)?;
         blocks.push((rule, block));
-        let model = models::select(rule)?;
-        if !required.contains(&model) {
-            required.push(model);
-        }
+        required.push(&**rule.model());
     }
-    property_dag::publish_definitions(&|data, codec| world.put(data, codec), &required)?;
+    property_dag::publish_models(&|data, codec| world.put(data, codec), &required)?;
     for (rule, block) in blocks {
         world.put(rule, Codec::Raw)?;
         world.put(&block, Codec::Dag)?;
@@ -656,7 +681,7 @@ fn render(world: &dyn World, key: &str, rule: &Rule, definition: Option<&str>) -
     world.progress("Checking the rule with Lean…");
     // The author chooses the names in a rule, even PASS.
     let text = quoted(&world.inspect(rule, definition)?);
-    Ok(format!("{text}\n\nProperty     {key}\nDefinitions  {}", identity::model_cid(models::select(rule)?)))
+    Ok(format!("{text}\n\nProperty     {key}\nDefinitions  {}", identity::model_cid(rule.model())))
 }
 
 fn show(world: &dyn World, reference: &str, definition: Option<&str>) -> Result {
@@ -690,12 +715,9 @@ fn fetch(world: &dyn World, args: &Args) -> Result {
     let (data, file) = if args.has("--predicate") {
         (read_rule(world, &key, local)?.to_vec(), "predicate.expr")
     } else if args.has("--definitions") {
-        (
-            local.map_or_else(|| property_dag::definitions(&get, &key), |rule| bundle::definitions(&rule))?,
-            "definitions.ndjson",
-        )
+        (read_rule(world, &key, local)?.model().unpack()?, "definitions.ndjson")
     } else {
-        let data = local.map_or_else(|| get(&key, ipfs::MAX_BLOCK), |rule| identity::predicate(&rule))?;
+        let data = local.map_or_else(|| get(&key, limits::BLOCK), |rule| identity::predicate(&rule))?;
         (data, if valid(&key, Codec::Dag) { "property.cbor" } else { "block.bin" })
     };
     if !world.terminal() {
@@ -715,14 +737,10 @@ fn fetch_copy(world: &dyn World, args: &Args, reference: &str) -> Result {
     validate_name(name)?;
     need!(!sys::present(&out), "Refusing to overwrite {}. Choose a new directory with --out DIR", out.display());
     let (key, local) = resolve(world, reference, false)?;
-    let known = local.is_some();
     let rule = read_rule(world, &key, local)?;
     let overview = display::overview(&rule, name, library::about(&key).as_ref())?;
     let text = format!("{overview}\n\n{}", render(world, &key, &rule, None)?);
-    world.progress("Checking the linked model definitions…");
-    let get = |key: &str, limit: usize| world.get(key, limit);
-    let export = if known { None } else { Some(property_dag::definitions(&get, &key)?) };
-    bundle::save(&out, name, &key, &rule, &text, export)?;
+    bundle::save(&out, name, &key, &rule, &text)?;
     library::remember_copy(&out)?;
     let absolute = fs::canonicalize(&out).map_err(|err| Error::file(&out, err))?;
     world.print(&format!(
@@ -778,14 +796,13 @@ fn outdated(world: &dyn World) -> Result {
 fn check_command(world: &dyn World, args: &Args) -> Result<i32> {
     let usage = |text: &str| args.command.error(text);
     let wallet = inputs::wallet_values(&args.all("--input")).map_err(|err| usage(&err.text))?;
-    let (fixed, runtime) = (args.get("--catalog"), args.get("--runtime"));
+    let fixed = args.get("--catalog");
     let whole = args.has("--local") || fixed.is_some();
     let mut words = args.all("inputs");
-    if words.len() != usize::from(!whole) + usize::from(runtime.is_none()) {
+    if words.len() != 1 + usize::from(!whole) {
         return Err(usage("Expected a rule and a target, which is an address or a file with runtime bytecode"));
     }
-    let runtime = runtime.map(|file| path(file).display().to_string());
-    let target = runtime.or_else(|| words.pop()).unwrap_or_default();
+    let target = words.pop().unwrap_or_default();
     let reference = words.pop();
     if fixed.is_some_and(|key| !valid(key, Codec::Raw)) {
         return Err(usage("Expected a catalog CID"));
@@ -1000,13 +1017,14 @@ mod tests {
     use super::*;
     use crate::{
         catalog::Note,
+        composition::{Claim, Header},
         models::deflate,
-        verifier::Verdict::{Fail, Pass, Unknown},
+        verifier::Verdict::{Fail, Pass, Uncovered, Unknown},
         world::fake::Fake,
     };
     use serde_json::{Value, json};
 
-    const TERM: &str = "predicate-v1\nc Demo.Code\nc True\nl 0 1\n";
+    const TERM: &str = "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
     const DOMAIN: &str = "example.org";
     /// What a check says if no proof index is known.
     const NOWHERE: &str = "No proof can be found without a catalog that says where proofs are, or a proof file. \
@@ -1026,6 +1044,15 @@ mod tests {
         identity::property_id(rule).unwrap()
     }
 
+    /// A proof for the contract with this code, with something that makes it another one.
+    fn proof_of(header: &Header, code: &[u8], note: &str) -> Vec<u8> {
+        deflate(format!("{}\n{note}\n", header.line(code)).as_bytes(), 9)
+    }
+
+    fn made(code: &[u8], note: &str) -> Vec<u8> {
+        proof_of(&Header::new(Claim::Pass), code, note)
+    }
+
     /// The exit status and what the command printed on stdout and stderr.
     fn run(world: &Fake, args: &[&str]) -> (i32, String, String) {
         let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
@@ -1037,7 +1064,7 @@ mod tests {
     fn project() -> (Fake, String, String) {
         let mut world = Fake::new();
         world.terms = Some(Terms::from([("rule".into(), term())]));
-        let (code, proof) = (world.file("one.hex", "0x00"), world.file("proof.pcc", "example"));
+        let (code, proof) = (world.file("one.hex", "0x00"), world.file("proof.pcc", made(b"\0", "example")));
         (world, code, proof)
     }
 
@@ -1078,10 +1105,10 @@ mod tests {
     #[test]
     fn a_local_proof_never_triggers_discovery() {
         let (world, code, proof) = project();
-        assert_eq!(run(&world, &["check", "rule", "--runtime", &code, "--proof", ""]).0, 64);
+        assert_eq!(run(&world, &["check", "rule", &code, "--proof", ""]).0, 64);
         for (verdict, expected) in [(Pass, 0), (Fail, 1), (Unknown, 2)] {
             world.verdicts.borrow_mut().push_back(verdict);
-            let args = ["check", "rule", "--runtime", &code, "--proof", &proof, "--json"];
+            let args = ["check", "rule", &code, "--proof", &proof, "--json"];
             let (status, out, _) = run(&world, &args);
             assert_eq!((status, out.lines().count()), (expected, 1));
             let result: Value = serde_json::from_str(&out).unwrap();
@@ -1091,10 +1118,10 @@ mod tests {
             if verdict == Unknown {
                 assert!(result["reason"].as_str().unwrap().contains("supplied") && result.get("proof").is_none());
             } else {
-                assert_eq!(result["proof"], cid(b"example", Codec::Raw));
+                assert_eq!(result["proof"], cid(&made(b"\0", "example"), Codec::Raw));
             }
-            let claim = Claim::new(vec![0], term(), b"example".into());
-            assert_eq!(world.verified.take(), [(key(&term()), vec![vec![0]], vec![vec![]], vec![claim])]);
+            let evidence = Evidence::new(vec![0], term(), made(b"\0", "example"));
+            assert_eq!(world.verified.take(), [(key(&term()), vec![vec![0]], vec![vec![]], vec![evidence])]);
         }
         assert!(world.calls.take().is_empty());
     }
@@ -1114,8 +1141,7 @@ mod tests {
         for args in [
             &["check", "rule", &missing][..],
             &["check", "rule", &missing, "--json"],
-            &["check", "rule", "--runtime", &missing],
-            &["check", "rule", "--runtime", &missing, "--proof", &proof],
+            &["check", "rule", &missing, "--proof", &proof],
             &["check", "rule", &code, "--proof", &missing],
             &["check", "--local", &missing],
             &["evaluate", &missing, &code, "--expect", "x", "--input", "a=1"],
@@ -1170,12 +1196,12 @@ mod tests {
     #[test]
     fn a_proof_in_this_directory_comes_first() {
         let (mut world, code, _) = project();
-        world.saved = vec![("a.rule.pcc".into(), b"saved".into())];
-        let published = world.offer(&key(&term()), b"\0", &deflate(b"proof", 9));
+        world.saved = vec![("a.rule.pcc".into(), made(b"\0", "saved"))];
+        let published = world.offer(&key(&term()), b"\0", &made(b"\0", "proof"));
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         assert_eq!(status, 0);
-        assert!(out.contains(&format!("proof={}", cid(b"saved", Codec::Raw))), "{out}");
+        assert!(out.contains(&format!("proof={}", cid(&made(b"\0", "saved"), Codec::Raw))), "{out}");
         assert!(world.calls.take().is_empty());
         // An invalid one decides nothing. Published proofs are still tried, and a missing one is no FAIL.
         world.verdicts.borrow_mut().extend([Unknown, Fail]);
@@ -1186,14 +1212,15 @@ mod tests {
         assert_eq!(status, 2);
         assert!(out.contains("Lean refused"), "{out}");
         // A proof that names a library is left out if the library is nowhere, with the reason. The next one is tried.
-        let first = b"proof-v3 PASS 1 - bafyreidatr7kwzwkvuopryeylioar2ww45g3tsb3f2optln2caix7fuuiu\n";
-        world.saved = vec![("a.rule.pcc".into(), deflate(first, 9)), ("b.rule.pcc".into(), b"saved".into())];
+        let header = Header { library: Some(cid(b"library", Codec::Dag)), ..Header::new(Claim::Pass) };
+        world.saved =
+            vec![("a.rule.pcc".into(), proof_of(&header, b"\0", "first")), ("b.rule.pcc".into(), made(b"\0", "saved"))];
         world.verdicts.borrow_mut().push_back(Pass);
         world.verified.take();
         let (status, out, err) = run(&world, &["check", "rule", &code]);
         assert_eq!(status, 0);
-        assert!(out.contains(&format!("proof={}", cid(b"saved", Codec::Raw))), "{out}");
-        assert!(err.contains("Leaving out a.rule.pcc. This proof names a library. Only a rule on a model in"), "{err}");
+        assert!(out.contains(&format!("proof={}", cid(&made(b"\0", "saved"), Codec::Raw))), "{out}");
+        assert!(err.contains("Leaving out a.rule.pcc. "), "{err}");
         assert_eq!(world.verified.take().len(), 1);
         (world.saved, world.proofs) = (vec![], BTreeMap::new());
         let (status, out, _) = run(&world, &["check", "rule", &code]);
@@ -1215,23 +1242,19 @@ mod tests {
         assert!(out.ends_with(&format!(" {hint}\n")), "{out}");
     }
 
-    /// A proof of a rule with inputs for the contract with this code, with something that makes it another one.
-    fn with_inputs(sign: &str, code: &[u8], note: &str) -> Vec<u8> {
-        deflate(format!("{} 0\n{note}\n", crate::composition::header(code, sign)).as_bytes(), 9)
-    }
-
     #[test]
     fn a_proof_that_does_not_cover_the_inputs_leaves_the_others_their_turn() {
         let (mut world, code, _) = project();
         let rule = Rule::plain(TERM.replacen("v1", "v1 wallet:a", 1));
         world.terms = Some(Terms::from([("rule".into(), rule.clone())]));
-        let one_way = |note: &str| with_inputs("IF", b"\0", note);
+        let one_way = |note: &str| proof_of(&Header::new(Claim::If), b"\0", note);
         let file = world.file("one-way.pcc", one_way("saved"));
         let args = ["check", "rule", &code, "--input", "a=1"];
         let supplied = format!("The supplied proof {UNCOVERED}");
         // One proof that the user names. For people, for scripts and as JSON.
         for people in [false, true] {
             world.people = people;
+            world.verdicts.borrow_mut().extend([Uncovered, Uncovered]);
             let (status, out, _) = run(&world, &[&args[..], &["--proof", &file]].concat());
             let start = if people { "UNKNOWN  " } else { "UNKNOWN source=runtime " };
             assert!(status == 2 && out.contains(&format!("{start}{supplied}\n")), "{out}");
@@ -1247,16 +1270,17 @@ mod tests {
         // A saved one and the first published one do not cover the inputs. The next one answers.
         world.saved = vec![("a.rule.pcc".into(), one_way("saved"))];
         world.offer(&key(&rule), b"\0", &one_way("first"));
-        let last = world.offer(&key(&rule), b"\0", &with_inputs("EVAL", b"\0", ""));
+        let last = world.offer(&key(&rule), b"\0", &proof_of(&Header::new(Claim::Iff), b"\0", ""));
         for (verdict, expected) in [(Pass, 0), (Fail, 1)] {
             world.verified.take();
-            world.verdicts.borrow_mut().extend([Unknown, Unknown, verdict]);
+            world.verdicts.borrow_mut().extend([Uncovered, Uncovered, verdict]);
             let (status, out, _) = run(&world, &args);
             assert_eq!((status, world.verified.take().len()), (expected, 3));
             assert!(out.starts_with(&format!("{} source=runtime proof={last} ", word(verdict))), "{out}");
         }
         // None answers. That Lean accepted two of them says more than that it refused the last one.
         let open = format!("The proof for this contract and rule {UNCOVERED}");
+        world.verdicts.borrow_mut().extend([Uncovered, Uncovered]);
         assert_eq!(run(&world, &args).1, format!("UNKNOWN source=runtime {open}\n"));
         world.saved = vec![];
         world.proofs.values_mut().for_each(|keys| *keys = vec![last.clone()]);
@@ -1265,10 +1289,11 @@ mod tests {
         (world.saved, world.proofs) = (vec![("a.rule.pcc".into(), one_way("saved"))], BTreeMap::new());
         let gone = cid(b"gone", Codec::Dag);
         (world.chosen, world.broken) = (Some(gone.clone()), vec![gone]);
+        world.verdicts.borrow_mut().push_back(Uncovered);
         let (status, out, _) = run(&world, &args);
         let start = format!("UNKNOWN {open} The search for another one failed. IPFS proof discovery failed.");
         assert!(status == 2 && out.starts_with(&start), "{out}");
-        world.saved = vec![("a.rule.pcc".into(), b"refused".into())];
+        world.saved = vec![("a.rule.pcc".into(), made(b"\0", "refused"))];
         assert!(run(&world, &args).1.starts_with("UNKNOWN IPFS proof discovery failed."));
     }
 
@@ -1282,18 +1307,39 @@ mod tests {
         }
         let scalar = world.publish(&Rule::plain(TERM.replacen("v1", "v1 storage:0", 1)));
         let plain = world.publish(&term());
-        world.offer(&scalar, b"\x01", &with_inputs("IF", b"\x01", ""));
-        world.offer(&plain, b"\x01", &deflate(b"proof", 9));
-        // Only a linked proof answers for several addresses. No address has a verdict here.
-        let (status, out, _) = run(&world, &["check", &scalar, FIRST, "--also", SECOND]);
-        assert_eq!((status, out.lines().count()), (2, 2));
-        for (line, address) in out.lines().zip([FIRST, SECOND]) {
-            assert!(line.starts_with(&format!("{address} UNKNOWN ")) && !line.contains(UNCOVERED), "{line}");
+        world.offer(&scalar, b"\x01", &proof_of(&Header::new(Claim::If), b"\x01", ""));
+        world.offer(&plain, b"\x01", &made(b"\x01", "proof"));
+        // Each address has its own answer from the same proof, and its own reason if there is none.
+        let batch = ["check", &scalar, FIRST, "--also", SECOND];
+        for (answers, expected) in [
+            ([Uncovered, Uncovered], ["UNKNOWN", "UNKNOWN"]),
+            ([Uncovered, Pass], ["UNKNOWN", "PASS"]),
+            ([Unknown, Pass], ["UNKNOWN", "PASS"]),
+            ([Pass, Uncovered], ["PASS", "UNKNOWN"]),
+        ] {
+            world.rows.borrow_mut().push_back(answers.into());
+            let (status, out, _) = run(&world, &batch);
+            assert_eq!((status, out.lines().count()), (2, 2));
+            for (at, line) in out.lines().enumerate() {
+                assert!(line.starts_with(&format!("{} {} ", [FIRST, SECOND][at], expected[at])), "{line}");
+                assert_eq!(line.contains(UNCOVERED), answers[at] == Uncovered, "{line}");
+                assert_eq!(line.contains("has no answer for these values."), answers[at] == Unknown, "{line}");
+            }
         }
+        // Another proof is only asked about the address that has no answer yet, and takes back nothing.
+        world.offer(&scalar, b"\x01", &proof_of(&Header::new(Claim::Iff), b"\x01", "second"));
+        world.verified.take();
+        world.rows.borrow_mut().extend([vec![Pass, Uncovered], vec![Fail]]);
+        let (status, out, _) = run(&world, &batch);
+        let words: Vec<_> = out.lines().map(|line| line.split(' ').take(2).collect::<Vec<_>>()).collect();
+        assert_eq!((status, words), (1, vec![vec![FIRST, "PASS"], vec![SECOND, "FAIL"]]));
+        let rows: Vec<_> = world.verified.take().into_iter().map(|(_, _, rows, _)| rows).collect();
+        assert_eq!(rows, [vec![vec![1.into()], vec![2.into()]], vec![vec![2.into()]]]);
+        world.proofs.get_mut(&(scalar.clone(), hex(&sha256(b"\x01")))).unwrap().pop();
         // Another rule of a catalog keeps its answer.
         let source = world.block(&catalog(&[("a", &scalar), ("b", &plain)]).raw(), Codec::Raw);
         for (verdict, expected) in [(Pass, 2), (Fail, 1)] {
-            world.verdicts.borrow_mut().extend([Unknown, verdict]);
+            world.verdicts.borrow_mut().extend([Uncovered, verdict]);
             let (status, out, _) = run(&world, &["check", "--catalog", &source, FIRST]);
             assert_eq!(status, expected);
             let lines: Vec<_> = out.lines().map(|line| line.split(' ').take(2).collect::<Vec<_>>()).collect();
@@ -1321,7 +1367,7 @@ mod tests {
         assert!(result["reason"].as_str().unwrap().starts_with(NOWHERE), "{out}");
         assert!(world.verified.take().is_empty());
         // A catalog that was read, the project file or the user names an index. Then the same rule has an answer.
-        world.offer(&prop, b"\0", &deflate(b"proof", 9));
+        world.offer(&prop, b"\0", &made(b"\0", "proof"));
         world.verdicts.borrow_mut().push_back(Fail);
         assert_eq!(run(&world, &["check", &prop, &code]).0, 1);
     }
@@ -1348,7 +1394,7 @@ mod tests {
         let (prop, code) = choice(&world);
         let index = cid(b"index", Codec::Dag);
         name_index(&mut world, Some(&index));
-        let proof = world.list(&index, &prop, b"\0", &deflate(b"proof", 9));
+        let proof = world.list(&index, &prop, b"\0", &made(b"\0", "proof"));
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         assert!(status == 0 && out.starts_with(&format!("PASS source=runtime proof={proof} ")), "{out}");
@@ -1387,11 +1433,11 @@ mod tests {
         assert_eq!((count("discover"), count("domain")), (1, 1));
         // A proof that the user supplies or that a known index lists needs no catalog.
         name_index(&mut world, Some(&index));
-        world.list(&index, &prop, b"\0", &deflate(b"listed", 9));
-        let supplied = world.file("proof.pcc", "example");
+        world.list(&index, &prop, b"\0", &made(b"\0", "listed"));
+        let supplied = world.file("proof.pcc", made(b"\0", "example"));
         world.verdicts.borrow_mut().extend([Unknown, Pass]);
         assert_eq!(run(&world, &["check", "rule", &code, "--proof", &supplied]).0, 2);
-        let known = world.offer(&prop, b"\0", &deflate(b"known", 9));
+        let known = world.offer(&prop, b"\0", &made(b"\0", "known"));
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         assert!(status == 0 && out.contains(&format!("proof={known}")), "{out}");
         assert_eq!(world.called("domain"), 0);
@@ -1411,7 +1457,7 @@ mod tests {
         let (prop, code) = choice(&world);
         let [index, own] = [b"index" as &[u8], b"own"].map(|data| cid(data, Codec::Dag));
         name_index(&mut world, Some(&index));
-        let proof = world.list(&index, &prop, b"\0", &deflate(b"proof", 9));
+        let proof = world.list(&index, &prop, b"\0", &made(b"\0", "proof"));
         assert_eq!(catalog::indexes(&world, DOMAIN).unwrap(), std::slice::from_ref(&index));
         library::start(Some(cache.path().join("library")));
         world.calls.take();
@@ -1457,7 +1503,7 @@ mod tests {
         }
         // It names the index with the proof.
         name_index(&mut world, Some(&index));
-        let proof = world.list(&index, &prop, b"\0", &deflate(b"proof", 9));
+        let proof = world.list(&index, &prop, b"\0", &made(b"\0", "proof"));
         library::start(Some(cache.path().join("library")));
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
@@ -1488,7 +1534,7 @@ mod tests {
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         let nothing = "No published proof found for this contract and rule.";
         assert_eq!((status, out), (2, format!("UNKNOWN source=runtime {nothing} {unread} {hint}\n")));
-        world.offer(&prop, b"\0", &deflate(b"bad", 9));
+        world.offer(&prop, b"\0", &made(b"\0", "bad"));
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         assert!(status == 2 && out.ends_with(&format!("Lean refused the ones that exist. {unread}\n")), "{out}");
     }
@@ -1514,8 +1560,8 @@ mod tests {
     fn a_bad_replay_does_not_hide_a_good_proof() {
         let (mut world, code, _) = project();
         world.offer(&key(&term()), b"\0", b"truncated");
-        world.offer(&key(&term()), b"\0", &deflate(b"bad", 9));
-        let good = world.offer(&key(&term()), b"\0", &deflate(b"ok", 9));
+        world.offer(&key(&term()), b"\0", &made(b"\0", "bad"));
+        let good = world.offer(&key(&term()), b"\0", &made(b"\0", "ok"));
         world.verdicts.borrow_mut().extend([Unknown, Pass]);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         assert_eq!((status, world.verified.take().len()), (0, 2));
@@ -1525,10 +1571,9 @@ mod tests {
     #[test]
     fn linked_proofs_name_their_components() {
         let (mut world, code, _) = project();
-        let link = format!("{} - 0:{}\n", crate::composition::header(b"\0", "LINK"), key(&other()));
-        let top = world.offer(&key(&term()), b"\0", &deflate(link.as_bytes(), 9));
-        let leaf = crate::composition::header(b"\0", "PASS") + "\n";
-        let leaf = world.offer(&key(&other()), b"\0", &deflate(leaf.as_bytes(), 9));
+        let link = Header { premises: vec![(vec![0], key(&other()))], ..Header::new(Claim::Pass) };
+        let top = world.offer(&key(&term()), b"\0", &proof_of(&link, b"\0", ""));
+        let leaf = world.offer(&key(&other()), b"\0", &made(b"\0", ""));
         world.rules.insert(key(&other()), other());
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
@@ -1590,10 +1635,9 @@ mod tests {
         for args in [
             &["check", &dag][..],
             &["check", &dag, FIRST, &code],
-            &["check", &dag, FIRST, "--runtime", &code],
             &["check", "--local", FIRST, "--proof", &raw],
             &["check", DOMAIN, FIRST, "--proof", &raw],
-            &["check", "--catalog", &raw, "--runtime", &code, "--proof", &raw],
+            &["check", "--catalog", &raw, &code, "--proof", &raw],
             &["check", &dag, FIRST, "--proof", &dag],
             &["check", "--catalog", &dag, FIRST],
             &["check", DOMAIN, FIRST, "--json"],
@@ -1622,7 +1666,7 @@ mod tests {
             contract(&mut world, FIRST, b"\x01");
             let (a, b) = (world.publish(&term()), world.publish(&other()));
             for prop in [&a, &b] {
-                world.offer(prop, b"\x01", &deflate(b"proof", 9));
+                world.offer(prop, b"\x01", &made(b"\x01", "proof"));
             }
             let source = world.block(&catalog(&[("a", &a), ("b", &b), ("c", &a)]).raw(), Codec::Raw);
             world.domains.insert(DOMAIN.into(), source.clone());
@@ -1646,7 +1690,7 @@ mod tests {
         let plain = world.publish(&term());
         let scalar = world.publish(&Rule::plain(TERM.replacen("v1", "v1 storage:0 wallet:owner", 1)));
         for prop in [&plain, &scalar] {
-            world.offer(prop, b"\x01", &deflate(b"proof", 9));
+            world.offer(prop, b"\x01", &made(b"\x01", "proof"));
         }
         let source = world.block(&catalog(&[("a", &plain), ("b", &scalar)]).raw(), Codec::Raw);
         let args = ["check", "--catalog", &source, FIRST, "--input", "owner=42"];
@@ -1679,7 +1723,7 @@ mod tests {
     fn a_batch_shares_one_block() {
         let mut world = Fake::new();
         let prop = world.publish(&term());
-        world.offer(&prop, b"\x01", &deflate(b"proof", 9));
+        world.offer(&prop, b"\x01", &made(b"\x01", "proof"));
         contract(&mut world, FIRST, b"\x01");
         contract(&mut world, SECOND, b"\x01");
         world.verdicts.borrow_mut().push_back(Fail);
@@ -1701,7 +1745,7 @@ mod tests {
     fn a_lost_block_starts_all_reads_again() {
         let mut world = Fake::new();
         let prop = world.publish(&Rule::plain(TERM.replacen("v1", "v1 storage:0", 1)));
-        world.offer(&prop, b"\x01", &deflate(b"proof", 9));
+        world.offer(&prop, b"\x01", &made(b"\x01", "proof"));
         for address in [FIRST, SECOND] {
             contract(&mut world, address, b"\x01");
             world.values.insert((address.into(), "storage:0".into()), 7.into());
@@ -1738,7 +1782,7 @@ mod tests {
         // The rules of a catalog share one block, so none of them moves to another one. The rule whose value
         // could not be read has no answer, and the others have theirs.
         let plain = world.publish(&term());
-        world.offer(&plain, b"\x01", &deflate(b"proof", 9));
+        world.offer(&plain, b"\x01", &made(b"\x01", "proof"));
         let source = world.block(&catalog(&[("a", &prop), ("b", &plain)]).raw(), Codec::Raw);
         world.lost.set(1);
         world.verdicts.borrow_mut().push_back(Pass);
@@ -1754,7 +1798,7 @@ mod tests {
     fn a_batch_starts_again_once_wherever_the_block_is_lost() {
         let mut world = Fake::new();
         let prop = world.publish(&Rule::plain(TERM.replacen("v1", "v1 storage:0", 1)));
-        world.offer(&prop, b"\x01", &deflate(b"proof", 9));
+        world.offer(&prop, b"\x01", &made(b"\x01", "proof"));
         let third = "0x3333333333333333333333333333333333333333";
         for address in [FIRST, SECOND, third] {
             contract(&mut world, address, b"\x01");
@@ -1800,9 +1844,9 @@ mod tests {
         let first_put = calls.iter().position(|call| call.starts_with("put")).unwrap();
         assert!(calls[first_put..].iter().all(|call| call.starts_with("put")), "{calls:?}");
         assert_eq!(calls[..first_put].iter().filter(|call| call.starts_with("inspect")).count(), 2);
-        // The model and its list once, two blocks for each rule and the catalog.
-        assert_eq!(calls.len() - first_put, 2 + 4 + 1);
-        for expected in [&a, &b, &cid(&term(), Codec::Raw), &identity::model_cid(models::bytecode())] {
+        // The model once, two blocks for each rule and the catalog.
+        assert_eq!(calls.len() - first_put, 1 + 4 + 1);
+        for expected in [&a, &b, &cid(&term(), Codec::Raw), &identity::model_cid(term().model())] {
             assert!(calls.contains(&format!("put {expected}")), "{expected}");
         }
         let (status, _, err) = run(&world, &["publish", "--expect", &cid(b"x", Codec::Raw)]);
@@ -1874,7 +1918,7 @@ mod tests {
     fn a_saved_copy_is_complete_and_never_overwrites() {
         let mut world = Fake::new();
         let prop = world.publish(&term());
-        property_dag::publish_definitions(&|data, codec| world.put(data, codec), &[models::bytecode()]).unwrap();
+        property_dag::publish_models(&|data, codec| world.put(data, codec), &[&**term().model()]).unwrap();
         let source = world.block(&catalog(&[("test", &prop)]).raw(), Codec::Raw);
         world.domains.insert(DOMAIN.into(), source);
         let out = world.folder.path().join("copy");
@@ -1966,7 +2010,7 @@ mod tests {
         let (status, _, err) = run(&world, &[&args[..], &["--proof", &proof]].concat());
         assert_eq!((status, err.lines().last()), (2, Some("ERROR Lean refused")));
         assert!(!Path::new(out).exists());
-        let good = world.file("good.pcc", "good");
+        let good = world.file("good.pcc", made(b"\0", "good"));
         let (status, printed, _) = run(&world, &[&args[..], &["--proof", &good]].concat());
         assert_eq!((status, printed), (0, cid(b"packet", Codec::Raw) + "\n"));
         assert_eq!(fs::read(out).unwrap(), b"packet");

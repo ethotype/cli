@@ -18,7 +18,7 @@ use std::{fmt::Write, path::Path};
 /// ethotype --version. The digest covers every file that decides about a verdict.
 pub fn version() -> String {
     let pin = lean_source!("lean-toolchain");
-    let files: [&[u8]; 13] = [
+    let files: [&[u8]; 15] = [
         include_bytes!("verifier.rs"),
         include_bytes!("lean/check.rs"),
         include_bytes!("models.rs"),
@@ -26,10 +26,12 @@ pub fn version() -> String {
         include_bytes!("composition.rs"),
         include_bytes!("inputs.rs"),
         pin,
-        lean_source!("Bytecode.lean"),
-        lean_source!("ExitModel.lean"),
+        include_bytes!("limits.rs"),
+        include_bytes!("lean/layers.rs"),
+        lean_source!("PccLimits.lean"),
         lean_source!("Verify.lean"),
         lean_source!("PccCodec.lean"),
+        lean_source!("PccPrepare.lean"),
         lean_source!("PccModel.lean"),
         lean_source!("Predicate.lean"),
     ];
@@ -317,7 +319,7 @@ mod tests {
 
     #[test]
     fn a_rule_is_shown_with_its_check() {
-        let rule = |inputs: &str| Rule::plain(format!("predicate-v1{inputs}\nc True\n"));
+        let rule = |inputs: &str| Rule::plain(format!("pcc-rule-v1{inputs}\nc True\n"));
         let text = overview(&rule(""), "winterlock.app/right-to-exit", None).unwrap();
         // The words of a catalog need a catalog. A name alone promises nothing.
         assert_eq!(

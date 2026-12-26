@@ -171,7 +171,7 @@ mod tests {
     };
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    const RULE: &[u8] = b"predicate-v1\nc Demo.Code\nc True\nl 0 1\n";
+    const RULE: &[u8] = b"pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
 
     thread_local! {
         static ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
@@ -249,7 +249,7 @@ mod tests {
         let world = Fake::new();
         let (_folder, _) = cache();
         let (first, second) = (world.folder.path().join("my copy"), world.folder.path().join("renamed"));
-        bundle::save(&first, "test", &key(), &Rule::plain(RULE), "text", None).unwrap();
+        bundle::save(&first, "test", &key(), &Rule::plain(RULE), "text").unwrap();
         remember_copy(&first).unwrap();
         let first = fs::canonicalize(first).unwrap();
         assert_eq!(overview().fetched, [Saved { path: first.clone(), name: "test".into(), cid: key() }]);

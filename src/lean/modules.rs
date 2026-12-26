@@ -21,11 +21,11 @@ use std::{
 
 /// In the order in which they import each other.
 const SOURCES: [(&str, &[u8]); 6] = [
-    ("Bytecode", lean_source!("Bytecode.lean")),
-    ("ExitModel", lean_source!("ExitModel.lean")),
+    ("PccLimits", lean_source!("PccLimits.lean")),
     ("PccCodec", lean_source!("PccCodec.lean")),
     ("Predicate", lean_source!("Predicate.lean")),
     ("PccModel", lean_source!("PccModel.lean")),
+    ("PccPrepare", lean_source!("PccPrepare.lean")),
     ("Verify", lean_source!("Verify.lean")),
 ];
 
@@ -81,7 +81,7 @@ pub(super) fn refuse(reason: &str, log: &mut Log) {
         }
         said.push(reason.to_string());
     }
-    log.say(&format!("Lean models are not cached, which slows down every check. {reason}"));
+    log.say(&format!("The compiled checker is not cached, which slows down every check. {reason}"));
 }
 
 /// The cache, unless someone else could change it. None if the user switched it off.
@@ -183,7 +183,7 @@ fn load(cache: &Path, limit: Limit, build: impl FnOnce(&Path) -> Result) -> Resu
 pub fn stage(work: &Path, log: &mut Log, limit: Limit) -> Result<Option<PathBuf>> {
     let Some(cache) = cache(log) else { return compile_into(work, log, limit).map(|()| None) };
     let loaded = load(&cache, limit, |built| {
-        log.say("Preparing the installed Lean models for first use…");
+        log.say("Compiling the checker for first use…");
         compile_into(built, log, limit)
     });
     match loaded {
@@ -215,9 +215,9 @@ mod tests {
 
     #[test]
     fn one_key_for_these_sources() {
-        // Worked out apart from this program, the way the first version did in modules.py. It changes with
-        // every change to a Lean source, so that a cache from another version is never used.
-        assert_eq!(key(), "d669ec777732ba569d70c1e097cf97e75705b9e1227b30985545c93b1d3e0cb4");
+        // Worked out apart from this program, with sha256sum. It changes with every change to a Lean source, so
+        // that a cache from another version is never used.
+        assert_eq!(key(), "47b11c3c7d11a83f7eb4962e100953872e9d57e2b4f7c56eb05931dceed5ba8d");
     }
 
     #[test]
@@ -263,7 +263,7 @@ mod tests {
         expect("Damaged module file");
         fs::remove_file(&module).unwrap();
         expect("Invalid module file");
-        symlink("Bytecode.olean", &module).unwrap();
+        symlink("PccLimits.olean", &module).unwrap();
         expect("Invalid module file");
         fs::write(folder.join("digests"), "0").unwrap();
         expect("Incomplete Lean module cache");

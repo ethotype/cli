@@ -22,6 +22,7 @@ pub mod ipfs;
 pub mod json;
 pub mod lean;
 pub mod library;
+pub mod limits;
 pub mod manual;
 pub mod models;
 pub mod notices;

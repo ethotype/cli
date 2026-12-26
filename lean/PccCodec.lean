@@ -1,13 +1,13 @@
+import PccLimits
 import Std
 import Lean.Elab.BuiltinTerm
 import Lean.Environment
 import Lean.Util.FoldConsts
 
-/- Shared expression tables and guard instructions. The verifier chooses
-   the model, goal and size bounds. No producer modules are imported.
+/- Tables of terms, the types that a rule brings, and the audit of what the kernel has checked. No code comes from
+   a table: it is data, and its rows are read here one by one.
 
-   The first two imports are those of Bytecode.lean. A model that the checker loads is compared with
-   the constants that the checker has itself. These stay the same with and without a compiled model. -/
+   `Std` is here for the base of every model, see PccModel.lean. -/
 open Lean
 namespace PCC
 
@@ -16,31 +16,21 @@ def nat (s : String) : Option Nat := do
   guard (toString n == s)
   return n
 
-def small (s : String) : Option Nat := do
+private def atMost (limit : Nat) (s : String) : Option Nat := do
   let n ← nat s
-  guard (n ≤ 8)
+  guard (n ≤ limit)
   return n
 
-/-- The number of a field in a projection. The kernel compares it with the fields of the structure when it
-    checks the term, so this bound decides nothing about a term. It only keeps the number a small one, far
-    from where a machine number of the kernel ends. A structure of a model can have more than nine fields,
-    so the bound of `small`, which is for universe levels, was too low here. -/
-def field (s : String) : Option Nat := do
-  let n ← nat s
-  guard (n ≤ 255)
-  return n
+/-- A universe level. Rules and proofs use numbers only. -/
+private def level (s : String) : Option Level := Level.ofNat <$> atMost Limits.level s
 
 /-- The declaration that this term refers to by itself, not counting its parts. -/
 def reference? : Expr → Option Name
   | .const n _ | .proj n _ _ => some n
   | _ => none
 
--- Rules stay readable. Proofs can be longer, see composition.MAX_PROOF.
-def proofBytes := 1048576
-def proofRows := 65536
-
-/-- The types that a row `t` of a predicate-v3 table declares together: the number of their parameters, and each
-    type with the types of its constructors. A type has the name that `Family.names` gives its shape, and its
+/-- The types that a row `t` of a rule declares together: the number of their parameters, and each type with the
+    types of its constructors. A type has the name that `Family.names` gives its shape, and its
     constructors are `c0`, `c1`, … under that name. -/
 structure Brought where
   params : Nat
@@ -65,38 +55,37 @@ partial def renamed (names : NameMap Name) (e : Expr) : Expr :=
     | .proj n i x => (names.find? n).map (.proj · i (renamed names x))
     | _ => none
 
-/-- The rows of a table with the terms that they stand for, and the types that rows `t` declare if `typed`. -/
-def decodeTyped (rows : List String) (runtime : Option Expr := none) (maxRows : Nat := 16384) (typed := false) :
+/-- The rows of a table with the terms that they stand for, and the types that rows `t` declare. `contract` is what
+    the row `r` stands for. Only a proof has it, and only a rule brings types.
+
+    A field in a projection and a bound variable have a limit that decides nothing about a term, because the kernel
+    checks both. It keeps the numbers far from where a machine number of the kernel ends. -/
+def decode (rows : List String) (contract : Option Expr := none) (maxRows := Limits.ruleRows) :
     Option (Array Expr × Array Brought) := do
   guard (rows.length ≤ maxRows)
   let mut terms : Array Expr := #[]
   let mut brought : Array Brought := #[]
   for row in rows do
-    guard (row.utf8ByteSize ≤ 1300)
+    guard (row.utf8ByteSize ≤ Limits.rowBytes)
     let ref := fun i => (nat i).bind (fun j => terms[j]?)
     let term ← match row.splitOn " " with
       | ["a", f, x] => pure <| mkApp (← ref f) (← ref x)
       | ["l", t, b] => pure <| mkLambda .anonymous .default (← ref t) (← ref b)
       | ["p", t, b] => pure <| mkForall .anonymous .default (← ref t) (← ref b)
       | ["d", t, v, b] => pure <| mkLet .anonymous (← ref t) (← ref v) (← ref b)
-      | ["b", i] =>
-        let j ← nat i
-        guard (j ≤ 16384)
-        pure <| mkBVar j
-      -- Only the proof decoder supplies this runtime: the bytes as one number, or as the ByteArray of a
-      -- predicate-v2 rule. Predicates are closed.
-      | ["r"] => runtime
+      | ["b", i] => pure <| mkBVar (← atMost Limits.bound i)
+      | ["r"] => contract
       | ["n", n] => pure <| mkRawNatLit (← nat n)
-      | ["s", i] => pure <| mkSort (Level.ofNat (← small i))
-      | ["j", n, i, x] => pure <| mkProj n.toName (← field i) (← ref x)
+      | ["s", i] => pure <| mkSort (← level i)
+      | ["j", n, i, x] => pure <| mkProj n.toName (← atMost Limits.field i) (← ref x)
       | "c" :: n :: us =>
-        guard (us.length ≤ 8)
-        pure <| mkConst n.toName (← us.mapM fun i => do pure <| Level.ofNat (← small i))
+        guard (us.length ≤ Limits.level)
+        pure <| mkConst n.toName (← us.mapM level)
       -- The types that a rule brings: `t PARAMS NAME TYPE CONSTRUCTOR…`, and `/ NAME TYPE CONSTRUCTOR…` for each
       -- further type that is defined together with the first. NAME is the hex digits. The rows before it name
       -- the type by a row `c`, like every other constant.
       | "t" :: params :: first =>
-        guard (typed && brought.size < 64)
+        guard (contract.isNone && brought.size < Limits.families)
         let types ← (first.splitOn "/").mapM fun
           | digits :: type :: ctors => do
             let name ← shapeType? (.str `Rule ("t" ++ digits))
@@ -104,29 +93,24 @@ def decodeTyped (rows : List String) (runtime : Option Expr := none) (maxRows : 
             return InductiveType.mk name (← ref type) ctors
           | _ => none
         let named :: _ := types | none
-        brought := brought.push ⟨← field params, types⟩
+        brought := brought.push ⟨← atMost Limits.field params, types⟩
         pure <| mkConst named.name
       | _ => none
     terms := terms.push term
   return (terms, brought)
 
-def decode (rows : List String) (runtime : Option Expr := none)
-    (maxRows : Nat := 16384) : Option (Array Expr) :=
-  (decodeTyped rows runtime maxRows).map (·.1)
-
--- The verifier runs in the environment that also holds the model. Its own
--- modules are not part of any model, so no rule or proof may refer to them.
-def verifierModules : List Name := [`PccCodec, `Predicate, `PccModel, `Verify]
+/-- The modules of the checker itself. No rule, model or proof may refer to what they declare. -/
+def verifierModules : List Name := [`PccLimits, `PccCodec, `Predicate, `PccModel, `PccPrepare, `Verify]
 
 -- The first imported module that declares this name, for the program or only for the code generator.
 -- tests/lean/test-own-names compares it with the lists of names of all modules.
 def declaredIn? (env : Kernel.Environment) (n : Name) : Option ModuleIdx :=
   (Environment.ofKernelEnv env).getModuleIdxFor? n
 
--- Inspect the entire dependency closure, including helper theorem bodies.
+/-- Look at everything that a checked declaration rests on, also the proofs of lemmas. `seen` are the names that
+    were found good before. The kernel never changes a declaration, so they stay good. -/
 partial def audit (env : Kernel.Environment) (n : Name) : StateT NameSet IO Unit := do
   if (← get).contains n then return
-  modify (·.insert n)
   if let some i := declaredIn? env n then
     if env.header.moduleNames[i.toNat]?.any verifierModules.contains then
       throw <| IO.userError s!"constant {n} belongs to the verifier"
@@ -135,38 +119,16 @@ partial def audit (env : Kernel.Environment) (n : Name) : StateT NameSet IO Unit
   if ci matches .axiomInfo .. then
     unless [`propext, `Classical.choice, `Quot.sound].contains n do
       throw <| IO.userError s!"forbidden axiom {n}"
+  modify (·.insert n)
   for dep in ci.getUsedConstantsAsSet do audit env dep
 
-def readTable (path : String) (limit : Nat := 262144) : IO (String × List String) := do
+def readTable (path : String) (limit := Limits.ruleBytes) : IO (String × List String) := do
   let data ← IO.FS.withFile path .read fun handle => handle.read (limit + 1).toUSize
   let some text := String.fromUTF8? data | throw <| IO.userError "invalid UTF-8 table"
   unless data.size ≤ limit && text.endsWith "\n" do
     throw <| IO.userError "invalid table size or terminator"
   let header :: rows := (text.dropEnd 1).toString.splitOn "\n" | throw <| IO.userError "empty table"
   return (header, rows)
-
-def bindInputs (count : Nat) (body : Expr) : Expr :=
-  (List.range count).foldl (fun t _ => mkForall .anonymous .default (mkConst `Nat) t) body
-
--- The certificate proves the evaluator correct for ALL values, in the order
--- committed by the predicate. No observation from a publisher enters the goal.
-def evaluationGoal (policy evaluator : Expr) (count : Nat) : Expr :=
-  let args := ((List.range count).reverse.map mkBVar).toArray
-  let result := mkApp3 (mkConst `Eq [.succ .zero]) (mkConst `Bool)
-    (mkAppN evaluator args) (mkConst `Bool.true)
-  bindInputs count (mkApp2 (mkConst `Iff) (mkAppN (policy.liftLooseBVars 0 count) args) result)
-
-/-- What a one-way proof proves, for ALL values too: if the evaluator is true, the rule holds. It says nothing
-    about values for which the evaluator is false.
-
-    The rule is the end of an arrow here, and the arrow binds one more variable, the proof of the test. So each
-    input has an index one higher in the rule than in the test, and so has every free variable of the rule. -/
-def oneWayGoal (policy evaluator : Expr) (count : Nat) : Expr :=
-  let args := fun (above : Nat) => ((List.range count).reverse.map fun i => mkBVar (i + above)).toArray
-  let test := mkApp3 (mkConst `Eq [.succ .zero]) (mkConst `Bool)
-    (mkAppN evaluator (args 0)) (mkConst `Bool.true)
-  bindInputs count <|
-    mkForall .anonymous .default test (mkAppN (policy.liftLooseBVars 0 (count + 1)) (args 1))
 
 /-- What a check has too little of, if the kernel stopped for that and did not find the declaration wrong. A larger
     limit could change such an answer, so nobody should read it as a verdict about the proof. -/
@@ -176,19 +138,26 @@ def unfinished? : Kernel.Exception → Option String
   | .deepRecursion => some "it is nested too deeply"
   | _ => none
 
-def addTheorem (env : Kernel.Environment) (name : Name) (goal proof : Expr) :
-    IO Kernel.Environment := do
-  let decl := Declaration.thmDecl {name, levelParams := [], type := goal, value := proof}
-  match env.addDeclCore 5000000 8192 decl none with
-  | .ok checked =>
-    discard <| (audit checked name).run {}
-    return checked
-  | .error e => throw <| IO.userError <| match unfinished? e with
-    | some why => s!"the kernel did not finish the proof: {why}"
-    | none => "kernel rejected proof"
+/-- The kernel counts its steps for each thread, from the start of the thread on, and stops at the budget of the
+    call that it is in. So everything that has a budget of its own runs on a thread of its own, and nothing that
+    was checked before leaves it less. -/
+def alone {α : Type} (work : IO α) : IO α := do
+  IO.ofExcept (← IO.wait (← IO.asTask (prio := .dedicated) work))
 
-def checkTheorem (base : Kernel.Environment) (goal proof : Expr) : IO Unit := do
-  discard <| addTheorem base `_pcc.answer goal proof
+/-- Let the kernel check a declaration of the checker and add it. `what` is its name for messages. -/
+def declare (env : Kernel.Environment) (what : String) (decl : Declaration) : IO Kernel.Environment := alone do
+  match env.addDeclCore Limits.steps.toUSize Limits.depth.toUSize decl none with
+  | .ok checked => return checked
+  | .error e => throw <| IO.userError <| match unfinished? e with
+    | some why => s!"the kernel did not finish the {what}: {why}"
+    | none => s!"kernel rejected {what}"
+
+/-- A definition of the checker, whose name begins with `_pcc` like all of them. -/
+def define (env : Kernel.Environment) (what : String) (name : Name) (type value : Expr) : IO Kernel.Environment :=
+  declare env what <| .defnDecl { name, levelParams := [], type, value, hints := .abbrev, safety := .safe }
+
+def prove (env : Kernel.Environment) (what : String) (name : Name) (goal proof : Expr) : IO Kernel.Environment :=
+  declare env what <| .thmDecl { name, levelParams := [], type := goal, value := proof }
 
 /- SHA-256 as FIPS 180-4 defines it. The name of a type that a rule brings is this hash of the type's shape, so
    the checker computes it itself. The tests compare it with the published test vectors. -/
@@ -262,7 +231,7 @@ private def spellName (n : Name) : Except String String := do
 
 private def spellLevel (u : Level) : Except String String :=
   match u.toNat with
-  | some i => if i ≤ 8 then pure (toString i) else throw "a universe above 8"
+  | some i => if i ≤ Limits.level then pure (toString i) else throw s!"a universe above {Limits.level}"
   | none => throw "a universe that is not a number"
 
 /-- `members` are the types that are defined together. A row `m i` stands for the i-th of them, so their own
@@ -345,7 +314,7 @@ def added (below env : Kernel.Environment) : Array ConstantInfo :=
     the kernel added: the types, their constructors and their recursors. -/
 def bring (env : Kernel.Environment) (types : Brought) : Except String (Kernel.Environment × Array ConstantInfo) := do
   let some first := types.types.head? | throw "a row declares no type"
-  let .ok next := env.addDeclCore 5000000 8192 (.inductDecl [] types.params types.types false) none
+  let .ok next := env.addDeclCore Limits.steps.toUSize Limits.depth.toUSize (.inductDecl [] types.params types.types false) none
     | throw s!"kernel rejected the type {first.name}"
   let some family := Family.find next first.name | throw s!"{first.name} is no type without universe parameters"
   family.certified
@@ -354,68 +323,5 @@ def bring (env : Kernel.Environment) (types : Brought) : Except String (Kernel.E
   let names := types.types.flatMap fun type => [type.name, type.name ++ `rec] ++ type.ctors.map (·.name)
   unless names.all fun n => infos.any (·.name == n) do throw s!"the kernel did not add all of {first.name}"
   return (next, infos)
-
--- Tiny postfix language for wallet builds. The extractor is only a hint.
--- Reconstruct the evaluator from the exact string being shipped, then
--- require the original certificate to prove that evaluator correct too.
-private def operand (arity : Nat) (e : Expr) : IO String := do
-  if let .bvar i := e then
-    if i < arity then return toString (arity - 1 - i)
-  if e.rawNatLit? == some 0 ||
-      (e.isAppOfArity ``OfNat.ofNat 3 && e.getAppArgs[1]!.rawNatLit? == some 0) then
-    return "z"
-  throw <| IO.userError "expected an input or zero"
-
-private def emitGuard (arity : Nat) (e : Expr) : Nat → IO String
-  | 0 => throw <| IO.userError "guard too deep"
-  | fuel + 1 => do
-    if e.isAppOfArity ``And 2 || e.isAppOfArity ``Or 2 then
-      let left ← emitGuard arity e.appFn!.appArg! fuel
-      let right ← emitGuard arity e.appArg! fuel
-      return left ++ right ++ (if e.isAppOf ``And then "&" else "|")
-    if e.isAppOfArity ``Eq 3 || e.isAppOfArity ``Ne 3 then
-      let x ← operand arity e.appFn!.appArg!
-      let y ← operand arity e.appArg!
-      return x ++ y ++ (if e.isAppOf ``Eq then "=" else "!")
-    throw <| IO.userError "expected equality, inequality, conjunction or disjunction"
-
-def programFor (arity : Nat) (evaluator : Expr) : IO String := do
-  let mut body := evaluator
-  for _ in [:arity] do
-    let .lam _ _ next _ := body | throw <| IO.userError "expected scalar arguments"
-    body := next
-  unless body.isAppOfArity ``Decidable.decide 2 do
-    throw <| IO.userError "expected decide"
-  emitGuard arity body.appFn!.appArg! 6
-
-private inductive Item where
-  | word (value : Expr)
-  | test (prop inst : Expr)
-
-def readProgram (arity : Nat) (program : String) : IO Expr := do
-  let mut stack : List Item := []
-  for op in program.toList do
-    if op == 'z' then
-      stack := .word (mkRawNatLit 0) :: stack
-    else if op.isDigit && op.toNat - 48 < arity then
-      stack := .word (mkBVar (arity - 1 - (op.toNat - 48))) :: stack
-    else if op == '=' || op == '!' then
-      let .word y :: .word x :: rest := stack | throw <| IO.userError "expected two words"
-      let eq := mkApp3 (mkConst `Eq [.succ .zero]) (mkConst `Nat) x y
-      let inst := mkApp2 (mkConst `instDecidableEqNat) x y
-      if op == '=' then
-        stack := .test eq inst :: rest
-      else
-        let ne := mkApp3 (mkConst `Ne [.succ .zero]) (mkConst `Nat) x y
-        stack := .test ne (mkApp2 (mkConst `instDecidableNot) eq inst) :: rest
-    else if op == '&' || op == '|' then
-      let .test q j :: .test p i :: rest := stack | throw <| IO.userError "expected two tests"
-      let prop := mkApp2 (mkConst (if op == '&' then `And else `Or)) p q
-      let dec := if op == '&' then `instDecidableAnd else `instDecidableOr
-      stack := .test prop (mkApp4 (mkConst dec) p q i j) :: rest
-    else throw <| IO.userError "unknown instruction"
-  let [.test prop inst] := stack | throw <| IO.userError "expected one result"
-  let body := mkApp2 (mkConst `Decidable.decide) prop inst
-  return (List.range arity).foldl (fun t _ => mkLambda .anonymous .default (mkConst `Nat) t) body
 
 end PCC

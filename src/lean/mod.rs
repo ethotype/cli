@@ -1,8 +1,8 @@
 //! Everything that runs Lean, and the Lean sources that are part of this program.
 use crate::{
     error::{Error, Kind, Result},
-    invalid,
-    models::{self, Rule},
+    invalid, limits,
+    models::Rule,
     need, project,
     sys::{self, Limits, TempDir},
     toolchain,
@@ -22,6 +22,7 @@ pub mod modules;
 pub mod runtime;
 mod tool;
 
+use export::Own;
 pub use tool::tool;
 
 /// A file of the Lean sources. They are part of the program, so nobody can change them on disk.
@@ -32,24 +33,10 @@ macro_rules! lean_source {
     };
 }
 
-/// Files pinned by the property CIDs, with their SHA-256. Regenerate with tools/exit-model/check before changing these.
-pub const PINNED: [(&str, &[u8], &str); 3] = [
-    (
-        "lean-toolchain",
-        lean_source!("lean-toolchain"),
-        "8fb7c58358b1b6d48fcc33c9b1346e0b3e1e0fca517e1e3c0f8d36860b75c205",
-    ),
-    (
-        "Bytecode.lean",
-        lean_source!("Bytecode.lean"),
-        "b29fdcf3266c84120e404e5dfdad04253d7432feae1c4e5442d03dcfe87c4b3c",
-    ),
-    (
-        "ExitModel.lean",
-        lean_source!("ExitModel.lean"),
-        "9f9385a01524f6958cf432c2791b983110bcc99872680473815f5e4ca58894da",
-    ),
-];
+/// The Lean that every model names, with the SHA-256 of its file. Another Lean would be another set of rules.
+#[cfg(test)]
+const PINNED: (&[u8], &str) =
+    (lean_source!("lean-toolchain"), "8fb7c58358b1b6d48fcc33c9b1346e0b3e1e0fca517e1e3c0f8d36860b75c205");
 
 /// One time limit for all processes of a task.
 #[derive(Debug, Clone, Copy)]
@@ -167,10 +154,10 @@ pub fn inspect(rule: &Rule, name: Option<&str>) -> Result<String> {
     if name.is_none() {
         toolchain::require()?;
     } else {
-        need!(name.is_some_and(definition), "Expected a model definition such as Exit.ExitWithin or Demo.Code.read");
+        need!(name.is_some_and(definition), "Expected the name of a definition, such as Wallet.OnlyTheOwnerPays");
     }
-    let (mut log, limit) = (Log::quiet(), Limit::seconds(240));
-    let result = check::ask(check::Question::Inspect { rule, name }, None, &mut log, limit);
+    let (mut log, limit) = (Log::quiet(), Limit::seconds(limits::WAIT));
+    let result = check::ask(check::Question::Inspect { rule, name }, &mut log, limit);
     match (result, name) {
         (Ok(text), _) => Ok(text.trim().to_string()),
         (Err(err), Some(name)) if err.kind == Kind::Timeout => {
@@ -178,7 +165,7 @@ pub fn inspect(rule: &Rule, name: Option<&str>) -> Result<String> {
         }
         (Err(err), _) if err.kind != Kind::Invalid => Err(err),
         (Err(_), None) => Err(invalid!("Lean rejected this predicate")),
-        (Err(_), Some(name)) if log.text().contains("expected an installed model definition") => {
+        (Err(_), Some(name)) if log.text().contains("expected a definition of the model") => {
             Err(invalid!("{name} is not a definition in this property's model"))
         }
         (Err(_), Some(_)) => Err(invalid!("Lean could not check the predicate and print the model definition")),
@@ -194,29 +181,24 @@ fn definition(name: &str) -> bool {
         })
 }
 
-/// Compile a trusted proof and return the checked, uncompressed table. components are evaluator index and rule.
+/// Compile a trusted proof and return the checked, uncompressed table. components are premises, each with the number of
+/// the contract that it is about.
 pub fn prove(rule: &Rule, code: &[u8], source: &Path, components: &[(usize, Rule)]) -> Result<Vec<u8>> {
     toolchain::require()?;
-    let work = TempDir::new()?;
-    let definitions = models::stage(rule, work.path())?;
-    let model = match &definitions {
-        Some(_) => project::model()?,
-        None => None,
-    };
-    let own = match (&model, &definitions) {
-        (Some(source), Some((path, encoding))) => {
-            Some(export::Own { source, definitions: models::Export { path, encoding: *encoding }, libraries: &[] })
-        }
-        (None, Some(_)) => {
-            return Err(invalid!(
-                "This rule brings its own Lean definitions. To write a proof, put their source file \
-                 in this directory and add the line model = \"NAME.lean\" at the top of ethotype.toml"
-            ));
-        }
-        _ => None,
-    };
+    need!(
+        !rule.brings_types(),
+        "This rule brings types of its own. A proof of it needs a library that declares them, and a project cannot \
+         name one yet. Write such a proof with ethotype lean-export"
+    );
+    let source_of_model = if rule.model().parts().is_empty() { None } else { project::model()? };
+    need!(
+        rule.model().parts().is_empty() || source_of_model.is_some(),
+        "This rule has a model of its own. To write a proof, put the source file of the model in this directory and \
+         add the line model = \"NAME.lean\" at the top of ethotype.toml"
+    );
+    let own = Own { source: source_of_model.as_deref(), model: rule.model().clone(), libraries: &[] };
     let mut log = Log::quiet();
-    match export::proof(rule, code, source, components, own, &mut log, Limit::seconds(360)) {
+    match export::proof(rule, code, source, components, &own, &mut log, Limit::seconds(360)) {
         Ok((table, _)) => Ok(table),
         Err(err) if err.kind == Kind::Timeout => Err(err),
         Err(err) => {
@@ -241,7 +223,7 @@ fn shorten(text: &str) -> String {
 
 /// ethotype env lean FILE. Type-check one trusted local source. Returns the exit status: 0, or 2 for
 /// whatever Lean reports. Lean ends with 1 for an error, which stands for FAIL in Ethotype.
-/// It can import Bytecode, ExitModel and the project's own model.
+/// It can import the project's own model.
 pub fn env(source: &Path) -> Result<i32> {
     need!(source.extension() == Some(OsStr::new("lean")) && source.is_file(), "Expected a trusted local .lean file");
     let source = source.canonicalize().map_err(|err| Error::file(source, err))?;
@@ -264,10 +246,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pinned_files_are_unchanged() {
-        for (name, data, digest) in PINNED {
-            assert_eq!(crate::content::hex(&crate::content::sha256(data)), digest, "{name}");
-        }
+    fn the_toolchain_is_unchanged() {
+        assert_eq!(crate::content::hex(&crate::content::sha256(PINNED.0)), PINNED.1);
     }
 
     #[test]
@@ -303,10 +283,10 @@ mod tests {
 
     #[test]
     fn only_names_are_inspected() {
-        for good in ["Exit.ExitWithin", "Demo.Code.read", "_a.b'"] {
+        for good in ["Wallet.OnlyTheOwnerPays", "Code.read", "_a.b'"] {
             assert!(definition(good), "{good}");
         }
-        for bad in ["", ".", "A.", "a..b", "1a", "a b", "Exit.Policy\n#eval IO.println 1", "é", &"a".repeat(257)] {
+        for bad in ["", ".", "A.", "a..b", "1a", "a b", "Wallet.Rule\n#eval IO.println 1", "é", &"a".repeat(257)] {
             assert!(!definition(bad), "{bad:?}");
         }
     }

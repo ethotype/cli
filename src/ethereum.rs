@@ -3,7 +3,8 @@ use crate::{
     content,
     error::{Error, Kind, Result},
     http, invalid, json,
-    lean::runtime::{MAX_RUNTIME, read_runtime},
+    lean::runtime::read_runtime,
+    limits::CONTRACT,
     need,
     uint::U256,
 };
@@ -80,7 +81,7 @@ fn exchange(url: &str, method: &str, params: Value) -> Result<Value> {
         "ETH_RPC_URL and ENS_RPC_URL must start with https:// or http://"
     );
     let limit = match method {
-        "eth_getCode" => 4096 + 2 * MAX_RUNTIME,
+        "eth_getCode" => 4096 + 2 * CONTRACT,
         "eth_getBlockByNumber" => 1 << 20,
         _ => 4096,
     };
@@ -289,8 +290,8 @@ fn deployed(address: &str, block: Option<&str>, hash: Option<&str>, call: Call) 
 fn runtime(text: &str) -> Result<Vec<u8>> {
     text.strip_prefix("0x")
         .and_then(|digits| content::unhex(digits.as_bytes()))
-        .filter(|code| (1..=MAX_RUNTIME).contains(&code.len()))
-        .ok_or_else(|| invalid!("Expected 1–{MAX_RUNTIME} bytes of runtime code"))
+        .filter(|code| (1..=CONTRACT).contains(&code.len()))
+        .ok_or_else(|| invalid!("Expected 1–{CONTRACT} bytes of runtime code"))
 }
 
 fn validate(address: &str) -> Result {
@@ -380,7 +381,7 @@ mod tests {
     #[test]
     fn requests() {
         let reply = |body: &[u8]| answer("200 OK", "", body);
-        let code = format!(r#"{{"jsonrpc":"2.0","id":1,"result":"0x{}"}}"#, "ff".repeat(MAX_RUNTIME));
+        let code = format!(r#"{{"jsonrpc":"2.0","id":1,"result":"0x{}"}}"#, "ff".repeat(CONTRACT));
         let (address, asked) = serve(vec![
             reply(code.as_bytes()),
             reply(code.as_bytes()),
@@ -389,7 +390,7 @@ mod tests {
             reply(&[0xff]),
         ]);
         let ask = |method: &str| exchange(&format!("http://{address}"), method, json!([ADDRESS]));
-        assert_eq!(runtime(ask("eth_getCode").unwrap().as_str().unwrap()).unwrap(), [255; MAX_RUNTIME]);
+        assert_eq!(runtime(ask("eth_getCode").unwrap().as_str().unwrap()).unwrap(), [255; CONTRACT]);
         for reason in ["Oversized RPC response", "Invalid JSON", "Oversized RPC response", "Invalid JSON"] {
             assert!(ask("eth_chainId").unwrap_err().text.starts_with(reason));
         }
@@ -640,8 +641,8 @@ mod tests {
 
     #[test]
     fn runtimes() {
-        let full = format!("0x{}", "00".repeat(MAX_RUNTIME));
-        assert_eq!(runtime(&full).unwrap().len(), MAX_RUNTIME);
+        let full = format!("0x{}", "00".repeat(CONTRACT));
+        assert_eq!(runtime(&full).unwrap().len(), CONTRACT);
         for bad in ["0x", "0x1", "00", "0x0 0", "0xzz", "", &format!("{full}00")] {
             assert!(runtime(bad).is_err());
         }
@@ -649,7 +650,7 @@ mod tests {
         let path = folder.path().join("runtime.hex");
         std::fs::write(&path, format!("{full}\r\n")).unwrap();
         let local = subject(&Target::File(path)).unwrap();
-        assert_eq!((local.code.len(), local.provenance()), (MAX_RUNTIME, "source=runtime".into()));
+        assert_eq!((local.code.len(), local.provenance()), (CONTRACT, "source=runtime".into()));
         assert_eq!(local.observe("address").unwrap_err().text, "address requires a deployed address");
         assert!(local.dependency("code:0").is_err() && local.at(ADDRESS).is_err());
     }

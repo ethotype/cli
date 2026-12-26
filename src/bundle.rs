@@ -1,10 +1,10 @@
 //! A movable, single-property copy. Only the installed checker interprets predicates.
 use crate::{
     catalog,
-    content::{Codec, cid, hex, sha256},
+    content::{Codec, cid},
     error::{Error, Result},
-    identity, invalid, ipfs,
-    models::{self, Model, Rule},
+    identity, invalid, limits,
+    models::{self, Rule, Text},
     need, property_dag, sys,
 };
 use std::{
@@ -12,23 +12,19 @@ use std::{
     fs, io,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
+/// The first line of ethotype.toml in a copy.
 const HEADER: &str = "# Saved by ethotype fetch\n";
-/// The list of links of a model in several parts. A copy keeps it, because it names the Lean of the model.
+/// The list of links of the model. It names the Lean of the model too.
 pub const MODEL: &str = "model.cbor";
-/// The preview wrote this one.
-const OLD: &str = "# Saved by pcc fetch\n";
-
-/// Digests of the reviewed, decompressed exports.
-const EXPORTS: [(&str, &str); 2] = [
-    ("Bytecode", "7fb139f08cad9b37b2455814914363dc8fe57ec9ded9037e7efbe4d0b418d33b"),
-    ("ExitModel", "0727948b0d6997215ad796eb991bedf7e5b0662222c22fc145d80b2d4b32da22"),
-];
+/// The text of the model, for people and other tools.
+const DEFINITIONS: &str = "definitions.ndjson";
 
 /// Whether ethotype.toml belongs to a saved copy.
 pub fn marked(text: &str) -> bool {
-    text.starts_with(HEADER) || text.starts_with(OLD)
+    text.starts_with(HEADER)
 }
 
 /// Whether this folder holds a copy from ethotype fetch.
@@ -40,22 +36,6 @@ pub fn saved(path: &Path) -> Result<bool> {
 fn file(path: &Path, limit: usize) -> Result<Vec<u8>> {
     need!(sys::regular(path), "Expected a regular file at {}", path.display());
     sys::read_limited(path, limit)?.ok_or_else(|| invalid!("Oversized {}", path.display()))
-}
-
-fn check_export(model: &Model, data: Vec<u8>) -> Result<Vec<u8>> {
-    match EXPORTS.iter().find(|(module, _)| *module == model.module) {
-        Some((module, digest)) => {
-            need!(hex(&sha256(&data)) == *digest, "definitions.ndjson differs from the reviewed {module} model")
-        }
-        None => need!(data == model.definitions()?, "definitions.ndjson differs from the model of this rule"),
-    }
-    Ok(data)
-}
-
-/// The decompressed export of the rule's model, without any network access.
-pub fn definitions(rule: &Rule) -> Result<Vec<u8>> {
-    let model = models::select(rule)?;
-    check_export(model, model.definitions()?)
 }
 
 fn descriptor(key: &str, rule: &Rule) -> Result<Vec<u8>> {
@@ -75,68 +55,49 @@ pub fn read(path: &Path) -> Result<Option<BTreeMap<String, Rule>>> {
     let (Some((name, key)), 1, true) = (entries.first_key_value(), entries.len(), sources.is_empty()) else {
         return Err(invalid!("A saved copy needs one fixed property CID in ethotype.toml"));
     };
-    let data = file(&path.join("predicate.expr"), models::MAX_EXPR)?;
+    let data = file(&path.join("predicate.expr"), limits::RULE)?;
     let root = file(&path.join("property.cbor"), 128)?;
     need!(cid(&root, Codec::Dag) == *key, "property.cbor does not match the property CID");
-    // Decompression can't be undone reliably. So a copy also keeps the blocks that the CID covers, unless they
-    // come with the program. Then the link in property.cbor says which model it is.
-    let rule = if path.join(MODEL).exists() {
-        large(path, data)?
-    } else {
-        let blocks = ["model.zlib", "tail.zlib"]
-            .map(|part| path.join(part))
-            .iter()
-            .filter(|part| part.exists())
-            .map(|part| file(part, ipfs::MAX_BLOCK))
-            .collect::<Result<Vec<_>>>()?;
-        if blocks.is_empty() { property_dag::seeded(data, &root)? } else { models::pin(data, blocks)? }
-    };
+    let model = model(path)?;
+    let text = file(&path.join(DEFINITIONS), limits::TEXT)?;
+    need!(text == model.unpack()?, "{DEFINITIONS} differs from the model of this rule");
+    let rule = Rule::new(data, Arc::new(model));
     descriptor(key, &rule)?;
-    let model = models::select(&rule)?;
-    let size = model.parts.iter().map(|part| part.size).sum();
-    check_export(model, file(&path.join("definitions.ndjson"), size)?)?;
     // statement.txt is a convenience rendering. Always inspect the checked term.
     Ok(Some(BTreeMap::from([(name.clone(), rule)])))
 }
 
-/// The rule of a copy whose model has several parts. Each part must be the block that model.cbor links.
-fn large(path: &Path, data: Vec<u8>) -> Result<Rule> {
-    let listed = property_dag::large(&file(&path.join(MODEL), property_dag::MAX_MANIFEST)?)?;
+/// The model of a copy. Decompression can't be undone reliably, so a copy keeps the blocks that the CID covers. Each
+/// part must be the block that model.cbor links.
+fn model(path: &Path) -> Result<Text> {
+    let listed = property_dag::model(&file(&path.join(MODEL), property_dag::MAX_INDEX)?)?;
     let listed = listed.ok_or_else(|| invalid!("{MODEL} is not the list of the parts of a model"))?;
     let mut blocks = vec![];
-    for (name, key) in models::PARTS.iter().zip(&listed) {
-        let name = format!("{name}.zlib");
-        let block = file(&path.join(&name), ipfs::MAX_BLOCK)?;
+    for (at, key) in listed.iter().enumerate() {
+        let name = models::file(at);
+        let block = file(&path.join(&name), limits::BLOCK)?;
         need!(cid(&block, Codec::Raw) == *key, "{name} does not match its CID in {MODEL}");
         blocks.push(block);
     }
-    models::pin_large(data, blocks)
+    if blocks.is_empty() { Ok(Text::default()) } else { Text::new(blocks) }
 }
 
 /// Write a new directory only after checking all data. The caller renders Lean.
-pub fn save(path: &Path, name: &str, key: &str, rule: &Rule, statement: &str, export: Option<Vec<u8>>) -> Result {
+pub fn save(path: &Path, name: &str, key: &str, rule: &Rule, statement: &str) -> Result {
     catalog::validate(&BTreeMap::from([(name.to_string(), key.to_string())]))?;
     let descriptor = descriptor(key, rule)?;
-    let export = match export {
-        Some(data) => check_export(models::select(rule)?, data)?,
-        None => definitions(rule)?,
-    };
+    let (listed, text) = (identity::model(rule.model()), rule.model().unpack()?);
     let statement = format!("{}\n", statement.trim_end());
     let manifest = format!("{HEADER}[properties]\n{name} = \"{key}\"\n");
     let mut files: Vec<(String, &[u8])> = vec![
         ("property.cbor".into(), &descriptor),
         ("predicate.expr".into(), rule),
-        ("definitions.ndjson".into(), &export),
+        (MODEL.into(), &listed),
+        (DEFINITIONS.into(), &text),
         ("statement.txt".into(), statement.as_bytes()),
         (catalog::FILE.into(), manifest.as_bytes()),
     ];
-    // The blocks of an installed model come with every installation.
-    let blocks = rule.own().into_iter().flat_map(|model| model.parts.iter().zip(&model.blocks));
-    files.extend(blocks.map(|(part, data)| (format!("{}.zlib", part.name), &data[..])));
-    let listed = rule.own().filter(|model| model.encoding == models::Encoding::V1).map(identity::manifest);
-    if let Some(listed) = &listed {
-        files.push((MODEL.into(), listed));
-    }
+    files.extend(rule.model().blocks().iter().enumerate().map(|(at, block)| (models::file(at), &block[..])));
     // The new name must be free. Not even an empty directory or a dangling link may exist there.
     // Renaming the finished copy over our own empty directory makes it appear all at once.
     let parent =
@@ -164,81 +125,57 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    const TERM: &[u8] = b"predicate-v1\nc Demo.Code\nc True\nl 0 1\n";
-    const KEY: &str = "bafyreiep5376lub6nj5456wp6ci54miqxvlpyiwbomxpg226bpqcozzh7e";
-    const EXIT: &[u8] = include_bytes!("../examples/quickstart/RightToExit.expr");
-    const EXIT_KEY: &str = "bafyreihn6pygvmsokc3ichamy6bw4lxsj5ze6oe7o5v4k6pucovinhfw6q";
+    const TERM: &[u8] = b"pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
+
+    fn plain() -> (Rule, String) {
+        let rule = Rule::plain(TERM);
+        let key = identity::property_id(&rule).unwrap();
+        (rule, key)
+    }
 
     fn terms(name: &str, rule: &Rule) -> Option<BTreeMap<String, Rule>> {
         Some(BTreeMap::from([(name.to_string(), rule.clone())]))
     }
 
-    /// A rule with a model of its own.
-    fn foreign() -> (Rule, String) {
-        let rule = models::pin(TERM, vec![models::deflate(b"{}\n", 9), models::deflate(b"[]\n", 6)]).unwrap();
+    /// A rule on a model with so many lines, and the text of that model.
+    fn own(lines: usize) -> (Rule, String, Vec<u8>) {
+        let text: Vec<u8> = (0..lines).flat_map(|i| format!("{i:011}\n").into_bytes()).collect();
+        let rule = Rule::new(TERM, Arc::new(Text::cut(&text).unwrap()));
         let key = identity::property_id(&rule).unwrap();
-        (rule, key)
+        (rule, key, text)
     }
 
     #[test]
     fn move_and_read_all_models() {
         let home = sys::TempDir::new().unwrap();
-        let (own, own_key) = foreign();
-        for (name, key, rule, size) in [
-            ("example", KEY, Rule::plain(TERM), 371317),
-            ("right-to-exit", EXIT_KEY, Rule::plain(EXIT), 1314456),
-            ("own-model", &own_key, own, 6),
-        ] {
+        let ((plain, plain_key), (own, own_key, text)) = (plain(), own(2));
+        for (name, key, rule, text) in [("example", plain_key, plain, vec![]), ("own-model", own_key, own, text)] {
             let (path, moved) = (home.path().join("my copy"), home.path().join(name));
-            save(&path, name, key, &rule, "rendered by Lean", None).unwrap();
+            save(&path, name, &key, &rule, "rendered by Lean").unwrap();
             assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o700);
             fs::rename(&path, &moved).unwrap();
             assert!(saved(&moved).unwrap());
-            let entries = BTreeMap::from([(name.to_string(), key.to_string())]);
+            let entries = BTreeMap::from([(name.to_string(), key.clone())]);
             assert_eq!(catalog::local(&moved.join(catalog::FILE)).unwrap(), (entries, BTreeMap::new()));
             assert_eq!(read(&moved).unwrap(), terms(name, &rule));
             assert_eq!(fs::read_to_string(moved.join("statement.txt")).unwrap(), "rendered by Lean\n");
             assert_eq!(fs::read(moved.join("predicate.expr")).unwrap(), rule[..]);
             assert_eq!(fs::read(moved.join("property.cbor")).unwrap(), identity::predicate(&rule).unwrap());
-            let export = definitions(&rule).unwrap();
-            assert_eq!(export.len(), size);
-            assert_eq!(fs::read(moved.join("definitions.ndjson")).unwrap(), export);
+            assert_eq!(fs::read(moved.join(DEFINITIONS)).unwrap(), text);
+            assert_eq!(fs::read(moved.join(MODEL)).unwrap(), identity::model(rule.model()));
             // An edited rendering and arbitrary local Lean sources are never inputs.
             fs::write(moved.join("statement.txt"), "wrong").unwrap();
             fs::write(moved.join("Model.lean"), "invalid").unwrap();
             assert_eq!(read(&moved).unwrap(), terms(name, &rule));
         }
-        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 3);
-    }
-
-    #[test]
-    fn the_link_in_a_copy_says_which_model_it_has() {
-        // The same table with a link to the other installed model is another rule. Its copy keeps no blocks either.
-        let home = sys::TempDir::new().unwrap();
-        let root = identity::root(&identity::model_cid(models::exit()), &cid(TERM, Codec::Raw));
-        let (key, rule) = (cid(&root, Codec::Dag), property_dag::seeded(TERM.to_vec(), &root).unwrap());
-        assert!(models::select(&rule).unwrap() == models::exit() && rule != Rule::plain(TERM));
-        let path = home.path().join("copy");
-        save(&path, "x", &key, &rule, "statement", None).unwrap();
-        assert_eq!(fs::read_dir(&path).unwrap().count(), 5);
-        assert_eq!(fs::read(path.join("definitions.ndjson")).unwrap().len(), 1314456);
-        assert_eq!(read(&path).unwrap(), terms("x", &rule));
-        // A rule with a model of its own needs the blocks in its copy.
-        let ((own, key), path) = (foreign(), home.path().join("own"));
-        save(&path, "x", &key, &own, "statement", None).unwrap();
-        fs::remove_file(path.join("model.zlib")).unwrap();
-        assert!(read(&path).is_err());
-        fs::remove_file(path.join("tail.zlib")).unwrap();
-        assert_eq!(read(&path).unwrap_err().text, "This copy lacks the Lean definitions that property.cbor links");
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 2);
     }
 
     #[test]
     fn a_copy_keeps_a_model_in_several_parts() {
         let home = sys::TempDir::new().unwrap();
-        let text: Vec<u8> = (0..200_000).flat_map(|i| format!("{i:011}\n").into_bytes()).collect();
-        let rule = models::pin_large(TERM, models::cut(&text).unwrap()).unwrap();
-        let (key, path) = (identity::property_id(&rule).unwrap(), home.path().join("copy"));
-        save(&path, "x", &key, &rule, "statement", None).unwrap();
+        let ((rule, key, text), path) = (own(200_000), home.path().join("copy"));
+        save(&path, "x", &key, &rule, "statement").unwrap();
         let mut names: Vec<_> = fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         names.sort();
         let expected = [
@@ -254,7 +191,7 @@ mod tests {
         ];
         assert_eq!(names, expected);
         assert_eq!(fs::read(path.join("definitions.ndjson")).unwrap(), text);
-        assert_eq!(fs::read(path.join(MODEL)).unwrap(), identity::manifest(rule.own().unwrap()));
+        assert_eq!(fs::read(path.join(MODEL)).unwrap(), identity::model(rule.model()));
         assert_eq!(read(&path).unwrap(), terms("x", &rule));
         // Every file is checked against the CID, and the parts against their links.
         for name in ["model.cbor", "part-00.zlib", "part-02.zlib", "definitions.ndjson"] {
@@ -276,31 +213,19 @@ mod tests {
         fs::write(&first, one).unwrap();
         fs::write(&second, two).unwrap();
         // A list for another Lean is refused by name, whatever else the copy holds.
-        let listed: Vec<_> = rule.own().unwrap().parts.iter().map(|part| part.cid.as_str()).collect();
-        fs::write(path.join(MODEL), identity::large_index("4.40.0", &listed)).unwrap();
+        let listed: Vec<_> = rule.model().parts().iter().map(|part| part.cid.as_str()).collect();
+        fs::write(path.join(MODEL), identity::model_index("4.40.0", &listed)).unwrap();
         let error = "These Lean definitions need Lean 4.40.0. This version of ethotype checks with Lean 4.37.1";
         assert_eq!(read(&path).unwrap_err().text, error);
-        fs::write(path.join(MODEL), identity::manifest(rule.own().unwrap())).unwrap();
+        fs::write(path.join(MODEL), identity::model(rule.model())).unwrap();
         assert_eq!(read(&path).unwrap(), terms("x", &rule));
-    }
-
-    #[test]
-    fn a_copy_saved_by_the_preview_still_reads() {
-        let home = sys::TempDir::new().unwrap();
-        let path = home.path().join("copy");
-        save(&path, "example", KEY, &Rule::plain(TERM), "rendered by Lean", None).unwrap();
-        let manifest = path.join(catalog::FILE);
-        let text = fs::read_to_string(&manifest).unwrap();
-        assert_eq!(text, format!("# Saved by ethotype fetch\n[properties]\nexample = \"{KEY}\"\n"));
-        fs::write(&manifest, text.replace("ethotype fetch", "pcc fetch")).unwrap();
-        assert_eq!(read(&path).unwrap(), terms("example", &Rule::plain(TERM)));
     }
 
     #[test]
     fn an_ordinary_catalog_stays_ordinary() {
         let home = sys::TempDir::new().unwrap();
         assert_eq!(read(home.path()).unwrap(), None);
-        fs::write(home.path().join(catalog::FILE), format!("[properties]\nx = \"{KEY}\"\n")).unwrap();
+        fs::write(home.path().join(catalog::FILE), format!("[properties]\nx = \"{}\"\n", plain().1)).unwrap();
         fs::write(home.path().join("property.cbor"), "unrelated download").unwrap();
         assert_eq!(read(home.path()).unwrap(), None);
     }
@@ -308,18 +233,10 @@ mod tests {
     #[test]
     fn invalid_input_leaves_no_directory() {
         let home = sys::TempDir::new().unwrap();
-        let (term, exit) = (Rule::plain(TERM), Rule::plain(EXIT));
-        for (name, key, export) in [
-            ("../x", KEY, None),
-            ("x", EXIT_KEY, None),
-            ("x", KEY, Some(definitions(&exit).unwrap())),
-            ("x", KEY, Some(vec![])),
-        ] {
-            assert!(save(&home.path().join("copy"), name, key, &term, "statement", export).is_err());
+        let ((term, key), (_, other, _)) = (plain(), own(1));
+        for (name, key, path) in [("../x", &key, "copy"), ("x", &other, "copy"), ("x", &key, "absent/copy")] {
+            assert!(save(&home.path().join(path), name, key, &term, "statement").is_err());
         }
-        let (own, key) = foreign();
-        assert!(save(&home.path().join("copy"), "x", &key, &own, "", Some(b"{}\n".to_vec())).is_err());
-        assert!(save(&home.path().join("absent/copy"), "x", KEY, &term, "statement", None).is_err());
         assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
     }
 
@@ -337,7 +254,7 @@ mod tests {
         symlink("nowhere", &dangling).unwrap();
         fs::write(&existing, "unchanged").unwrap();
         for path in [&folder, &link, &dangling, &existing] {
-            let error = save(path, "x", KEY, &Rule::plain(TERM), "statement", None).unwrap_err();
+            let error = save(path, "x", &plain().1, &plain().0, "statement").unwrap_err();
             assert!(error.text.contains("Refusing to overwrite"), "{error}");
         }
         assert_eq!(fs::read_to_string(&existing).unwrap(), "unchanged");
@@ -349,16 +266,16 @@ mod tests {
     fn modified_missing_or_linked_files_are_rejected() {
         let home = sys::TempDir::new().unwrap();
         let path = home.path().join("copy");
-        let (own, key) = foreign();
-        save(&path, "x", &key, &own, "statement", None).unwrap();
+        let (own, key, _) = own(200_000);
+        save(&path, "x", &key, &own, "statement").unwrap();
         for name in
-            ["property.cbor", "predicate.expr", "definitions.ndjson", "ethotype.toml", "model.zlib", "tail.zlib"]
+            ["property.cbor", "predicate.expr", "definitions.ndjson", "ethotype.toml", "model.cbor", "part-01.zlib"]
         {
             let target = path.join(name);
             let original = fs::read(&target).unwrap();
             let mut changed = original.clone();
             if name == "ethotype.toml" {
-                changed = String::from_utf8(changed).unwrap().replace(&key, EXIT_KEY).into_bytes();
+                changed = String::from_utf8(changed).unwrap().replace(&key, &plain().1).into_bytes();
             } else {
                 *changed.last_mut().unwrap() ^= 1;
             }
@@ -376,7 +293,7 @@ mod tests {
             fs::write(&target, original).unwrap();
         }
         assert_eq!(read(&path).unwrap(), terms("x", &own));
-        fs::write(path.join("predicate.expr"), [TERM, &vec![0; models::MAX_EXPR]].concat()).unwrap();
+        fs::write(path.join("predicate.expr"), [TERM, &vec![0; limits::RULE]].concat()).unwrap();
         assert!(read(&path).unwrap_err().text.contains("Oversized"));
     }
 }

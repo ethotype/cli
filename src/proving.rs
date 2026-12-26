@@ -1,11 +1,12 @@
 //! Compile trusted developer sources into the same checked proof blocks used on IPFS.
 use crate::{
-    composition,
+    composition::{self, Header},
     content::{self, Codec, cid, hex, sha256},
     display,
     error::{Error, Kind, Result},
     identity, inputs, invalid, ipfs,
     lean::{self, runtime::read_runtime},
+    limits,
     models::{self, Rule},
     need, property_dag, say,
     sys::{self, TempDir, progress},
@@ -20,14 +21,19 @@ use std::{
 /// lean::prove. Tests use another one.
 type Prover<'a> = &'a mut dyn FnMut(&Rule, &[u8], &Path, &[(usize, Rule)]) -> Result<Vec<u8>>;
 
-/// The exact runtime bytes and one compressed, checked proof. using lists evaluator index and property CID.
+/// The exact runtime bytes and one compressed, checked proof. using lists the number of a contract and a property
+/// CID for each premise.
 pub fn compile_proof(
     rule: &Rule,
     runtime: &Path,
     source: &Path,
     using: &[(usize, String)],
 ) -> Result<(Vec<u8>, Vec<u8>)> {
-    compile(rule, runtime, source, using, &property_dag::fetch, &mut lean::prove)
+    compile(rule, runtime, source, using, &fetch, &mut lean::prove)
+}
+
+fn fetch(key: &str) -> Result<Rule> {
+    property_dag::read(&ipfs::get, key)
 }
 
 fn compile(
@@ -45,45 +51,39 @@ fn compile(
     let source = source.canonicalize().map_err(|err| Error::file(source, err))?;
     let code = read_runtime(runtime)?;
     let (paths, _) = inputs::split(&inputs::names(rule)?);
-    need!(
-        (paths.is_empty() || !using.is_empty()) && using.len() <= composition::MAX_PREMISES,
-        "Use --using INDEX:PROPERTY ... for 1–8 premises"
-    );
+    need!(using.len() <= limits::PREMISES, "Use --using INDEX:PROPERTY for at most {} premises", limits::PREMISES);
     let (mut components, mut expected) = (vec![], vec![]);
     for (index, key) in using {
         let term = fetch(key)?;
         expected.push((composition::bind(&paths, *index, &term)?, key.clone()));
         components.push((*index, term));
     }
-    // The verifier has replayed this proof in a fresh module path, including
-    // the general evaluator theorem for scalar inputs.
+    // The checker has accepted this proof in a process of its own, for all values of the rule.
     let raw = prover(rule, &code, &source, &components)?;
-    need!(
-        using.is_empty() || composition::premises(&raw, &code)? == expected,
-        "Composition differs from the requested properties"
-    );
-    need!((1..=composition::MAX_PROOF).contains(&raw.len()), "Empty proof or proof exceeds 1 MiB");
-    if let Some(text) = answers(&raw) {
+    need!(raw.len() <= limits::PROOF, "The proof exceeds 1 MiB");
+    let header = Header::read(&raw, &code)?;
+    need!(header.premises == expected, "Composition differs from the requested properties");
+    if let Some(text) = answers(header.claim.name()) {
         progress(text);
     }
     Ok((code, models::deflate(&raw, 6)))
 }
 
-/// What wallets get from this proof of a rule with inputs. Nothing about any other proof.
-pub fn answers(raw: &[u8]) -> Option<&'static str> {
-    if composition::one_way(raw) {
-        return Some(
+/// What wallets get from a proof with this claim, for a rule with values. Nothing about any other proof.
+pub fn answers(claim: &str) -> Option<&'static str> {
+    match claim {
+        "IF" => Some(
             "This is a one-way proof. Wallets get PASS from it for the inputs that evaluate accepts, UNKNOWN for all \
              others, and never FAIL.",
-        );
+        ),
+        "IFF" => Some("This proof decides the rule for all inputs. Wallets get PASS or FAIL from it."),
+        _ => None,
     }
-    let both = raw.starts_with(b"proof-v2 EVAL ") || raw.starts_with(b"proof-v3 EVAL ");
-    both.then_some("This proof decides the rule for all inputs. Wallets get PASS or FAIL from it.")
 }
 
-/// bytes: the rule takes plain bytes. Then the runtime is a list with a term for each byte, which the first proof
+/// A first proof that lets Lean compute the answer. The contract is a list with a term for each byte, which the proof
 /// leaves folded, so that only the kernel walks through it.
-fn starter(scalars: &[String], holds: bool, bytes: bool) -> String {
+fn starter(scalars: &[String], holds: bool) -> String {
     if scalars.is_empty() {
         return format!(
             "import Target
@@ -92,11 +92,10 @@ fn starter(scalars: &[String], holds: bool, bytes: bool) -> String {
 -- To prove that the rule does not hold, put ¬ before Target.property.
 -- As long as you leave this file as it is, ethotype prove tries both.
 theorem certificate : {}Target.property Target.runtime := by
-  unfold Target.property{}
+  unfold Target.property
   decide +kernel
 ",
             if holds { "" } else { "¬ " },
-            if bytes { "" } else { " Target.runtime" }
         );
     }
     let args = (0..scalars.len()).map(|i| format!("x{i}")).collect::<Vec<_>>().join(" ");
@@ -107,7 +106,7 @@ theorem certificate : {}Target.property Target.runtime := by
 -- Replace this evaluator and its proof if the rule needs more than computation.
 -- A proof of only evaluate {args} = true → Target.property Target.runtime {args} is accepted too.
 -- From that one-way proof wallets get PASS or UNKNOWN, and never FAIL.
-{}def evaluate ({args} : Nat) : Bool :=
+noncomputable def evaluate ({args} : Nat) : Bool :=
   @decide (Target.property Target.runtime {args}) (by unfold Target.property; infer_instance)
 
 theorem certificate ({args} : Nat) :
@@ -115,8 +114,6 @@ theorem certificate ({args} : Nat) :
   simp [evaluate]
 ",
         scalars.join(", "),
-        // Plain bytes are no program, so nothing that reads them is compiled. The checker evaluates in the kernel.
-        if bytes { "noncomputable " } else { "" }
     )
 }
 
@@ -147,7 +144,7 @@ fn ours(path: &Path) -> Result<bool> {
         return Ok(false);
     }
     let block = fs::read(path).map_err(|err| Error::file(path, err))?;
-    Ok(composition::unpack(&block).is_ok_and(|raw| raw.starts_with(b"proof-v2 ")))
+    Ok(composition::unpack(&block).is_ok_and(|raw| raw.starts_with(b"pcc-proof-v1 ")))
 }
 
 /// Proofs in this directory for exactly this runtime. The checker decides whether they are valid.
@@ -157,7 +154,6 @@ pub fn saved(reference: &str, code: &[u8]) -> Vec<(PathBuf, Vec<u8>)> {
 
 fn search(folder: &Path, reference: &str, code: &[u8]) -> Vec<(PathBuf, Vec<u8>)> {
     let label = label(reference);
-    let subject = format!(" {} {}", code.len(), hex(&sha256(code)));
     let mut found = vec![];
     for name in
         fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|item| item.file_name().into_string().ok())
@@ -172,11 +168,8 @@ fn search(folder: &Path, reference: &str, code: &[u8]) -> Vec<(PathBuf, Vec<u8>)
         if !sys::regular(&path) {
             continue;
         }
-        let Ok(Some(block)) = sys::read_limited(&path, ipfs::MAX_BLOCK) else { continue };
-        let Ok(raw) = composition::unpack(&block) else { continue };
-        let line = raw[..raw.len().min(200)].split(|&c| c == b'\n').next().unwrap_or_default();
-        let fields: Vec<&[u8]> = line.split(|&c| c == b' ').collect();
-        if fields.get(2..4).is_some_and(|pair| [b" ", pair[0], b" ", pair[1]].concat() == subject.as_bytes()) {
+        let Ok(Some(block)) = sys::read_limited(&path, limits::BLOCK) else { continue };
+        if composition::unpack(&block).and_then(|raw| Header::read(&raw, code)).is_ok() {
             found.push((general, PathBuf::from(name), block));
         }
     }
@@ -252,8 +245,7 @@ impl Request<'_> {
     }
 
     fn compile(&self, label: &str, scalars: &[String], prover: Prover) -> Result<(Vec<u8>, Vec<u8>)> {
-        let bytes = inputs::plain_bytes(self.rule);
-        let first = starter(scalars, true, bytes);
+        let first = starter(scalars, true);
         let (source, untouched) = match self.source {
             Some(source) => (source.to_path_buf(), false),
             None => {
@@ -273,7 +265,7 @@ impl Request<'_> {
         let shown = source.display();
         need!(source.is_file(), "Expected a Lean proof in a regular file at {shown}");
         progress(&format!("Compiling and checking {shown}…"));
-        let mut run = |source: &Path| compile(self.rule, self.runtime, source, &[], &property_dag::fetch, prover);
+        let mut run = |source: &Path| compile(self.rule, self.runtime, source, &[], &fetch, prover);
         run(&source).or_else(|err| {
             if err.kind != Kind::Invalid {
                 return Err(err);
@@ -285,7 +277,7 @@ impl Request<'_> {
             // As long as nobody has changed the first proof, try the opposite claim too.
             let work = TempDir::new()?;
             let opposite = work.path().join(source.file_name().unwrap_or_default());
-            sys::create_new(&opposite, starter(scalars, false, bytes).as_bytes())?;
+            sys::create_new(&opposite, starter(scalars, false).as_bytes())?;
             run(&opposite).map_err(|other| if other.kind == Kind::Invalid { failed } else { other })
         })
     }
@@ -312,10 +304,19 @@ pub fn quote(word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::Claim;
     use std::cell::RefCell;
 
-    const RULE: &str = "predicate-v1\nc Demo.Code\nc True\nl 0 1\n";
-    const PASS: &[u8] = b"proof-v2 PASS checked";
+    const RULE: &str = "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
+
+    /// A proof about the contract on the desk, with this in its rows.
+    fn with(claim: Claim, note: &str) -> Vec<u8> {
+        format!("{}\n{note}", Header::new(claim).line(&[0, 1])).into_bytes()
+    }
+
+    fn pass() -> Vec<u8> {
+        with(Claim::Pass, "checked")
+    }
 
     struct Desk {
         folder: TempDir,
@@ -379,13 +380,13 @@ mod tests {
             calls += 1;
             assert_eq!((&rule[..], code, components.len()), (RULE.as_bytes(), &[0, 1][..], 0));
             assert_eq!(source, desk.path("SizeLimit.proof.lean").canonicalize().unwrap());
-            Ok(PASS.into())
+            Ok(pass())
         };
         let text = desk.prove(RULE, None, None, &mut prover).unwrap();
         assert_eq!(calls, 1);
         let starter = desk.path("SizeLimit.proof.lean");
         assert!(fs::read_to_string(&starter).unwrap().contains("theorem certificate : Target.property Target.runtime"));
-        assert_eq!(table(&desk.out()), PASS);
+        assert_eq!(table(&desk.out()), pass());
         assert_eq!(fs::metadata(desk.out()).unwrap().permissions().mode() & 0o777, 0o644);
         let block = fs::read(desk.out()).unwrap();
         let prop = identity::property_id(&Rule::plain(RULE)).unwrap();
@@ -402,9 +403,9 @@ mod tests {
         );
         // Again, with a better proof. The author's file stays, and the result replaces the old one.
         fs::write(&starter, "better").unwrap();
-        desk.prove(RULE, None, None, &mut |_, _, _, _| Ok(b"proof-v2 PASS better".into())).unwrap();
+        desk.prove(RULE, None, None, &mut |_, _, _, _| Ok(with(Claim::Pass, "better"))).unwrap();
         assert_eq!(fs::read(&starter).unwrap(), b"better");
-        assert_eq!(table(&desk.out()), b"proof-v2 PASS better");
+        assert_eq!(table(&desk.out()), with(Claim::Pass, "better"));
         assert_eq!(desk.names().len(), 3);
     }
 
@@ -416,12 +417,12 @@ mod tests {
             let text = fs::read_to_string(source).unwrap();
             tried.borrow_mut().push(text.clone());
             let opposite = text.split_once("theorem").unwrap().1.contains("¬ Target");
-            if opposite { Ok(b"proof-v2 FAIL".into()) } else { Err(invalid!("is false")) }
+            if opposite { Ok(with(Claim::Fail, "")) } else { Err(invalid!("is false")) }
         };
         for _ in 0..2 {
             // The file stays as it was, so the next contract starts from there.
             desk.prove(RULE, None, None, &mut prover).unwrap();
-            assert_eq!(table(&desk.out()), b"proof-v2 FAIL");
+            assert_eq!(table(&desk.out()), with(Claim::Fail, ""));
             assert_eq!(fs::read_to_string(desk.path("SizeLimit.proof.lean")).unwrap(), tried.borrow()[0]);
         }
         assert_eq!(tried.borrow().len(), 4);
@@ -449,28 +450,23 @@ mod tests {
     }
 
     #[test]
-    fn the_first_proof_leaves_plain_bytes_folded() {
-        let code = starter(&[], true, false);
-        assert!(code.ends_with(
-            ": Target.property Target.runtime := by\n  unfold Target.property Target.runtime\n  decide +kernel\n"
-        ));
-        let bytes = starter(&[], false, true);
-        assert!(
-            bytes.ends_with(": ¬ Target.property Target.runtime := by\n  unfold Target.property\n  decide +kernel\n")
-        );
-        // With inputs, the proof brings an evaluator. Lean compiles none that reads the bytes.
-        let names = ["wallet:owner".to_string()];
-        let (code, bytes) = (starter(&names, true, false), starter(&names, true, true));
-        assert!(code.contains("\ndef evaluate (x0 : Nat) : Bool :=\n"), "{code}");
-        assert_eq!(bytes, code.replace("\ndef evaluate", "\nnoncomputable def evaluate"));
+    fn the_first_proof_leaves_the_contract_folded() {
+        for (holds, not) in [(true, ""), (false, "¬ ")] {
+            let text = starter(&[], holds);
+            let end = "Target.property Target.runtime := by\n  unfold Target.property\n  decide +kernel\n";
+            assert!(text.ends_with(&format!(": {not}{end}")), "{text}");
+        }
+        // With inputs, the proof brings an evaluator. Lean compiles none, because it could read the contract.
+        let text = starter(&["wallet:owner".to_string()], true);
+        assert!(text.contains("\nnoncomputable def evaluate (x0 : Nat) : Bool :=\n"), "{text}");
     }
 
     #[test]
     fn scalar_starter_and_chain_hint() {
         let desk = Desk::new();
-        let rule = RULE.replace("predicate-v1", "predicate-v1 storage:0 wallet:owner");
+        let rule = RULE.replace("rule-v1", "rule-v1 storage:0 wallet:owner");
         let (elsewhere, custom) = (TempDir::new().unwrap(), desk.path("custom.proof"));
-        let text = desk.prove(&rule, None, Some(&custom), &mut |_, _, _, _| Ok(PASS.into())).unwrap();
+        let text = desk.prove(&rule, None, Some(&custom), &mut |_, _, _, _| Ok(pass())).unwrap();
         let starter = fs::read_to_string(desk.path("SizeLimit.proof.lean")).unwrap();
         assert!(starter.contains("-- Inputs in order: storage:0, wallet:owner\n"));
         assert!(starter.contains("def evaluate (x0 x1 : Nat)"));
@@ -478,22 +474,16 @@ mod tests {
         assert!(custom.is_file() && !desk.out().exists());
         assert!(text.ends_with("\nethotype check size-limit ADDRESS --input owner=VALUE"), "{text}");
         let custom = elsewhere.path().join("p.pcc");
-        let text = desk.prove(&rule, None, Some(&custom), &mut |_, _, _, _| Ok(PASS.into())).unwrap();
+        let text = desk.prove(&rule, None, Some(&custom), &mut |_, _, _, _| Ok(pass())).unwrap();
         assert!(text.ends_with(&format!(" --proof {}", custom.display())), "{text}");
     }
 
     #[test]
     fn what_wallets_get_from_a_proof_with_inputs() {
-        for version in ["proof-v2", "proof-v3"] {
-            let answers = |sign: &str| answers(format!("{version} {sign} 2 0123 7\n").as_bytes());
-            let one_way = answers("IF").unwrap();
-            assert!(
-                one_way.starts_with("This is a one-way proof.") && one_way.ends_with("and never FAIL."),
-                "{one_way}"
-            );
-            assert!(answers("EVAL").unwrap().ends_with("Wallets get PASS or FAIL from it."));
-            assert_eq!(["PASS", "FAIL", "LINK", "IFF", ""].map(answers), [None; 5]);
-        }
+        let one_way = answers("IF").unwrap();
+        assert!(one_way.starts_with("This is a one-way proof.") && one_way.ends_with("and never FAIL."), "{one_way}");
+        assert!(answers("IFF").unwrap().ends_with("Wallets get PASS or FAIL from it."));
+        assert_eq!(["PASS", "FAIL", ""].map(answers), [None; 3]);
     }
 
     #[test]
@@ -514,12 +504,13 @@ mod tests {
         refused(None);
         assert_eq!(fs::read(desk.out()).unwrap(), b"something else");
         fs::remove_file(desk.out()).unwrap();
-        for bad in [Err(invalid!("rejected")), Ok(vec![]), Ok(vec![b'x'; composition::MAX_PROOF + 1])] {
+        for bad in [Err(invalid!("rejected")), Ok(vec![]), Ok(b"garbage\n".to_vec()), Ok(vec![b'x'; limits::PROOF + 1])]
+        {
             assert!(desk.prove(RULE, Some(&source), None, &mut |_, _, _, _| bad.clone()).is_err());
             assert!(!desk.out().exists());
         }
         let named = desk.path("named.pcc");
-        desk.prove(RULE, Some(&source), Some(&named), &mut |_, _, _, _| Ok(PASS.into())).unwrap();
+        desk.prove(RULE, Some(&source), Some(&named), &mut |_, _, _, _| Ok(pass())).unwrap();
         refused(Some(&named));
         assert_eq!(fs::read(&source).unwrap(), b"existing");
         assert_eq!(desk.names(), ["Proof.lean", "example runtime.hex", "named.pcc"]);
@@ -535,7 +526,7 @@ mod tests {
         };
         refused(RULE, Some(&absent), None, "Expected a Lean proof in a regular file");
         refused(RULE, None, Some(&folder), "Expected an existing output directory at ");
-        refused(&RULE.replace("v1", "v1 code:0"), None, None, "--using INDEX:PROPERTY");
+        refused(&RULE.replace("rule-v1", "rule-v1 code:0"), None, None, "--using INDEX:PROPERTY");
         let rule = Rule::plain(RULE);
         let other = Request {
             here: desk.folder.path(),
@@ -563,7 +554,10 @@ mod tests {
             assert_eq!(wanted, key);
             Ok(rule.clone())
         };
-        let linked = |index: usize| format!("{} - {index}:{key}\n", composition::header(&[0, 1], "LINK")).into_bytes();
+        let linked = |index: usize| {
+            let header = Header { premises: vec![(vec![index], key.clone())], ..Header::new(Claim::Pass) };
+            (header.line(&[0, 1]) + "\n").into_bytes()
+        };
         let using = [(0, key.clone())];
         let run = |raw: Vec<u8>| {
             compile(&rule, &desk.runtime, &source, &using, &fetch, &mut |_, _, _, components| {
@@ -587,14 +581,15 @@ mod tests {
         let code = [0, 1];
         let write =
             |name: &str, raw: String| fs::write(folder.path().join(name), models::deflate(raw.as_bytes(), 6)).unwrap();
-        let good = |note: &str| format!("{} {note}\nc True\n", composition::header(&code, "PASS"));
+        let line = |code: &[u8]| Header::new(Claim::Pass).line(code);
+        let good = |note: &str| format!("{}\nc {note}\n", line(&code));
         for name in
             ["b.size-limit.pcc", "a.pcc", "a.size-limit.pcc", "a.other.pcc", "a.size-limit.txt", "x.y.size-limit.pcc"]
         {
             write(name, good(name));
         }
-        write("0.size-limit.pcc", format!("{}\n", composition::header(&[0, 2], "PASS")));
-        write("1.size-limit.pcc", "proof-v2 PASS".into());
+        write("0.size-limit.pcc", line(&[0, 2]) + "\n");
+        write("1.size-limit.pcc", "pcc-proof-v1 PASS".into());
         fs::write(folder.path().join("2.size-limit.pcc"), "garbage").unwrap();
         std::os::unix::fs::symlink("a.pcc", folder.path().join("3.size-limit.pcc")).unwrap();
         fs::create_dir(folder.path().join("4.size-limit.pcc")).unwrap();

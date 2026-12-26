@@ -5,13 +5,13 @@ use crate::{
     content::{Codec, cid, hex, sha256},
     display,
     error::{Error, Kind, Result},
-    identity, inputs, invalid, ipfs, json,
+    identity, inputs, invalid, json,
     lean::{
         Limit, Log,
         export::{self, Own},
     },
-    library,
-    models::{self, Rule},
+    library, limits,
+    models::{Rule, Text},
     need, say,
     sys::{self, TempDir, progress},
     toolchain,
@@ -23,16 +23,14 @@ use std::{
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 const BUILD: &str = ".ethotype-build.json";
-const STARTER: &str = "import Bytecode
-
--- Example only. Replace this with the condition your application needs.
+const STARTER: &str = "-- Example only. Replace this with the condition your application needs.
 -- The definition must match the filename. If you rename SizeLimit,
 -- rename SizeLimit.lean as well and update the path in ethotype.toml.
-def SizeLimit (code : Demo.Code) : Prop := code.size < 512
+def SizeLimit (code : ByteArray) : Prop := code.size < 512
 ";
 
 pub type Terms = BTreeMap<String, Rule>;
@@ -96,7 +94,7 @@ fn own(here: &Path, text: &str) -> Result<Option<PathBuf>> {
     let Some(filename) = document.get("model") else { return Ok(None) };
     let name = source(here, filename.as_str(), "model")?;
     let stem = name.trim_end_matches(".lean");
-    let taken = ["Bytecode", "ExitModel", "Predicate", "Proof", "Question", "Target", "Verify"];
+    let taken = ["Init", "Std", "Lean", "Check", "Predicate", "Proof", "Prove", "Question", "Target", "Verify"];
     need!(!taken.contains(&stem) && !stem.starts_with("Pcc"), "Rename {name}. Ethotype uses that name itself");
     Ok(Some(name.into()))
 }
@@ -159,13 +157,11 @@ fn compiled<T>(name: &str, quiet: bool, run: impl FnOnce(&mut Log, Limit) -> Res
     })
 }
 
-/// The author's model in one block, and its text.
-fn define(own: &Path, quiet: bool) -> Result<(Vec<u8>, Vec<u8>)> {
+/// The author's model.
+fn define(own: &Path, quiet: bool) -> Result<Text> {
     let name = own.display().to_string();
     let text = compiled(&name, quiet, |log, limit| export::define(&std::path::absolute(own)?, log, limit))?;
-    let block = models::deflate(&text, 9);
-    need!(block.len() <= ipfs::MAX_BLOCK, "The definitions in {name} exceed 1 MiB compressed");
-    Ok((block, text))
+    Text::cut(&text)
 }
 
 /// Name to property CID.
@@ -190,10 +186,10 @@ pub fn build(quiet: bool) -> Result<String> {
     let (sources, own) = inputs()?;
     let here = Path::new(HERE);
     replaceable(here)?;
-    let (terms, block) = compile(here, &sources, own.as_deref(), quiet)?;
+    let (terms, model) = compile(here, &sources, own.as_deref(), quiet)?;
     need!(inputs()?.0 == sources, "Project changed while building. Run ethotype build again");
     let key = snapshot(&terms)?;
-    let text = artifact(&key, &sources, &terms, block.as_deref());
+    let text = artifact(&key, &sources, &terms, &model);
     save(here, &text)?;
     remember(cache::directory("builds").as_deref(), text.as_bytes());
     Ok(key)
@@ -210,38 +206,17 @@ fn replaceable(here: &Path) -> Result {
     Ok(())
 }
 
-/// The rules in the order of their names, and the block of the author's model.
-fn compile(here: &Path, sources: &Sources, own: Option<&Path>, quiet: bool) -> Result<(Terms, Option<Vec<u8>>)> {
-    let work = TempDir::new()?;
-    let definitions = work.path().join("definitions.ndjson");
+/// The rules in the order of their names, and the author's model. Without one it has no parts.
+fn compile(here: &Path, sources: &Sources, own: Option<&Path>, quiet: bool) -> Result<(Terms, Arc<Text>)> {
     let own = own.map(|name| std::path::absolute(here.join(name))).transpose()?;
-    let block = match &own {
-        Some(own) => {
-            let (block, text) = define(own, quiet)?;
-            sys::create_new(&definitions, &text)?;
-            Some(block)
-        }
-        None => None,
-    };
-    let export = models::Export { path: &definitions, encoding: models::Encoding::V0 };
-    let model = own.as_ref().map(|source| Own { source, definitions: export, libraries: &[] });
+    let model = Arc::new(own.as_ref().map_or_else(|| Ok(Text::default()), |own| define(own, quiet))?);
+    let own = Own { source: own.as_deref(), model: model.clone(), libraries: &[] };
     let mut terms = Terms::new();
     for (name, source) in sources.iter().filter(|(name, _)| !name.contains('.')) {
         let [filename, _, names @ ..] = &source[..] else { continue };
         let path = std::path::absolute(here.join(filename))?;
-        let found = compiled(filename, quiet, |log, limit| export::author(&path, names, model, log, limit))?;
-        // Nobody could prove such a rule from here. The proof names a library, for the types as its author has them,
-        // and a library rests on a model in several parts.
-        need!(
-            !inputs::typed(&found.table),
-            "{filename} declares a type that the rule brings with it. A proof of such a rule needs a library, and a \
-             library needs a model in several parts, which ethotype.toml cannot name yet. Declare the type in the \
-             file of your model, or write the rule with ethotype lean-export --author on a model in several parts"
-        );
-        let rule = match &block {
-            Some(block) if found.own => models::pin(found.table, vec![block.clone()])?,
-            _ => Rule::plain(found.table),
-        };
+        let found = compiled(filename, quiet, |log, limit| export::author(&path, names, &own, log, limit))?;
+        let rule = found.rule;
         need!(inputs::names(&rule)? == names, "Unexpected predicate input declarations");
         if !quiet {
             let raw = identity::predicate(&rule)?;
@@ -251,18 +226,19 @@ fn compile(here: &Path, sources: &Sources, own: Option<&Path>, quiet: bool) -> R
         }
         terms.insert(name.clone(), rule);
     }
-    Ok((terms, block))
+    Ok((terms, model))
 }
 
 /// The cache is private to the working tree. Never upload source filenames or digests.
-fn artifact(key: &str, sources: &Sources, terms: &Terms, block: Option<&[u8]>) -> String {
+fn artifact(key: &str, sources: &Sources, terms: &Terms, model: &Text) -> String {
     let texts: BTreeMap<&str, _> =
         terms.iter().map(|(name, rule)| (name.as_str(), String::from_utf8_lossy(rule))).collect();
     let mut result = json!({"catalog": key, "inputs": sources, "terms": texts});
-    if let Some(block) = block {
+    if !model.parts().is_empty() {
         let labels: Vec<&String> =
-            terms.iter().filter(|(_, rule)| rule.own().is_some()).map(|(name, _)| name).collect();
-        result["model"] = json!({"block": base64(block), "labels": labels});
+            terms.iter().filter(|(_, rule)| !rule.model().parts().is_empty()).map(|(name, _)| name).collect();
+        let parts: Vec<String> = model.blocks().iter().map(|block| base64(block)).collect();
+        result["model"] = json!({"parts": parts, "labels": labels});
     }
     json::canonical(&result)
 }
@@ -300,7 +276,7 @@ pub fn read() -> Result<Terms> {
         return Err(outdated("The rules in this directory are not compiled yet. Run ethotype build if you trust them"));
     }
     let (sources, own) = inputs()?;
-    let limit = sources.len() * (2 * models::MAX_EXPR + 1024) + 2 * ipfs::MAX_BLOCK;
+    let limit = sources.len() * (2 * limits::RULE + 1024) + 2 * limits::PARTS * limits::BLOCK;
     let raw = sys::read_limited(path, limit)?.ok_or_else(|| invalid!("Oversized build artifact"))?;
     if !compiled_here(cache::directory("builds").as_deref(), &raw) {
         return Err(outdated(
@@ -328,8 +304,15 @@ fn restore(raw: &[u8], sources: &Sources, own: Option<&Path>) -> Result<(String,
     let texts = object["terms"].as_object().ok_or_else(wrong)?;
     let names = sources.keys().filter(|name| own != Some(Path::new(name)));
     need!(names.eq(texts.keys()), "Invalid project build");
-    let block = own.map(|_| object["model"]["block"].as_str().and_then(unbase64).ok_or_else(wrong)).transpose()?;
-    let labels = match (&block, object["model"]["labels"].as_array()) {
+    let model = match own {
+        Some(_) => {
+            let parts = object["model"]["parts"].as_array().ok_or_else(wrong)?.iter();
+            Text::new(parts.map(|part| part.as_str().and_then(unbase64).ok_or_else(wrong)).collect::<Result<_>>()?)?
+        }
+        None => Text::default(),
+    };
+    let model = Arc::new(model);
+    let labels = match (own, object["model"]["labels"].as_array()) {
         (Some(_), None) => return Err(wrong()),
         (_, labels) => labels.map_or(&[][..], Vec::as_slice),
     };
@@ -340,10 +323,8 @@ fn restore(raw: &[u8], sources: &Sources, own: Option<&Path>) -> Result<(String,
     let mut terms = Terms::new();
     for (name, text) in texts {
         let text = text.as_str().ok_or_else(wrong)?;
-        let rule = match &block {
-            Some(block) if labels.contains(&Value::from(name.as_str())) => models::pin(text, vec![block.clone()])?,
-            _ => Rule::plain(text),
-        };
+        let own = labels.contains(&Value::from(name.as_str()));
+        let rule = if own { Rule::new(text, model.clone()) } else { Rule::plain(text) };
         need!(inputs::names(&rule)? == sources[name][2..], "Inconsistent predicate inputs. Run ethotype build again");
         terms.insert(name.clone(), rule);
     }
@@ -410,8 +391,8 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
-    const TERM: &str = "predicate-v1\nc Demo.Code\nc True\nl 0 1\n";
-    const OWN: &str = "predicate-v1\nc Demo.Code\nc Own.fact\nl 0 1\n";
+    const TERM: &str = "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
+    const OWN: &str = "pcc-rule-v1\nc ByteArray\nc Own.fact\nl 0 1\n";
 
     fn table(text: &str) -> toml::Table {
         text.parse().unwrap()
@@ -428,7 +409,7 @@ mod tests {
         let folder = folder();
         let here = folder.path();
         let text = fs::read_to_string(here.join("SizeLimit.lean")).unwrap();
-        assert!(text.starts_with("import Bytecode\n") && !text.contains("ExitModel"));
+        assert!(text.contains("(code : ByteArray)") && !text.contains("import"));
         assert_eq!(create(here).unwrap_err().text, "Refusing to overwrite ethotype.toml");
         let found = sources(here, &table("size-limit = \"SizeLimit.lean\""), None).unwrap();
         assert_eq!(found["size-limit"], ["SizeLimit.lean".to_string(), hex(&sha256(text.as_bytes()))]);
@@ -467,12 +448,12 @@ mod tests {
     fn models_by_name() {
         let folder = folder();
         let here = folder.path();
-        for name in ["Own", "Target", "Bytecode", "PccMine"] {
+        for name in ["Own", "Target", "Lean", "PccMine"] {
             fs::write(here.join(format!("{name}.lean")), "").unwrap();
         }
         assert_eq!(own(here, "[properties]\n").unwrap(), None);
         assert_eq!(own(here, "model = \"Own.lean\"\n").unwrap(), Some("Own.lean".into()));
-        for name in ["Target", "Bytecode", "PccMine"] {
+        for name in ["Target", "Lean", "PccMine"] {
             let err = own(here, &format!("model = \"{name}.lean\"\n")).unwrap_err();
             assert_eq!(err.text, format!("Rename {name}.lean. Ethotype uses that name itself"));
         }
@@ -485,42 +466,42 @@ mod tests {
     }
 
     /// Two rules, one of them with the author's model.
-    fn example() -> (Sources, Terms, Vec<u8>) {
-        let block = models::deflate(b"{\"meta\":{}}\n", 9);
+    fn example() -> (Sources, Terms, Arc<Text>) {
+        let text: Vec<u8> = (0..100_000).flat_map(|i| format!("{i:011}\n").into_bytes()).collect();
+        let model = Arc::new(Text::cut(&text).unwrap());
         let entry = |items: &[&str]| items.iter().map(|item| item.to_string()).collect::<Vec<_>>();
         let sources = Sources::from([
             ("Own.lean".into(), entry(&["Own.lean", "00"])),
             ("own".into(), entry(&["Rule.lean", "01"])),
             ("plain".into(), entry(&["Plain.lean", "02"])),
         ]);
-        let terms = Terms::from([
-            ("own".into(), models::pin(OWN, vec![block.clone()]).unwrap()),
-            ("plain".into(), Rule::plain(TERM)),
-        ]);
-        (sources, terms, block)
+        let terms = Terms::from([("own".into(), Rule::new(OWN, model.clone())), ("plain".into(), Rule::plain(TERM))]);
+        (sources, terms, model)
     }
 
     #[test]
     fn artifacts() {
-        let (sources, terms, block) = example();
+        let (sources, terms, model) = example();
         let own = Some(Path::new("Own.lean"));
-        let text = artifact("key", &sources, &terms, Some(&block));
+        let text = artifact("key", &sources, &terms, &model);
         assert!(text.starts_with("{\"catalog\":\"key\",\"inputs\":{\"Own.lean\":[\"Own.lean\",\"00\"],\"own\":"));
         assert_eq!(restore(text.as_bytes(), &sources, own), Ok(("key".into(), terms.clone())));
         assert_ne!(entries(&terms).unwrap()["own"], identity::property_id(&Rule::plain(OWN)).unwrap());
         let mut changed = sources.clone();
         changed.get_mut("plain").unwrap()[1] = "03".into();
         assert_eq!(restore(text.as_bytes(), &changed, own).unwrap_err().kind, Kind::Outdated);
-        let encoded = base64(&block);
+        let [first, second] = &[0, 1].map(|at| base64(&model.blocks()[at]));
         for (from, to) in [
             ("\"terms\"", "\"other\""),
-            ("\"plain\":\"pred", "\"plainer\":\"pred"),
+            ("\"plain\":\"pcc", "\"plainer\":\"pcc"),
             ("\"labels\":[\"own\"]", "\"labels\":[\"absent\"]"),
             ("\"labels\":[\"own\"]", "\"labels\":[1]"),
             ("\"labels\"", "\"names\""),
-            ("\"block\"", "\"blocks\""),
-            (&encoded, "!"),
-            (&encoded, "AAAA"),
+            ("\"parts\"", "\"blocks\""),
+            (first, "!"),
+            (first, "AAAA"),
+            // The parts in another order.
+            (first, second),
         ] {
             assert!(text.contains(from), "{from}");
             let err = restore(text.replace(from, to).as_bytes(), &sources, own).unwrap_err();
@@ -529,9 +510,13 @@ mod tests {
         for bad in ["", "[]", "1", "{}", "null"] {
             assert!(restore(bad.as_bytes(), &sources, own).is_err());
         }
+        // Without its last part the model is another one, and then the catalog has another CID.
+        let less = text.replace(&format!(",\"{second}\""), "");
+        let (_, others) = restore(less.as_bytes(), &sources, own).unwrap();
+        assert_ne!(entries(&others).unwrap(), entries(&terms).unwrap());
         // Without a model there is no trace of one.
         let terms = Terms::from([("plain".to_string(), Rule::plain(TERM))]);
-        assert!(!artifact("key", &sources, &terms, None).contains("model"));
+        assert!(!artifact("key", &sources, &terms, &Text::default()).contains("model"));
     }
 
     #[test]
@@ -544,8 +529,8 @@ mod tests {
             "x".to_string(),
             ["X.lean", "00", "storage:0", "wallet:owner"].map(String::from).to_vec(),
         )]);
-        assert!(restore(artifact("key", &sources, &first, None).as_bytes(), &sources, None).is_ok());
-        let err = restore(artifact("key", &sources, &second, None).as_bytes(), &sources, None).unwrap_err();
+        assert!(restore(artifact("key", &sources, &first, &Text::default()).as_bytes(), &sources, None).is_ok());
+        let err = restore(artifact("key", &sources, &second, &Text::default()).as_bytes(), &sources, None).unwrap_err();
         assert_eq!(err.text, "Inconsistent predicate inputs. Run ethotype build again");
     }
 

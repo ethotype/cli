@@ -3,9 +3,8 @@ import PccModel
 import Predicate
 import Lean.Data.Json
 
-/- Offline producer. Write what a model file defines, and what that needs, as data for a model in several
-   parts (pcc-ndjson-zlib-v1): the rows of lean4export 3.1 that PCC.Model.load reads. Everything that the
-   base declares is left out, because the checker has the same base. See PCC.Model.base.
+/- Offline producer. Write what a model file defines, and what that needs, as data: the rows of lean4export 3.1 that
+   PCC.Model.load reads. Everything that the base declares is left out, because the checker has the same base.
 
    A library is written the same way, from the declarations that are named and with the proofs of its theorems.
    It also leaves out what the model and the libraries below it declare.
@@ -214,7 +213,7 @@ private def takeRules : List String → List String × List String
   | args => ([], args)
 
 open PCC.Export in
-/-- `Model path` writes the definitions of a model file. After the model and the libraries that it rests on, as
+/-- `model Module path` writes the definitions of a model file. After the model and the libraries that it rests on, as
     the checker gets them, `library Module path Root…` writes a library: what the named declarations of the
     module need, with the proofs of theorems. Before `library`, `--for predicate.expr` names the table of a rule
     whose proofs the library is for. The library then has the types that this rule brings as the rule has them. -/
@@ -222,27 +221,21 @@ def main (args : List String) : IO Unit := do
   initSearchPath (← findSysroot)
   let (rests, args) ← PCC.Model.Source.take args
   let (rules, args) := takeRules args
-  let (module, path, roots) ← match rests, args with
-    | none, [model, path] => pure (model, path, [])
-    | some _, "library" :: module :: path :: root :: roots => pure (module, path, (root :: roots).map (·.toName))
-    | _, _ => throw <| IO.userError "expected a model and an output path, or a library, an output path and names"
-  if rests.isNone && !rules.isEmpty then throw <| IO.userError "Only a library is for the proofs of a rule"
+  let (kind, module, path, roots) ← match args with
+    | ["model", module, path] => pure ("model", module, path, [])
+    | "library" :: module :: path :: root :: roots => pure ("library", module, path, (root :: roots).map (·.toName))
+    | _ => throw <| IO.userError "expected a model and an output path, or a library, an output path and names"
   let env ← importModules #[{module := module.toName}] {}
   let base ← PCC.Model.base
   let mut brought := #[]
   for rule in rules do
-    let (header, rows) ← PCC.readTable rule
-    let some (_, found) := PCC.decodeTyped rows (typed := (← PCC.inputShape header).typed)
-      | throw <| IO.userError s!"invalid predicate table {rule}"
+    let some (_, found) := PCC.decode (← PCC.readTable rule).2 | throw <| IO.userError s!"invalid rule table {rule}"
     brought := brought ++ found
   -- A library below can declare types under the names of their shapes too, for these rules or for others. The
   -- author's types with those shapes are written as them as well.
   let own := fun loaded found => PCC.renamed (PCC.ownTypes env loaded (brought ++ found)).1
-  let (below, lower, kind, start) ← match rests with
-    | some source => do
-      let (below, lower) ← source.stackWith env.toKernelEnv (some own)
-      pure (below, lower, "library", roots)
-    | none => pure (base.toKernelEnv, #[], "model", (← defined env module.toName).map (·.name))
+  let (below, lower) ← rests.stack base.toKernelEnv env.toKernelEnv own
+  let start ← if kind == "model" then pure ((← defined env module.toName).map (·.name)) else pure roots
   brought := brought ++ lower
   -- The types that the rules bring, as the kernel has them on what the library rests on.
   let mut shapes := below
@@ -265,5 +258,5 @@ def main (args : List String) : IO Unit := do
     let (_, state) ← ((start.forM constant).run context).run {}
     -- A file whose definitions are all Lean's own would give a model without a single row.
     if state.done.isEmpty then
-      throw <| IO.userError <| if rests.isSome then "These names need nothing that the layers below do not declare"
+      throw <| IO.userError <| if kind == "library" then "These names need nothing that the layers below do not declare"
         else s!"{module}.lean defines nothing that Lean does not have"

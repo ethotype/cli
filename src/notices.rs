@@ -16,7 +16,7 @@ use crate::{
     ethereum::Snapshot,
     http, identity, invalid, ipfs, json,
     lean::modules::lock_within,
-    models::{self, Rule},
+    models::Rule,
     need, sys,
     uint::U256,
     world::World,
@@ -831,7 +831,7 @@ impl Scope<'_> {
 
     /// The notices about the model of a rule, one line each, as `ethotype show` prints them.
     pub fn lines(&self, rule: &Rule) -> Result<Vec<String>> {
-        let (notices, _) = self.found(&identity::model_cid(models::select(rule)?));
+        let (notices, _) = self.found(&identity::model_cid(rule.model()));
         Ok(notices.iter().map(|(source, notice)| format!("Notice       {source}: {}", notice.text())).collect())
     }
 
@@ -839,7 +839,7 @@ impl Scope<'_> {
     /// which chain and block the check read. `report` receives what the result shows.
     pub fn effect(&self, rule: &Rule, snapshot: &Snapshot, report: &mut Option<Report>) -> Result<Effect> {
         let world = self.watch.world;
-        let model = identity::model_cid(models::select(rule)?);
+        let model = identity::model_cid(rule.model());
         let (found, unread) = self.found(&model);
         if found.is_empty() {
             *report = (!unread.is_empty()).then(|| Report { model, unread, ..Report::default() });
@@ -888,17 +888,27 @@ impl Scope<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{content::cid, library, sys::TempDir, world::fake::Fake};
+    use crate::{content::cid, library, models::Text, sys::TempDir, world::fake::Fake};
+    use std::sync::Arc;
 
     const AMSTERDAM: u64 = 1_800_921_600;
     const ORG: &str = "example.org";
 
     fn model() -> String {
-        identity::model_cid(models::bytecode())
+        identity::model_cid(rule().model())
     }
 
     fn rule() -> Rule {
-        Rule::plain("predicate-v1\nc Demo.Code\nc True\nl 0 1\n")
+        Rule::plain("pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n")
+    }
+
+    /// A model of another kind.
+    fn small() -> Arc<Text> {
+        Arc::new(Text::cut(b"definitions\n").unwrap())
+    }
+
+    fn another() -> String {
+        identity::model_cid(&small())
     }
 
     fn covers(until: u64) -> Notice {
@@ -1355,7 +1365,7 @@ mod tests {
         let (lines, err, asked) = shown(&world, None);
         assert!(lines.len() == 1 && lines[0].contains(DEFAULT) && err.is_empty() && asked == 0, "{lines:?} {err}");
         // A list about another model says nothing about this rule.
-        let other = List::new(BTreeMap::from([(identity::model_cid(models::exit()), vec![wrong()])])).unwrap();
+        let other = List::new(BTreeMap::from([(another(), vec![wrong()])])).unwrap();
         world.lists.insert(DEFAULT.into(), Some(world.block(&other.raw(), Codec::Raw)));
         later(&world, FRESH);
         assert_eq!(shown(&world, None), (vec![], String::new(), 1));
@@ -1764,18 +1774,23 @@ mod tests {
         use crate::{
             catalog::{self, Catalog},
             cli::run_in,
+            composition::{Claim, Header},
             display::harmless,
             models::deflate,
-            verifier::Verdict::{self, Fail, Pass, Unknown},
+            verifier::Verdict::{self, Fail, Pass, Uncovered, Unknown},
         };
 
-        const TERM: &str = "predicate-v1\nc Demo.Code\nc True\nl 0 1\n";
+        const TERM: &str = "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
         const DOMAIN: &str = "example.org";
         const FIRST: &str = "0x0101010101010101010101010101010101010101";
         const SECOND: &str = "0x0202020202020202020202020202020202020202";
 
         fn term() -> Rule {
             Rule::plain(TERM)
+        }
+
+        fn made(code: &[u8]) -> Vec<u8> {
+            deflate((Header::new(Claim::Pass).line(code) + "\n").as_bytes(), 9)
         }
 
         fn word(verdict: Verdict) -> &'static str {
@@ -1787,7 +1802,7 @@ mod tests {
             match verdict {
                 Pass => 0,
                 Fail => 1,
-                Unknown => 2,
+                Uncovered | Unknown => 2,
             }
         }
 
@@ -1821,7 +1836,7 @@ mod tests {
         /// rule and the file.
         fn proved(world: &mut Fake) -> (String, String) {
             let prop = world.publish(&term());
-            world.offer(&prop, b"\x01", &deflate(b"proof", 9));
+            world.offer(&prop, b"\x01", &made(b"\x01"));
             on_chain(world, Some(1), Some(1000));
             (prop, world.file("code.hex", "0x01"))
         }
@@ -1939,7 +1954,7 @@ mod tests {
                 );
             }
             // The CID of another model, of the rule or of the list accepts nothing.
-            let other = identity::model_cid(models::exit());
+            let other = another();
             for named in [&other, &prop] {
                 let (exit, out, _) = checked(&world, Pass, &["check", &prop, &code, "--accept-model", named]);
                 assert!(exit == 2 && out.starts_with("UNKNOWN source=runtime Lean accepted a proof, but"), "{out}");
@@ -2009,7 +2024,7 @@ mod tests {
                     State::Later => world.block(json::canonical(&later).as_bytes(), Codec::Raw),
                     State::Broken => world.block(b"PASS source=runtime proof=x", Codec::Raw),
                     State::Absent => cid(b"nobody has this block", Codec::Raw),
-                    State::Other => listed(world, &identity::model_cid(models::exit()), vec![wrong()]),
+                    State::Other => listed(world, &another(), vec![wrong()]),
                     _ => return None,
                 })
             }
@@ -2105,7 +2120,7 @@ mod tests {
             let mut world = Fake::new();
             let (prop, code) = proved(&mut world);
             world.domains.insert(DOMAIN.into(), world.block(&catalog(&[("rule", &prop)]).raw(), Codec::Raw));
-            let (other, ours) = (identity::model_cid(models::exit()), model());
+            let (other, ours) = (another(), model());
             let options = [vec![], vec!["--accept-model", &other], vec!["--accept-model", &ours]];
             let targets = [(code.as_str(), None), (FIRST, Some(999)), (FIRST, Some(1000))];
             let mut round = 0;
@@ -2243,10 +2258,10 @@ mod tests {
             let mut world = Fake::new();
             contract(&mut world, FIRST, b"\x01");
             contract(&mut world, SECOND, b"\x01");
-            let exits = Rule::plain("predicate-v1\nc Exit.NoOutsiderWrites\n");
+            let exits = Rule::new("pcc-rule-v1\nc Exit.NoOutsiderWrites\n", small());
             let (a, b) = (world.publish(&term()), world.publish(&exits));
             for prop in [&a, &b] {
-                world.offer(prop, b"\x01", &deflate(b"proof", 9));
+                world.offer(prop, b"\x01", &made(b"\x01"));
             }
             world
                 .domains
@@ -2283,8 +2298,8 @@ mod tests {
                 assert_eq!(words(&out), [format!("{FIRST} {expected}"), format!("{SECOND} {expected}")]);
             }
             // Two rules on one model. What the first line says about the notice is not said again.
-            let other = world.publish(&Rule::plain("predicate-v1\nc Demo.Code\nc False\nl 0 1\n"));
-            world.offer(&other, b"\x01", &deflate(b"proof", 9));
+            let other = world.publish(&Rule::plain("pcc-rule-v1\nc ByteArray\nc False\nl 0 1\n"));
+            world.offer(&other, b"\x01", &made(b"\x01"));
             world.domains.insert(DOMAIN.into(), world.block(&catalog(&[("a", &a), ("d", &other)]).raw(), Codec::Raw));
             world.verdicts.borrow_mut().extend([Pass, Fail]);
             let (exit, out, err) = run(&world, &["check", DOMAIN, FIRST, "--accept-model", &model()]);

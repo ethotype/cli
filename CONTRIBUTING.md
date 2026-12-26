@@ -11,4 +11,4 @@ tools/npm pack           # the npm packages, into dist/npm
 tools/npm trial          # install them from there into an empty home and check a contract
 ```
 
-`src` holds the program. `lean` holds the checker and its models, which the program contains. Published property IDs depend on `Bytecode.lean` and `ExitModel.lean`, so a changed byte there makes the program refuse to run.
+`src` holds the program. `lean` holds the checker, which the program contains. It holds no model: models are published blocks like rules and proofs. [`docs/format.md`](docs/format.md) describes every format, and `lean/PccLimits.lean` has every limit.

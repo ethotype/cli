@@ -3,7 +3,7 @@ use ethotype::{
     content::{Codec, cid},
     error::Result,
     identity,
-    models::{self, Rule},
+    models::{Rule, Text},
     property_dag,
     sys::TempDir,
 };
@@ -12,23 +12,26 @@ use std::{
     os::unix::fs::{DirBuilderExt, symlink},
     path::Path,
     process::Command,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-const TERM: &str = "predicate-v1\nc Demo.Code\nc True\nl 0 1\n";
+const TERM: &str = "pcc-rule-v1\nc ByteArray\nc Bool\na 0 1\nc Known\nl 0 3\n";
+/// Definitions of a model, which nobody checks here.
+const TEXT: &[u8] = b"{\"in\":1}\n";
 /// Nobody listens there, so a gateway with this address refuses at once.
 const NOBODY: &str = "https://127.0.0.1:1";
 
-/// Write every block of a rule on the Bytecode model into the folder, each as a file named by its CID.
-/// Returns the property CID. A wallet reads the block of the property and that of the rule, and it has the model.
+/// Write every block of a rule on a model with one part into the folder, each as a file named by its CID. Returns the
+/// property CID.
 fn publish(folder: &Path) -> String {
-    let rule = Rule::plain(TERM);
+    let rule = Rule::new(TERM, Arc::new(Text::cut(TEXT).unwrap()));
     let put = |data: &[u8], codec: Codec| -> Result<String> {
         let key = cid(data, codec);
         fs::write(folder.join(&key), data).unwrap();
         Ok(key)
     };
-    property_dag::publish_definitions(&put, &[models::bytecode()]).unwrap();
+    property_dag::publish_models(&put, &[&**rule.model()]).unwrap();
     put(&rule, Codec::Raw).unwrap();
     put(&identity::predicate(&rule).unwrap(), Codec::Dag).unwrap()
 }
@@ -53,7 +56,6 @@ fn a_rule_is_read_from_a_folder_of_blocks() {
     fs::create_dir(&folder).unwrap();
     let prop = publish(&folder);
     let table = cid(TERM.as_bytes(), Codec::Raw);
-    let expected = models::bytecode().definitions().unwrap();
     let blocks = folder.to_str().unwrap();
     let offline = [("ETHOTYPE_BLOCKS", blocks), ("ETHOTYPE_GATEWAYS", "none")];
     let cache = home.path().join(".cache/ethotype/blocks");
@@ -61,7 +63,7 @@ fn a_rule_is_read_from_a_folder_of_blocks() {
     // All blocks come from the folder. No gateway is asked for any of them, and none is copied into the cache.
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 4);
     let (status, out, err) = definitions(home.path(), &prop, &offline);
-    assert_eq!((status, out == expected, &err[..]), (Some(0), true, ""));
+    assert_eq!((status, out == TEXT, &err[..]), (Some(0), true, ""));
     assert!(!cache.exists());
     // A relative name of the folder, and a folder of links to the blocks.
     assert_eq!(definitions(home.path(), &prop, &[("ETHOTYPE_BLOCKS", "blocks"), offline[1]]).0, Some(0));
@@ -100,7 +102,7 @@ fn a_rule_is_read_from_a_folder_of_blocks() {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&cache).unwrap();
     fs::rename(&aside, cache.join(&table)).unwrap();
     let (status, out, err) = definitions(home.path(), &prop, &offline);
-    assert_eq!((status, out == expected, &err[..]), (Some(0), true, ""));
+    assert_eq!((status, out == TEXT, &err[..]), (Some(0), true, ""));
     // The block in the folder is still the changed one, and the cache alone has no other block of the rule.
     let (status, _, err) = definitions(home.path(), &prop, &[offline[1]]);
     assert_eq!(status, Some(2));

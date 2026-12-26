@@ -1,65 +1,125 @@
-//! Proof encoding and subject binding shared by publishers, discovery and offline replay.
+//! The first line of a proof, and how a proof uses the rules of others. Shared by publishers, discovery and replay.
 use crate::{
     content::{Codec, hex, sha256, valid},
     error::Result,
-    inputs, invalid,
+    inputs, invalid, limits,
     models::{self, Rule},
     need,
 };
 
-pub const MAX_NODES: usize = 32;
-pub const MAX_PREMISES: usize = 8;
-/// Same limit as the Lean verifier.
-pub const MAX_PROOF: usize = 1 << 20;
+/// What a proof says about its rule and its contracts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Claim {
+    /// The rule holds.
+    Pass,
+    /// It does not hold.
+    Fail,
+    /// It holds exactly for the values that the evaluator accepts.
+    Iff,
+    /// It holds for the values that the evaluator accepts. Nothing is said about the others.
+    If,
+}
+
+impl Claim {
+    pub const ALL: [Self; 4] = [Self::Pass, Self::Fail, Self::Iff, Self::If];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pass => "PASS",
+            Self::Fail => "FAIL",
+            Self::Iff => "IFF",
+            Self::If => "IF",
+        }
+    }
+
+    /// Whether the claim is about an evaluator. Then the rule has values, and otherwise it has none.
+    pub fn tests(self) -> bool {
+        matches!(self, Self::Iff | Self::If)
+    }
+}
+
+/// The first line of a proof: `pcc-proof-v1 CLAIM SIZE SHA256 LIBRARY EVALUATOR PREMISE…`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Header {
+    pub claim: Claim,
+    /// The CID of the uppermost library that the proof uses.
+    pub library: Option<String>,
+    /// The row of the evaluator.
+    pub evaluator: Option<usize>,
+    /// For each premise its rule and the contracts that it is about, by their place among those of this proof.
+    pub premises: Vec<(Vec<usize>, String)>,
+}
+
+impl Header {
+    /// A claim that needs no library and no premise. An evaluator is in the first row.
+    pub fn new(claim: Claim) -> Self {
+        Self { claim, library: None, evaluator: claim.tests().then_some(0), premises: vec![] }
+    }
+
+    /// The line for a proof about this contract, without its end.
+    pub fn line(&self, code: &[u8]) -> String {
+        let library = self.library.as_deref().unwrap_or("-");
+        let evaluator = self.evaluator.map_or("-".into(), |row| row.to_string());
+        let mut line =
+            format!("pcc-proof-v1 {} {} {} {library} {evaluator}", self.claim.name(), code.len(), hex(&sha256(code)));
+        for (contracts, rule) in &self.premises {
+            line += &format!(" {}", reference(contracts, rule));
+        }
+        line
+    }
+
+    /// Read the line of a proof about this contract. There is one way to write it. Lean reads it again.
+    pub fn read(raw: &[u8], code: &[u8]) -> Result<Self> {
+        let wrong = || invalid!("This is no proof about this contract");
+        let end = raw.iter().take(limits::HEADER + 1).position(|&c| c == b'\n').ok_or_else(wrong)?;
+        let line = std::str::from_utf8(&raw[..end]).map_err(|_| wrong())?;
+        let mut words = line.split(' ');
+        let claim = words.nth(1).and_then(|word| Claim::ALL.into_iter().find(|claim| claim.name() == word));
+        let mut field = words.skip(2).map(|word| Some(word).filter(|&word| word != "-"));
+        let library = field.next().ok_or_else(wrong)?.map(String::from);
+        let evaluator = field.next().ok_or_else(wrong)?.map(|row| row.parse().map_err(|_| wrong())).transpose()?;
+        let premises = field.map(|word| word.and_then(premise).ok_or_else(|| invalid!("Invalid premise reference")));
+        let (claim, premises) = (claim.ok_or_else(wrong)?, premises.collect::<Result<Vec<_>>>()?);
+        let found = Self { claim, library, evaluator, premises };
+        need!(found.line(code) == line, "This is no proof about this contract");
+        need!(found.library.iter().all(|key| valid(key, Codec::Dag)), "A proof names a library by its CID");
+        need!(claim.tests() == found.evaluator.is_some(), "Only the claims IFF and IF have an evaluator");
+        need!(found.premises.len() <= limits::PREMISES, "Expected at most {} premises", limits::PREMISES);
+        Ok(found)
+    }
+}
+
+/// `CONTRACTS:RULE`
+fn premise(word: &str) -> Option<(Vec<usize>, String)> {
+    let (field, key) = word.split_once(':')?;
+    let mut contracts = vec![];
+    for item in field.split(',') {
+        let place: usize = item.parse().ok()?;
+        if place > limits::INPUTS || contracts.contains(&place) {
+            return None;
+        }
+        contracts.push(place);
+    }
+    valid(key, Codec::Dag).then(|| (contracts, key.to_string()))
+}
 
 /// Exactly one complete zlib stream.
 pub fn unpack(data: &[u8]) -> Result<Vec<u8>> {
-    models::inflate(data, MAX_PROOF).ok_or_else(|| invalid!("Invalid or oversized proof stream"))
+    models::inflate(data, limits::PROOF).ok_or_else(|| invalid!("Invalid or oversized proof stream"))
 }
 
-/// The start of a proof's first line. kind is PASS, FAIL or LINK, or for a rule with inputs EVAL or IF.
-pub fn header(code: &[u8], kind: &str) -> String {
-    format!("proof-v2 {kind} {} {}", code.len(), hex(&sha256(code)))
-}
-
-/// The library that a proof names. A proof-v3 has its CID after the contract in the first line: `proof-v3 SIGN
-/// size sha256 LIBRARY`. A proof-v2 names none and cannot use what a library declares.
-pub fn library(raw: &[u8]) -> Result<Option<String>> {
-    if !raw.starts_with(b"proof-v3 ") {
-        return Ok(None);
-    }
-    let end = raw.iter().take(151).position(|&c| c == b'\n').unwrap_or(raw.len().min(151));
-    let named = raw[..end].split(|&c| c == b' ').nth(4).and_then(|key| std::str::from_utf8(key).ok());
-    let named = named.filter(|key| valid(key, Codec::Dag));
-    Ok(Some(named.ok_or_else(|| invalid!("A proof-v3 names a library by its CID after the contract"))?.to_string()))
-}
-
-/// Whether this is a one-way proof. Its sign is IF: the rule holds for the inputs that its test accepts, and nothing
-/// is said about the others. So it can give PASS and never FAIL.
-pub fn one_way(raw: &[u8]) -> bool {
-    raw.starts_with(b"proof-v2 IF ") || raw.starts_with(b"proof-v3 IF ")
-}
-
-/// Resolve the premise's relative paths within the parent's declared subjects.
-pub fn bind(paths: &[String], index: usize, term: &Rule) -> Result<Vec<usize>> {
-    let (child, scalars) = inputs::split(&inputs::names(term)?);
-    need!(!inputs::plain_bytes(term), "A rule about plain bytes cannot be a premise yet");
-    need!(
-        scalars.is_empty() && models::select(term)? == models::bytecode(),
-        "Premises must be Bytecode properties without scalar inputs"
-    );
+/// The contracts that a premise is about if its rule starts from this contract of the parent. The paths of the premise
+/// must be among those of the parent.
+pub fn bind(paths: &[String], index: usize, rule: &Rule) -> Result<Vec<usize>> {
+    let (child, scalars) = inputs::split(&inputs::names(rule)?);
+    need!(scalars.is_empty(), "A premise is a rule without values. This one reads {}", scalars.join(" "));
     need!(index <= paths.len(), "Unknown premise subject");
     let prefix = if index == 0 { String::new() } else { format!("{}/", paths[index - 1]) };
     let mut binding = vec![index];
     for path in child {
         let full = format!("{prefix}{path}");
-        binding.push(
-            paths
-                .iter()
-                .position(|known| *known == full)
-                .ok_or_else(|| invalid!("Premise requires an undeclared code path"))?
-                + 1,
-        );
+        let place = paths.iter().position(|known| *known == full);
+        binding.push(place.ok_or_else(|| invalid!("Premise requires an undeclared code path"))? + 1);
     }
     Ok(binding)
 }
@@ -68,46 +128,115 @@ pub fn csv(items: &[usize]) -> String {
     items.iter().map(usize::to_string).collect::<Vec<_>>().join(",")
 }
 
-pub fn reference(binding: &[usize], key: &str) -> String {
-    format!("{}:{key}", csv(binding))
+pub fn reference(contracts: &[usize], key: &str) -> String {
+    format!("{}:{key}", csv(contracts))
 }
 
-/// Parse hints only. The offline verifier rechecks the bindings before Lean replay.
-pub fn premises(raw: &[u8], code: &[u8]) -> Result<Vec<(Vec<usize>, String)>> {
-    let wrong = || invalid!("Wrong link target");
-    let end = raw.iter().take(715).position(|&c| c == b'\n').ok_or_else(wrong)?;
-    let line = std::str::from_utf8(&raw[..end]).map_err(|_| wrong())?;
-    let rest = line.strip_prefix(&format!("{} ", header(code, "LINK"))).ok_or_else(wrong)?;
-    let mut refs = rest.split(' ');
-    let index = refs.next().unwrap_or("");
-    need!(
-        index == "-" || (1..=5).contains(&index.len()) && index.bytes().all(|c| c.is_ascii_digit()),
-        "Invalid evaluator index"
-    );
-    let refs: Vec<&str> = refs.collect();
-    need!((1..=MAX_PREMISES).contains(&refs.len()), "Expected 1–8 premise references");
-    refs.into_iter()
-        .map(|reference| {
-            let (field, key) = reference.split_once(':').unwrap_or((reference, ""));
-            let mut binding = Vec::new();
-            for item in field.split(',') {
-                let value = match item.as_bytes() {
-                    [c @ b'0'..=b'8'] => usize::from(c - b'0'),
-                    _ => usize::MAX,
-                };
-                need!(
-                    value != usize::MAX && !binding.contains(&value) && valid(key, Codec::Dag),
-                    "Invalid premise reference"
-                );
-                binding.push(value);
-            }
-            Ok((binding, key.to_string()))
-        })
-        .collect()
-}
-
-/// Map one premise into the original wallet observations.
-pub fn subjects(paths: &[String], positions: &[usize], local: &[usize], term: &Rule) -> Result<Vec<usize>> {
-    need!(bind(paths, local[0], term)? == local, "Premise subject mismatch");
+/// Map the contracts of one premise to those of the whole check. positions are the ones of the parent.
+pub fn subjects(paths: &[String], positions: &[usize], local: &[usize], rule: &Rule) -> Result<Vec<usize>> {
+    need!(bind(paths, local[0], rule)? == local, "Premise subject mismatch");
     local.iter().map(|&i| positions.get(i).copied().ok_or_else(|| invalid!("Premise subject mismatch"))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(name: &str) -> String {
+        crate::content::cid(name.as_bytes(), Codec::Dag)
+    }
+
+    #[test]
+    fn first_lines() {
+        let code = b"\0\x01";
+        let digest = hex(&sha256(code));
+        let (leaf, library) = (key("leaf"), key("library"));
+        let good = [
+            (Header::new(Claim::Pass), format!("PASS 2 {digest} - -")),
+            (Header::new(Claim::Fail), format!("FAIL 2 {digest} - -")),
+            (Header { evaluator: Some(65535), ..Header::new(Claim::If) }, format!("IF 2 {digest} - 65535")),
+            (
+                Header {
+                    claim: Claim::Iff,
+                    library: Some(library.clone()),
+                    evaluator: Some(7),
+                    premises: vec![(vec![0, 8], leaf.clone()), (vec![1], leaf.clone())],
+                },
+                format!("IFF 2 {digest} {library} 7 0,8:{leaf} 1:{leaf}"),
+            ),
+        ];
+        for (header, line) in good {
+            let line = format!("pcc-proof-v1 {line}");
+            assert_eq!(header.line(code), line);
+            assert_eq!(Header::read(format!("{line}\nc True\n").as_bytes(), code).unwrap(), header);
+            // The line has an end, and it is about one contract.
+            assert!(Header::read(line.as_bytes(), code).is_err());
+            assert!(Header::read(format!("{line}\n").as_bytes(), b"\0\x02").is_err());
+        }
+        // The longest one has eight premises about all contracts.
+        let long = Header {
+            claim: Claim::Pass,
+            library: Some(library.clone()),
+            evaluator: None,
+            premises: vec![((0..=8).collect(), leaf.clone()); 8],
+        };
+        let line = long.line(&vec![0; limits::CONTRACT]);
+        assert_eq!(line.len() + "65535".len() - 1, limits::HEADER);
+        assert!(Header::read((line + "\n").as_bytes(), &vec![0; limits::CONTRACT]).is_ok());
+        let refs = format!(" 0:{leaf}").repeat(9);
+        for bad in [
+            String::new(),
+            format!("PASS 2 {digest}"),
+            format!("PASS 2 {digest} -"),
+            format!("PASS 2 {digest} - - "),
+            format!("PASS  2 {digest} - -"),
+            format!("PASS 02 {digest} - -"),
+            format!("PASS 2 {} - -", digest.to_uppercase()),
+            format!("pass 2 {digest} - -"),
+            format!("LINK 2 {digest} - - 0:{leaf}"),
+            format!("EVAL 2 {digest} - 0"),
+            // An evaluator where none belongs, or the other way round.
+            format!("PASS 2 {digest} - 0"),
+            format!("FAIL 2 {digest} - 0"),
+            format!("IFF 2 {digest} - -"),
+            format!("IF 2 {digest} - -"),
+            format!("IFF 2 {digest} - 07"),
+            format!("IFF 2 {digest} - +7"),
+            format!("IFF 2 {digest} - x"),
+            // A library is a list of links.
+            format!("PASS 2 {digest} {} -", crate::content::cid(b"library", Codec::Raw)),
+            format!("PASS 2 {digest} library -"),
+            // Premises.
+            format!("PASS 2 {digest} - - -"),
+            format!("PASS 2 {digest} - - {leaf}"),
+            format!("PASS 2 {digest} - - 0:"),
+            format!("PASS 2 {digest} - - :{leaf}"),
+            format!("PASS 2 {digest} - - 9:{leaf}"),
+            format!("PASS 2 {digest} - - 00:{leaf}"),
+            format!("PASS 2 {digest} - - 0,0:{leaf}"),
+            format!("PASS 2 {digest} - - 0,:{leaf}"),
+            format!("PASS 2 {digest} - - 0:{}", crate::content::cid(b"leaf", Codec::Raw)),
+            format!("PASS 2 {digest} - -{refs}"),
+        ] {
+            assert!(Header::read(format!("pcc-proof-v1 {bad}\n").as_bytes(), code).is_err(), "{bad}");
+        }
+        for word in ["proof-v2", "pcc-proof-v2", "pcc-rule-v1", ""] {
+            assert!(Header::read(format!("{word} PASS 2 {digest} - -\n").as_bytes(), code).is_err());
+        }
+    }
+
+    #[test]
+    fn a_premise_starts_at_one_contract_of_its_parent() {
+        let paths = ["0", "0/1", "7"].map(String::from);
+        let rule = |line: &str| Rule::plain(format!("pcc-rule-v1{line}\nc True\n"));
+        assert_eq!(bind(&paths, 0, &rule("")).unwrap(), [0]);
+        assert_eq!(bind(&paths, 0, &rule(" code:7 code:0")).unwrap(), [0, 3, 1]);
+        assert_eq!(bind(&paths, 1, &rule(" code:1")).unwrap(), [1, 2]);
+        assert!(bind(&paths, 2, &rule(" code:1")).is_err() && bind(&paths, 4, &rule("")).is_err());
+        let error = bind(&paths, 0, &rule(" wallet:a address")).unwrap_err().text;
+        assert_eq!(error, "A premise is a rule without values. This one reads wallet:a address");
+        assert_eq!(subjects(&paths, &[0, 2, 1, 3], &[1, 2], &rule(" code:1")).unwrap(), [2, 1]);
+        assert!(subjects(&paths, &[0, 2, 1, 3], &[1, 3], &rule(" code:1")).is_err());
+        assert!(subjects(&paths, &[0], &[1, 2], &rule(" code:1")).is_err());
+    }
 }

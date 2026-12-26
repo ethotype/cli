@@ -298,7 +298,7 @@ fn needed(path: &Path) -> bool {
         return false;
     };
     let (folders, name) = match parts[..] {
-        ["LICENSE" | "LICENSES", ..] | ["bin", "lean" | "leanexport" | "cadical"] => return true,
+        ["LICENSE" | "LICENSES", ..] | ["bin", "lean" | "cadical"] => return true,
         ["lib", ref folders @ .., name] => (folders, name),
         _ => return false,
     };
@@ -446,7 +446,7 @@ mod tests {
             // Never write through a link, not even inside.
             &[(LINK, "x/LICENSES", "lib"), (FILE, "x/LICENSES/a", "")],
             &[(LINK, "x/LICENSES", "lib"), (FOLDER, "x/lib", ""), (FOLDER, "x/LICENSES/a", "")],
-            &[(LINK, "x/bin/lean", "leanexport"), (FILE, "x/bin/lean", "")],
+            &[(LINK, "x/bin/lean", "cadical"), (FILE, "x/bin/lean", "")],
             &[(FILE, "x/bin/lean", "a"), (FILE, "x/bin/lean", "b")],
         ] {
             let folder = TempDir::new().unwrap();
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn which_files_are_needed() {
-        let good = "LICENSE LICENSES bin/lean bin/leanexport bin/cadical lib/libc++.so.1 lib/lean/libleanshared_1.dylib \
+        let good = "LICENSE LICENSES bin/lean bin/cadical lib/libc++.so.1 lib/lean/libleanshared_1.dylib \
                     lib/lean/Init.olean lib/lean/Init/Core.ir lib/lean/Std/Data.olean.server lib/lean/Lean/CoreM.ir.sig";
         for name in good.split_whitespace() {
             assert!(needed(&Path::new("x").join(name)), "{name}");

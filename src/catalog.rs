@@ -1,7 +1,5 @@
-//! An IPFS catalog is canonical JSON. It names rules, describes them and says where to look for proofs.
-//!
-//! The first format is a plain map from names to property CIDs. A catalog that also carries descriptions
-//! or proof indexes uses the second one. Only local TOML remembers update sources.
+//! An IPFS catalog is canonical JSON. It names rules, describes them and says where to look for proofs. Only local TOML
+//! remembers update sources.
 use crate::{
     content::{self, Codec, cid, suggestion, valid, validate_name},
     domains,
@@ -44,10 +42,11 @@ fn validate_names<'a>(names: impl Iterator<Item = &'a String>) -> Result {
     let names: Vec<_> = names.collect();
     need!(!names.is_empty(), "Expected a nonempty catalog");
     names.iter().try_for_each(|name| validate_name(name))?;
-    // Every supported property CID is the same width. Measure the exact published
-    // JSON size even when authoring, before compiling a single local Lean file.
-    let widest = names.into_iter().map(|name| (name.clone(), cid(b"", Codec::Dag).into())).collect();
-    need!(json::canonical(&Value::Object(widest)).len() <= LIMIT, "Catalog exceeds 32 KiB of canonical JSON");
+    // Every property CID has the same width. Measure the published JSON even when authoring, before compiling a single
+    // local Lean file. Descriptions and indexes come on top.
+    let entries = names.into_iter().map(|name| (name.clone(), cid(b"", Codec::Dag))).collect();
+    let least = Catalog { entries, notes: BTreeMap::new(), indexes: vec![] };
+    need!(least.raw().len() <= LIMIT, "Catalog exceeds 32 KiB of canonical JSON");
     Ok(())
 }
 
@@ -95,9 +94,6 @@ impl Catalog {
     }
 
     pub fn raw(&self) -> Vec<u8> {
-        if self.notes.is_empty() && self.indexes.is_empty() {
-            return json::canonical(&json!(self.entries)).into_bytes();
-        }
         let rules = self.entries.iter().map(|(label, key)| {
             let mut rule = self.notes.get(label).cloned().unwrap_or_default();
             rule.insert("cid".into(), key.clone());
@@ -116,25 +112,20 @@ fn text(value: &Value) -> String {
 pub fn decode(raw: &[u8]) -> Result<Catalog> {
     let wrong = || invalid!("Expected a canonical Ethotype catalog");
     let object = json::parse(raw)?;
-    let object = object.as_object().ok_or_else(|| invalid!("Expected a nonempty catalog"))?;
-    let result = if object.get("format").is_some_and(|format| format == FORMAT) {
-        let rules = object.get("properties").and_then(Value::as_object).ok_or_else(wrong)?;
-        let indexes = object.get("indexes").and_then(Value::as_array).ok_or_else(wrong)?;
-        let (mut entries, mut notes) = (BTreeMap::new(), BTreeMap::new());
-        for (label, rule) in rules {
-            let rule = rule.as_object().ok_or_else(wrong)?;
-            entries.insert(label.clone(), text(rule.get("cid").ok_or_else(wrong)?));
-            let note = rule.iter().filter(|(name, _)| *name != "cid");
-            let note: Note = note.map(|(name, value)| (name.clone(), text(value))).collect();
-            if !note.is_empty() {
-                notes.insert(label.clone(), note);
-            }
+    need!(object.get("format").is_some_and(|format| format == FORMAT), "Expected a catalog in the format {FORMAT}");
+    let rules = object.get("properties").and_then(Value::as_object).ok_or_else(wrong)?;
+    let indexes = object.get("indexes").and_then(Value::as_array).ok_or_else(wrong)?;
+    let (mut entries, mut notes) = (BTreeMap::new(), BTreeMap::new());
+    for (label, rule) in rules {
+        let rule = rule.as_object().ok_or_else(wrong)?;
+        entries.insert(label.clone(), text(rule.get("cid").ok_or_else(wrong)?));
+        let note = rule.iter().filter(|(name, _)| *name != "cid");
+        let note: Note = note.map(|(name, value)| (name.clone(), text(value))).collect();
+        if !note.is_empty() {
+            notes.insert(label.clone(), note);
         }
-        Catalog::new(entries, notes, indexes.iter().map(text).collect())?
-    } else {
-        let entries = object.iter().map(|(label, key)| (label.clone(), text(key)));
-        Catalog::new(entries.collect(), BTreeMap::new(), vec![])?
-    };
+    }
+    let result = Catalog::new(entries, notes, indexes.iter().map(text).collect())?;
     if result.raw() != raw {
         return Err(wrong());
     }
@@ -336,7 +327,7 @@ mod tests {
     use super::*;
     use crate::{identity::property_id, models::Rule, world::fake::Fake};
 
-    const TERM: &str = "predicate-v1\nc Demo.Code\nc True\nl 0 1\n";
+    const TERM: &str = "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
     const DOMAIN: &str = "example.org";
 
     fn first() -> String {
@@ -355,9 +346,9 @@ mod tests {
         Catalog { entries, notes: BTreeMap::new(), indexes: vec![] }
     }
 
-    /// 255 long names and a slightly shorter one fill the JSON budget.
+    /// 239 long names and two shorter ones fill the JSON budget.
     fn full(last: usize) -> BTreeMap<String, String> {
-        let names = (0..255).map(|i| format!("x{i:062}")).chain(["y".repeat(last)]);
+        let names = (0..239).map(|i| format!("x{i:062}")).chain(["y".repeat(last), "z".repeat(32)]);
         names.map(|name| (name, first())).collect()
     }
 
@@ -375,9 +366,25 @@ mod tests {
         assert!(validate(&(0..512).map(|i| (format!("x{i}"), key.clone())).collect()).is_err());
         let raw = plain(map([("x", &key)])).raw();
         assert_eq!(decode(&raw).unwrap(), plain(map([("x", &key)])));
-        let twice = [format!("{{\"x\":\"{key}\",").as_bytes(), &raw[1..]].concat();
-        for bad in [&[&raw[..], b"\n"].concat()[..], &twice, b"[]", b"{}", b"null", b"{\"x\":1}"] {
-            assert!(decode(bad).is_err(), "{}", String::from_utf8_lossy(bad));
+        let text = String::from_utf8(raw.clone()).unwrap();
+        let expected =
+            format!("{{\"format\":\"pcc-catalog-v1\",\"indexes\":[],\"properties\":{{\"x\":{{\"cid\":\"{key}\"}}}}}}");
+        assert_eq!(text, expected);
+        let rule = format!("\"x\":{{\"cid\":\"{key}\"}}");
+        for bad in [
+            text.clone() + "\n",
+            text.replace(&rule, &format!("{rule},{rule}")),
+            text.replace(&rule, ""),
+            text.replace(&rule, "\"x\":1"),
+            text.replace(&rule, &format!("\"x\":\"{key}\"")),
+            text.replace("\"indexes\":[],", ""),
+            // Names and CIDs alone are no catalog.
+            format!("{{\"x\":\"{key}\"}}"),
+            "[]".into(),
+            "{}".into(),
+            "null".into(),
+        ] {
+            assert!(decode(bad.as_bytes()).is_err(), "{bad}");
         }
     }
 
@@ -419,8 +426,8 @@ mod tests {
         let raw = String::from_utf8(whole.raw()).unwrap();
         assert_eq!(decode(raw.as_bytes()).unwrap(), whole);
         assert!(raw.contains("\"format\":\"pcc-catalog-v1\""));
-        // A plain map stays exactly what it was, also with a rule named format.
-        for name in ["exit", "format"] {
+        // A rule can have every name, also those of the fields.
+        for name in ["exit", "format", "properties", "cid"] {
             let known = plain(map([(name, &key)]));
             assert_eq!(decode(&known.raw()).unwrap(), known);
         }
@@ -539,14 +546,14 @@ mod tests {
 
     #[test]
     fn budgets() {
-        let (exact, over) = (full(62), full(63));
+        let (exact, over) = (full(31), full(32));
         assert_eq!(plain(exact.clone()).raw().len(), LIMIT);
         assert!(validate(&exact).is_ok());
         assert!(validate(&over).unwrap_err().text.contains("32 KiB"));
         let toml = |entries: &BTreeMap<String, String>| -> String {
             entries.keys().fold("[properties]\n".into(), |text, name| text + name + " = \"Rule.lean\"\n")
         };
-        assert_eq!(table(&toml(&exact)).unwrap().len(), 256);
+        assert_eq!(table(&toml(&exact)).unwrap().len(), 241);
         assert!(table(&toml(&over)).unwrap_err().text.contains("32 KiB"));
 
         // Tracked choices can be larger than the published JSON.

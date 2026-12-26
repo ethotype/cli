@@ -1,13 +1,13 @@
 //! Layers that the kernel has replayed once, kept as compiled Lean modules for the checks that follow.
 //!
-//! A layer is a model in several parts or a library on it. Replaying the text of a real one takes most of a minute,
+//! A layer is a model or a library. Replaying the text of a real one takes most of a minute,
 //! and importing a module takes none of that. So a check that replayed a layer and ended with an answer leaves the
 //! layer behind as a module, under the CID of its list of links. That CID covers the parts and what the layer rests
 //! on, down to the model and its Lean.
 //!
 //! Lean trusts a module that it imports. The kernel does not see its declarations again. So these modules are where
 //! the compiled modules of the checker are, which are trusted in the same way: in a folder that only the user can
-//! change, apart for every Lean, every source of the checker and every set of limits. Each one has a record of its
+//! change, apart for every Lean and every source of the checker, limits included. Each one has a record of its
 //! CID and its SHA-256, and a check gets a module only if it is still what was written. That finds a damaged file
 //! and one that was moved to another layer. It finds no file that somebody wrote together with its record, and
 //! nothing could: whoever can write there can write a module. The private folder is what keeps a wrong one out.
@@ -18,7 +18,7 @@
 use super::{Limit, Log, modules};
 use crate::{
     content::{Codec, hex, sha256, valid},
-    models,
+    limits,
     sys::{self, TempDir},
 };
 use std::{
@@ -29,6 +29,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+/// The folder of the layers below that of a checker.
+const LAYERS: &str = "layers";
 /// The files of a layer in its folder.
 const MODULE: &str = "module.olean";
 const RECORD: &str = "record";
@@ -59,7 +61,7 @@ fn unkept(cid: &str) -> String {
 /// and it must not cost the answer. So two thirds of the time are left for a replay. For a wallet that is 160 of
 /// 240 seconds, which is more than the processor time that Lean may use in any check.
 fn patience(limit: Limit) -> Duration {
-    limit.left().min(Duration::from_secs(models::LIBRARY_SECONDS)) / 3
+    limit.left().min(Duration::from_secs(limits::WAIT)) / 3
 }
 
 /// How the checker gets a layer.
@@ -103,10 +105,9 @@ pub struct Staged {
     cache: Option<PathBuf>,
 }
 
-/// The folder of the layers that this checker has replayed with these limits. Other limits could refuse a layer.
+/// The folder of the layers that this checker has replayed. Another one could refuse a layer.
 fn root(checker: &Path, log: &mut Log) -> Option<PathBuf> {
-    let name = format!("layers-{}-{}-{}", models::MAX_LARGE, models::LARGE_KERNEL, models::LIBRARY_KERNEL);
-    let root = checker.join(name);
+    let root = checker.join(LAYERS);
     if !sys::present(&root) {
         // Another process may be faster.
         let _ = fs::DirBuilder::new().mode(0o700).create(&root);
@@ -188,7 +189,7 @@ fn layer_of(name: &str) -> Option<&str> {
     valid(cid, Codec::Dag).then_some(cid)
 }
 
-/// Every layer in the cache, of every checker and for every set of limits: `cache/KEY/layers-…/CID`. The cache
+/// Every layer in the cache, of every checker: `cache/KEY/layers/CID`. The cache
 /// and each folder on the way must be a plain directory of this user that nobody else can use. Anything else is
 /// not looked into, so nothing outside of these folders is ever listed here.
 fn stock(cache: &Path) -> Vec<Kept> {
@@ -198,7 +199,7 @@ fn stock(cache: &Path) -> Vec<Kept> {
     }
     let key = |name: &str| name.len() == 64 && name.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
     for (checker, _) in folders(cache, key) {
-        for (layers, _) in folders(&checker, |name| name.starts_with("layers-")) {
+        for (layers, _) in folders(&checker, |name| name == LAYERS) {
             for (folder, name) in folders(&layers, |name| layer_of(name).is_some()) {
                 let lock = layer_of(&name).map(|cid| layers.join(format!("{cid}.lock")));
                 if let (Some(lock), Some((used, size))) = (lock, state(&folder)) {
@@ -372,7 +373,6 @@ mod tests {
     const MODEL: &str = "bafyreidatr7kwzwkvuopryeylioar2ww45g3tsb3f2optln2caix7fuuiu";
     const LIBRARY: &str = "bafyreih5suffbdg5qchvbfslb7wpfwzawvk7mtwnefw3fzhp77evlsiodu";
     const UPPER: &str = "bafyreiaih2nry5w2dri2m6tmg2txgl3zd7dquv2tdzybff6vxjtim4qzai";
-    const LAYERS: &str = "layers-100663296-20000000-120000000";
 
     fn cids(all: &[&str]) -> Vec<String> {
         all.iter().map(|cid| cid.to_string()).collect()

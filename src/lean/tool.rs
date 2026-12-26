@@ -1,17 +1,16 @@
-//! The two programs that version 0.1 kept beside the Lean files, for tests and wallets that call them directly.
+//! The two programs under the commands of a wallet and an author, for tests and tools that call them directly.
 use super::{
     Limit, Log,
-    check::{self, Question},
+    check::{self, Folder, Question},
     export::{self, Own},
-    runtime::{read_bytes, read_runtime},
+    runtime::read_bytes,
 };
 use crate::{
-    composition,
     content::{Codec, valid},
     display,
-    error::Result,
-    identity, invalid,
-    models::{self, Encoding, Export, Layer, Library, Rule},
+    error::{Error, Result},
+    identity, invalid, limits,
+    models::{self, Library, Rule, Text},
     need, proving, sys, verifier,
 };
 use std::{
@@ -36,239 +35,198 @@ pub fn tool(args: &[String]) -> Option<i32> {
     }))
 }
 
-const CHECK: &str = "Usage: ethotype lean-check inspect predicate.expr [NAME] OR ethotype lean-check verify \
-                     predicate.expr runtime.hex evidence.pcc [values...]";
-const EXPORT: &str = "Usage: ethotype lean-export predicate.expr runtime.hex Proof.lean output.pcc";
+const CHECK: &str = "Usage: ethotype lean-check [--model TEXT] [--library TEXT]... and one of\n  \
+                     inspect RULE [NAME]\n  \
+                     verify RULE CONTRACT PROOF [VALUE...]\n  \
+                     validate RULE CONTRACT PROOF [PREMISE_RULE...]\n  \
+                     prepare RULE CONTRACT PROOF\n  \
+                     check FOLDER";
+const EXPORT: &str = "Usage: ethotype lean-export [--model SOURCE TEXT] [--library SOURCE TEXT]... and one of\n  \
+                      RULE CONTRACT SOURCE OUTPUT [CONTRACT_NUMBER PREMISE_RULE]...\n  \
+                      --author SOURCE OUTPUT [INPUT...]\n  \
+                      --define SOURCE OUTPUT\n  \
+                      --define-library SOURCE OUTPUT [--for RULE]... NAME...\n  \
+                      --cut TEXT FOLDER [BASE_CID]";
 
-fn read(path: &str, limit: usize) -> Result<Vec<u8>> {
-    let path = Path::new(path);
+fn read(path: impl AsRef<Path>, limit: usize) -> Result<Vec<u8>> {
+    let path = path.as_ref();
     sys::read_limited(path, limit)?
         .ok_or_else(|| invalid!("{} too large", path.file_name().unwrap_or_default().to_string_lossy()))
 }
 
-fn rule(path: &str) -> Result<Rule> {
-    Ok(Rule::plain(read(path, models::MAX_EXPR)?))
+fn text(path: impl AsRef<Path>) -> Result<Text> {
+    Text::cut(&read(path, limits::TEXT)?)
 }
 
-/// The contract that a rule is asked about. Only a rule about plain bytes can be asked about one without bytes.
-fn runtime(rule: &Rule, path: &str) -> Result<Vec<u8>> {
-    if crate::inputs::plain_bytes(rule) { read_bytes(Path::new(path)) } else { read_runtime(Path::new(path)) }
-}
-
-/// Take --model and its values from the front. The verifier runs in another folder, so the paths become absolute.
-/// --large is the same for the definitions of a model in several parts, which leave out Init and Std.
-fn model<const N: usize>(args: &[String]) -> Result<(Option<Paths<N>>, &[String])> {
-    let encoding = match args.first().map(String::as_str) {
-        Some("--model") => Encoding::V0,
-        Some("--large") => Encoding::V1,
-        _ => return Ok((None, args)),
-    };
-    if args.len() <= N + 1 {
-        return Ok((None, args));
+/// Take a flag and the paths after it from the front. Lean runs in another folder, so the paths become absolute.
+fn take<const N: usize>(args: &mut &[String], flag: &str) -> Result<Option<[PathBuf; N]>> {
+    let [first, rest @ ..] = *args else { return Ok(None) };
+    if first != flag || rest.len() < N {
+        return Ok(None);
     }
-    let (paths, rest) = args[1..].split_at(N);
-    let paths = paths.iter().map(std::path::absolute).collect::<std::io::Result<Vec<_>>>()?;
-    Ok((paths.try_into().ok().map(|paths| (paths, encoding)), rest))
+    let (paths, rest) = rest.split_at(N);
+    *args = rest;
+    Ok(paths.iter().map(std::path::absolute).collect::<std::io::Result<Vec<_>>>()?.try_into().ok())
 }
 
-/// The files of a model and how its definitions are written.
-type Paths<const N: usize> = ([PathBuf; N], Encoding);
+/// The model in the text of a file, and the libraries on it in others, from the lowest one upwards. Without --model it
+/// is the one without parts. They are cut and named as a wallet finds them in their blocks. `at` is the place of
+/// the text among the paths of a flag.
+type Layers<const N: usize> = (Option<[PathBuf; N]>, Arc<Text>, Vec<([PathBuf; N], Arc<Library>)>);
 
-/// Take each --library and its values from the front, from the lowest library upwards. They follow --large.
-fn shelves<const N: usize>(mut args: &[String]) -> Result<(Vec<[PathBuf; N]>, &[String])> {
-    let mut found = vec![];
-    while args.first().map(String::as_str) == Some("--library") && args.len() > N + 1 {
-        let (paths, rest) = args[1..].split_at(N);
-        let paths = paths.iter().map(std::path::absolute).collect::<std::io::Result<Vec<_>>>()?;
-        found.extend(<[PathBuf; N]>::try_from(paths));
-        args = rest;
-    }
-    Ok((found, args))
-}
-
-fn text(path: &Path) -> Result<Vec<u8>> {
-    sys::read_limited(path, models::MAX_LARGE)?.ok_or_else(|| invalid!("{} exceeds 96 MiB", path.display()))
-}
-
-/// The libraries in these texts, one on the other, on the model in several parts with that text. They are cut
-/// and named as a wallet finds them in their blocks.
-fn layers(definitions: Option<&Paths<1>>, texts: &[&Path]) -> Result<Vec<Layer>> {
-    if texts.is_empty() {
-        return Ok(vec![]);
-    }
-    let Some(([model], Encoding::V1)) = definitions else {
-        return Err(invalid!("A library needs a model in several parts. Name it with --large before --library"));
-    };
-    need!(texts.len() <= models::MAX_LIBRARIES, "A proof names at most {} libraries", models::MAX_LIBRARIES);
-    let (mut below, mut layers) = (identity::large_cid(&text(model)?)?, vec![]);
-    for path in texts {
-        let library = Arc::new(Library::new(&below, models::cut(&text(path)?)?)?);
+fn layers<const N: usize>(args: &mut &[String]) -> Result<Layers<N>> {
+    let named = take::<N>(args, "--model")?;
+    let model = Arc::new(named.as_ref().map_or_else(|| Ok(Text::default()), |paths| text(&paths[N - 1]))?);
+    let (mut below, mut libraries) = (identity::model_cid(&model), vec![]);
+    while let Some(paths) = take::<N>(args, "--library")? {
+        need!(libraries.len() < limits::LIBRARIES, "A proof names at most {} libraries", limits::LIBRARIES);
+        let library = Library::new(&below, text(&paths[N - 1])?)?;
         below = identity::library_cid(&library);
-        layers.push(Layer { cid: below.clone(), library });
+        libraries.push((paths, Arc::new(library)));
     }
-    Ok(layers)
+    Ok((named, model, libraries))
 }
 
-fn check(args: &[String]) -> Result<i32> {
-    let (definitions, args) = model::<1>(args)?;
-    let (libraries, args) = shelves::<1>(args)?;
-    let libraries: Vec<&Path> = libraries.iter().map(|[path]| path.as_path()).collect();
-    need!(libraries.iter().all(|path| path.is_file()), "Expected a file with the text of a library");
-    let libraries = layers(definitions.as_ref(), &libraries)?;
-    let definitions = definitions.as_ref().map(|([path], encoding)| Export { path, encoding: *encoding });
-    need!(definitions.is_none_or(|export| export.path.is_file()), "Expected a file with Lean definitions");
+fn check(mut args: &[String]) -> Result<i32> {
+    let (_, model, libraries) = layers::<1>(&mut args)?;
+    let libraries: Vec<_> = libraries.into_iter().map(|(_, library)| library).collect();
+    let rule = |path: &str| Ok::<_, Error>(Rule::new(read(path, limits::RULE)?, model.clone()));
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    need!(libraries.is_empty() || matches!(words[..], ["verify" | "validate" | "prepare", ..]), "{CHECK}");
-    let ask = |question| check::ask(question, definitions, &mut Log::Live, Limit::none());
-    let mut answer = match words[..] {
-        [action @ ("link-check" | "link-validate"), folder] => {
-            need!(definitions.is_none(), "Linked proofs use the installed definitions");
-            ask(Question::Link { action, folder: &std::path::absolute(folder)? })?
+    let (log, limit) = (&mut Log::Live, Limit::none());
+    // One proof in a folder of its own, for one row of values.
+    let single = |[path, code, proof]: [&str; 3], values: &[&str]| {
+        let mut folder = Folder::new(
+            &[read_bytes(Path::new(code))?],
+            &[values.iter().map(|value| value.to_string()).collect::<Vec<_>>()],
+        )?;
+        folder.add(&rule(path)?, &read(proof, limits::PROOF)?, &[0], &[])?;
+        Ok::<_, Error>(folder)
+    };
+    let answer = match words[..] {
+        ["inspect", path, ref name @ ..] if name.len() <= 1 => {
+            need!(libraries.is_empty(), "A rule never names a library");
+            let question = Question::Inspect { rule: &rule(path)?, name: name.first().copied() };
+            display::quoted(&check::ask(question, log, limit)?)
         }
-        ["inspect", path] => ask(Question::Inspect { rule: &rule(path)?, name: None })?,
-        ["inspect", path, name] => ask(Question::Inspect { rule: &rule(path)?, name: Some(name) })?,
-        [action @ ("verify" | "validate" | "prepare"), path, code, proof, ..]
-            if args.len() == 4 || action == "verify" && args.len() <= 12 =>
-        {
-            let rule = rule(path)?;
-            let code = runtime(&rule, code)?;
-            let proof = read(proof, composition::MAX_PROOF)?;
-            let (rule, values, libraries) = (&rule, &args[4..], &libraries[..]);
-            ask(Question::Proof { action, rule, code: &code, proof: &proof, values, libraries })?
+        ["verify", path, code, proof, ref values @ ..] if values.len() <= limits::INPUTS => {
+            let folder = single([path, code, proof], values)?;
+            check::ask(folder.question("check", &model, &libraries)?, log, limit)?
+        }
+        ["validate", path, code, proof, ref premises @ ..] if premises.len() <= limits::PREMISES => {
+            let folder = single([path, code, proof], &[])?;
+            for (at, premise) in premises.iter().enumerate() {
+                folder.premise(at, &rule(premise)?)?;
+            }
+            check::ask(folder.question("validate", &model, &libraries)?, log, limit)?
+        }
+        ["prepare", path, code, proof] => {
+            let folder = single([path, code, proof], &[])?;
+            check::ask(folder.question("prepare", &model, &libraries)?, log, limit)?
+        }
+        ["check", folder] => {
+            let folder = std::path::absolute(folder)?;
+            let question = Question::Folder { action: "check", folder: &folder, model: &model, libraries: &libraries };
+            check::ask(question, log, limit)?
         }
         _ => return Err(invalid!("{CHECK}")),
     };
-    if words[0] == "inspect" {
-        answer = display::quoted(&answer);
-    }
-    // No verdict, so stdout stays empty and the status is that of UNKNOWN.
-    need!(words[0] != "verify" || answer != check::UNCOVERED, "This proof {}", verifier::UNCOVERED);
+    // A single row without a verdict leaves stdout empty, and the status is that of UNKNOWN.
+    let verify = words[0] == "verify";
+    need!(!verify || answer != check::UNCOVERED, "This proof {}", verifier::UNCOVERED);
+    need!(!verify || answer != "UNKNOWN", "This proof has no answer for these values");
     sys::out(&format!("{answer}\n"))?;
-    Ok(i32::from(answer == "FAIL" && matches!(words[0], "verify" | "validate")))
+    Ok(match words[0] {
+        "verify" | "validate" => i32::from(answer == "FAIL"),
+        "check" => verifier::status(answer.lines().map(verifier::verdict)),
+        _ => 0,
+    })
 }
 
-fn export(args: &[String]) -> Result<i32> {
-    let (own, args) = model::<2>(args)?;
-    // The author's libraries, each as its source and its text.
-    let (libraries, args) = shelves::<2>(args)?;
-    let definitions = own.as_ref().map(|([_, definitions], encoding)| ([definitions.clone()], *encoding));
-    let texts: Vec<&Path> = libraries.iter().map(|[_, text]| text.as_path()).collect();
-    let libraries: Vec<(PathBuf, Layer)> =
-        libraries.iter().map(|[source, _]| source.clone()).zip(layers(definitions.as_ref(), &texts)?).collect();
-    let own = own.as_ref().map(|([source, definitions], encoding)| Own {
-        source,
-        definitions: Export { path: definitions, encoding: *encoding },
-        libraries: &libraries,
-    });
-    // The tables of the rules that a library is for, each after --for. Such a library has the types that these
-    // rules bring under the names of their shapes.
-    let mut rules = vec![];
-    let mut args = args;
-    while let [flag, path, rest @ ..] = args
-        && flag == "--for"
-    {
-        rules.push(path.as_str());
-        args = rest;
-    }
+fn export(mut args: &[String]) -> Result<i32> {
+    let (named, model, libraries) = layers::<2>(&mut args)?;
+    let named = named.map(|[source, _]| source);
+    let libraries: Vec<_> = libraries.into_iter().map(|([source, _], library)| (source, library)).collect();
+    let own = Own { source: named.as_deref(), model: model.clone(), libraries: &libraries };
+    let alone = own.source.is_none() && libraries.is_empty();
+    let rule = |path: &str| Ok::<_, Error>(Rule::new(read(path, limits::RULE)?, model.clone()));
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    need!(rules.is_empty() || words.first() == Some(&"--define-library"), "{EXPORT}");
-    let plain = libraries.is_empty();
     let (log, limit) = (&mut Log::Live, Limit::none());
-    let (output, data, answer, marker) = match words[..] {
-        ["--define", source, output] if own.is_none() => {
+    let (output, data, answer) = match words[..] {
+        ["--define", source, output] if alone => {
             fresh(output)?;
-            (output, export::define(Path::new(source), log, limit)?, None, false)
+            (output, export::define(Path::new(source), log, limit)?, None)
         }
-        ["--define-large", source, output] if own.is_none() => {
+        ["--define-library", source, output, ..] => {
             fresh(output)?;
-            (output, export::define_large(Path::new(source), log, limit)?, None, false)
+            // The rules that the library is for. It has the types that they bring under the names of their shapes.
+            let (mut rules, mut rest) = (vec![], &args[3..]);
+            while let Some([path]) = take(&mut rest, "--for")? {
+                rules.push(Rule::new(read(path, limits::RULE)?, model.clone()));
+            }
+            let roots: Vec<&str> = rest.iter().map(String::as_str).collect();
+            need!(!roots.is_empty() && !roots[0].starts_with("--"), "{EXPORT}");
+            (output, export::define_library(&own, Path::new(source), &roots, &rules, log, limit)?, None)
         }
-        ["--cut", definitions, folder] if own.is_none() => return cut(Path::new(definitions), Path::new(folder), None),
-        ["--cut-library", library, base, folder] if own.is_none() => {
-            return cut(Path::new(library), Path::new(folder), Some(base));
+        ["--cut", text, folder, ref base @ ..] if alone && base.len() <= 1 => {
+            return cut(Path::new(text), Path::new(folder), base.first().copied());
         }
-        ["--define-library", source, output, ref roots @ ..] if !roots.is_empty() => {
-            let Some(own) = own.filter(|own| own.definitions.encoding == Encoding::V1) else {
-                return Err(invalid!("A library needs a model in several parts. Name it with --large before this"));
-            };
-            fresh(output)?;
-            let rules = rules.iter().map(|path| rule(path)).collect::<Result<Vec<_>>>()?;
-            (output, export::define_library(own, Path::new(source), roots, &rules, log, limit)?, None, false)
-        }
-        ["--author", source, output, ..] if plain => {
+        ["--author", source, output, ..] if libraries.is_empty() => {
             fresh(output)?;
             fresh(&format!("{output}.names"))?;
-            let found = export::author(Path::new(source), &args[3..], own, log, limit)?;
+            let found = export::author(Path::new(source), &args[3..], &own, log, limit)?;
             if let Some(names) = found.names {
                 // What the author called the types that the rule brings. The rule and its CID do not cover this.
                 sys::create_new(Path::new(&format!("{output}.names")), &names)?;
             }
-            (output, found.table, Some(found.text), found.own)
+            if !found.rule.model().parts().is_empty() {
+                // The rule uses the author's model.
+                sys::create_new(Path::new(&format!("{output}.model")), b"")?;
+            }
+            (output, found.rule.to_vec(), Some(found.text))
         }
-        ["--link", path, code, source, output, ref rest @ ..]
-            if own.is_none() && !rest.is_empty() && rest.len().is_multiple_of(2) =>
+        [path, code, source, output, ref premises @ ..]
+            if !path.starts_with("--") && premises.len().is_multiple_of(2) =>
         {
             fresh(output)?;
-            let components = rest
-                .chunks(2)
-                .map(|pair| {
-                    let index = pair[0].parse().map_err(|_| invalid!("Invalid evaluator index {}", pair[0]))?;
-                    Ok((index, rule(pair[1])?))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let code = read_runtime(Path::new(code))?;
-            let (table, answer) = export::proof(&rule(path)?, &code, Path::new(source), &components, None, log, limit)?;
-            (output, table, Some(answer), false)
-        }
-        [path, code, source, output] if !path.starts_with("--") => {
-            fresh(output)?;
-            let rule = rule(path)?;
-            let code = runtime(&rule, code)?;
-            let (table, answer) = export::proof(&rule, &code, Path::new(source), &[], own, log, limit)?;
-            if let Some(text) = proving::answers(&table) {
+            let premise = |pair: &[&str]| {
+                let contract =
+                    pair[0].parse().map_err(|_| invalid!("Expected the number of a contract, not {}", pair[0]))?;
+                Ok::<_, Error>((contract, rule(pair[1])?))
+            };
+            let premises = premises.chunks(2).map(premise).collect::<Result<Vec<_>>>()?;
+            let code = read_bytes(Path::new(code))?;
+            let (table, claim) = export::proof(&rule(path)?, &code, Path::new(source), &premises, &own, log, limit)?;
+            if let Some(text) = proving::answers(&claim) {
                 sys::progress(text);
             }
-            (output, table, Some(answer), false)
+            (output, table, Some(claim))
         }
         _ => return Err(invalid!("{EXPORT}")),
     };
     sys::create_new(Path::new(output), &data)?;
-    if marker {
-        // The rule uses the author's model.
-        sys::create_new(Path::new(&format!("{output}.model")), b"")?;
-    }
     if let Some(answer) = answer {
         sys::out(&format!("{answer}\n"))?;
     }
     Ok(0)
 }
 
-/// Cut definitions from --define-large into the blocks of a model in several parts. The new folder gets the
-/// parts and the list of their links, under the names that a saved copy has for them. With base, the text is
-/// that of a library from --define-library on the model or library with this CID, and the list is library.cbor.
-fn cut(definitions: &Path, folder: &Path, base: Option<&str>) -> Result<i32> {
-    let text = sys::read_limited(definitions, models::MAX_LARGE)?.ok_or_else(|| invalid!("Oversized definitions"))?;
-    let blocks = models::cut(&text)?;
-    let (parts, blocks, list, listed, key) = match base {
+/// Cut a text into the blocks of a model, or with base into those of a library on the model or library with this CID. The
+/// new folder gets the parts and the list of their links, under the names that a saved copy has for them.
+fn cut(source: &Path, folder: &Path, base: Option<&str>) -> Result<i32> {
+    let text = text(source)?;
+    let (list, listed) = match base {
         Some(base) => {
             need!(valid(base, Codec::Dag), "Expected the CID of the model or library that this library rests on");
-            let library = Library::new(base, blocks)?;
-            let (listed, key) = (identity::library_manifest(&library), identity::library_cid(&library));
-            (library.parts().to_vec(), library.blocks().to_vec(), LIBRARY, listed, key)
+            (LIBRARY, identity::library(&Library::new(base, text.clone())?))
         }
-        None => {
-            let rule = models::pin_large("predicate-v1\n", blocks)?;
-            let model = models::select(&rule)?;
-            let (listed, key) = (identity::manifest(model), identity::model_cid(model));
-            (model.parts.clone(), model.blocks.clone(), crate::bundle::MODEL, listed, key)
-        }
+        None => (crate::bundle::MODEL, identity::model(&text)),
     };
-    std::fs::create_dir(folder).map_err(|err| crate::error::Error::file(folder, err))?;
-    for (part, block) in parts.iter().zip(&blocks) {
-        sys::create_new(&folder.join(format!("{}.zlib", part.name)), block)?;
+    std::fs::create_dir(folder).map_err(|err| Error::file(folder, err))?;
+    for (at, block) in text.blocks().iter().enumerate() {
+        sys::create_new(&folder.join(models::file(at)), block)?;
     }
     sys::create_new(&folder.join(list), &listed)?;
-    sys::out(&format!("{key}\n"))?;
+    sys::out(&format!("{}\n", crate::content::cid(&listed, Codec::Dag)))?;
     Ok(0)
 }
 
@@ -306,42 +264,58 @@ mod tests {
             "lean-check verify a b",
             "lean-check verify a b c 1 2 3 4 5 6 7 8 9",
             "lean-check validate a b c 1",
+            "lean-check validate a b",
             "lean-check prepare a b",
-            "lean-check link-check",
+            "lean-check prepare a b c d",
+            "lean-check check",
+            "lean-check check a b",
             "lean-check --model absent inspect a",
             "lean-check --model a",
             "lean-check inspect /absent",
             "lean-check verify /absent /absent /absent",
             "lean-export",
             "lean-export a b c",
+            "lean-export a b c d 0",
             "lean-export --define a",
             "lean-export --author a",
-            "lean-export --link a b c d",
-            "lean-export --link a b c d 0",
             "lean-export --define /absent /dev/null",
             "lean-export --surprise b c d",
-            // A library is on a model in several parts, which --large names first.
+            // An empty file is no text, neither of a model nor of a library.
+            "lean-check --model /dev/null verify a b c",
             "lean-check --library /dev/null verify a b c",
-            "lean-check --model /dev/null --library /dev/null verify a b c",
-            "lean-check --large /dev/null --library /absent verify a b c",
-            "lean-check --large /dev/null --library /dev/null inspect a",
-            "lean-check --large /dev/null --library /dev/null link-check a",
-            "lean-export --define-library a b",
-            "lean-export --define-library a b Root",
+            "lean-check --library /absent verify a b c",
             "lean-export --model a /dev/null --define-library a b Root",
-            "lean-export --large a /dev/null --define-library a b",
             "lean-export --library a /dev/null a b c d",
-            "lean-export --large a /dev/null --library a /dev/null --author a b",
-            "lean-export --large a /dev/null --library a /dev/null --define-large a b",
-            "lean-export --large a /dev/null --library a /dev/null --cut a b",
-            "lean-export --cut-library a b",
+            "lean-export --define-library a b",
+            "lean-export --define-library a b --for c",
             // Only a library is for the proofs of a rule.
             "lean-export --for /dev/null --author a b",
-            "lean-export --large a /dev/null --for /absent --define-library a b Root",
-            "lean-export --cut-library /absent bafyreidatr7kwzwkvuopryeylioar2ww45g3tsb3f2optln2caix7fuuiu c",
-            "lean-export --cut-library /dev/null bafyreidatr7kwzwkvuopryeylioar2ww45g3tsb3f2optln2caix7fuuiu c",
+            "lean-export --define-library a b --for /absent Root",
+            "lean-export --cut a b not-a-cid",
+            "lean-export --cut /absent c bafyreidatr7kwzwkvuopryeylioar2ww45g3tsb3f2optln2caix7fuuiu",
+            "lean-export --cut /dev/null c bafyreidatr7kwzwkvuopryeylioar2ww45g3tsb3f2optln2caix7fuuiu",
+            "lean-export --cut /dev/null c",
         ] {
             assert_eq!(run(line), Some(2), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_rule_has_no_library() {
+        let folder = crate::sys::TempDir::new().unwrap();
+        let text = folder.path().join("text");
+        std::fs::write(&text, "definitions\n").unwrap();
+        let text = text.display();
+        for line in [
+            format!("lean-check --library {text} inspect /dev/null"),
+            format!("lean-export --library a {text} --author a b"),
+            format!("lean-export --library a {text} --define a b"),
+            format!("lean-export --library a {text} --cut {text} b"),
+            // One flag for the model, before the libraries.
+            format!("lean-check --library {text} --model {text} verify a b c"),
+            format!("lean-check --model {text} --model {text} verify a b c"),
+        ] {
+            assert_eq!(run(&line), Some(2), "{line}");
         }
     }
 }

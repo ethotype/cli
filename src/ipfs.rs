@@ -3,7 +3,7 @@ use crate::{
     cache,
     content::{Codec, cid, hex, unhex, valid},
     error::{Error, Kind, Result},
-    gateway, http, invalid, json, need, sys,
+    gateway, http, invalid, json, limits, need, sys,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Map, Value, json};
@@ -14,9 +14,7 @@ use std::{
     time::Duration,
 };
 
-pub const MAX_BLOCK: usize = 1 << 20;
 const MAX_INDEXES: usize = 32;
-const MAX_ENTRIES: usize = 8192;
 
 /// Runs Kubo with these arguments and this input, for at most this many seconds.
 type Kubo<'a> = &'a dyn Fn(&[&str], &[u8], u64) -> Result<Vec<u8>>;
@@ -83,7 +81,7 @@ pub fn put(data: &[u8], codec: Codec) -> Result<String> {
 }
 
 fn put_with(data: &[u8], codec: Codec, kubo: Kubo) -> Result<String> {
-    need!(data.len() <= MAX_BLOCK, "Block exceeds 1 MiB");
+    need!(data.len() <= limits::BLOCK, "Block exceeds 1 MiB");
     let format = format!("--cid-codec={}", codec.name());
     let key = text(kubo, &["block", "put", "--pin", &format, "--mhtype=sha2-256"], data, 12)?;
     need!(key == cid(data, codec), "Kubo returned an unexpected CID");
@@ -92,7 +90,7 @@ fn put_with(data: &[u8], codec: Codec, kubo: Kubo) -> Result<String> {
 
 /// Read one raw or DAG-CBOR block and check it against its CID.
 pub fn get(key: &str, limit: usize) -> Result<Vec<u8>> {
-    let gateway = |codec, limit| Ok(gateway::read(key, Some(codec), limit)?.0);
+    let gateway = |codec, limit| gateway::read(key, Some(codec), limit);
     let folder = |codec, limit| gateway::given(key, codec, limit);
     get_with(key, limit, &folder, if use_kubo() { None } else { Some(&gateway) }, &kubo).map_err(ours)
 }
@@ -105,7 +103,7 @@ type Folder<'a> = &'a dyn Fn(Codec, usize) -> Result<Option<Vec<u8>>>;
 fn get_with(key: &str, limit: usize, folder: Folder, gateway: Option<Gateway>, kubo: Kubo) -> Result<Vec<u8>> {
     let codec = if valid(key, Codec::Dag) { Codec::Dag } else { Codec::Raw };
     need!(valid(key, codec), "Expected a raw or DAG-CBOR CIDv1 with a SHA-256 digest");
-    let limit = limit.min(MAX_BLOCK);
+    let limit = limit.min(limits::BLOCK);
     if let Some(gateway) = gateway {
         return gateway(codec, limit);
     }
@@ -113,7 +111,7 @@ fn get_with(key: &str, limit: usize, folder: Folder, gateway: Option<Gateway>, k
     if let Some(data) = folder(codec, limit)? {
         return Ok(data);
     }
-    // Read a single Bitswap block. Never traverse a caller-supplied UnixFS tree.
+    // Read a single Bitswap block. Never traverse a tree that a caller supplies.
     let data = kubo(&["block", "get", key], b"", 75)?;
     need!(data.len() <= limit && cid(&data, codec) == key, "Oversized block or content does not match CID");
     Ok(data)
@@ -133,7 +131,7 @@ fn is_name(value: &str) -> bool {
 }
 
 pub fn is_index(value: &str) -> bool {
-    valid(value, Codec::Dag) || valid(value, Codec::Pb) || is_name(value)
+    valid(value, Codec::Dag) || is_name(value)
 }
 
 /// Direct IPLD links let a mirror retain the index and proofs with one pin.
@@ -225,7 +223,7 @@ fn announce_with(
     let _lock = lock(&state()?, &name)?;
     let mut entries = entries(&name, kubo)?;
     entries.insert(key, link);
-    need!(entries.len() <= MAX_ENTRIES, "Proof index is full. Start another with ethotype init --index");
+    need!(entries.len() <= limits::ENTRIES, "Proof index is full. Start another with ethotype init --index");
     let root = snapshot(entries, kubo)?;
     publish(&label, &root, kubo)?;
     Ok(root)
@@ -272,7 +270,7 @@ fn lookup(source: &str, key: &str, kubo: Kubo) -> Result<Option<String>> {
     let mut root = source.to_string();
     if is_name(source) {
         let path = text(kubo, &["name", "resolve", "--recursive=false", "--nocache", source], b"", 15)?;
-        let hop = path.strip_prefix("/ipfs/").filter(|root| valid(root, Codec::Dag) || valid(root, Codec::Pb));
+        let hop = path.strip_prefix("/ipfs/").filter(|root| valid(root, Codec::Dag));
         let Some(hop) = hop else { return Ok(None) };
         root = hop.into();
     }
@@ -299,10 +297,7 @@ pub fn discover(
     if use_kubo() {
         return each(&sources, &|source| lookup(source, &key, &kubo), true, visit);
     }
-    let ask = |source: &str| {
-        let codec = if valid(source, Codec::Dag) { Codec::Dag } else { Codec::Pb };
-        gateway::lookup(source, (!is_name(source)).then_some(codec), &key, MAX_BLOCK)
-    };
+    let ask = |source: &str| gateway::lookup(source, is_name(source), &key);
     each(&sources, &ask, false, visit)
 }
 
@@ -391,7 +386,12 @@ mod tests {
         for (answer, limit) in [("other", 10), ("helloworld", 9), ("helloworldx", 99)] {
             assert!(!get(answer, &key, limit).0);
         }
-        for bad in [key.to_uppercase(), format!("{key}/x"), format!("{}5", &key[..58]), cid(b"", Codec::Pb)] {
+        for bad in [
+            key.to_uppercase(),
+            format!("{key}/x"),
+            format!("{}5", &key[..58]),
+            "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku".into(),
+        ] {
             assert_eq!(get("helloworld", &bad, 10), (false, vec![]));
         }
         // Without a node only the gateways are asked, with the smaller limit.
@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(put(b"data").unwrap(), key);
         assert_eq!(kubo.commands(), ["12s block put --pin --cid-codec=dag-cbor --mhtype=sha2-256 < data"]);
         assert_eq!(put(b"data").unwrap_err().text, "Kubo returned an unexpected CID");
-        assert_eq!(put(&vec![0; MAX_BLOCK + 1]).unwrap_err().text, "Block exceeds 1 MiB");
+        assert_eq!(put(&vec![0; limits::BLOCK + 1]).unwrap_err().text, "Block exceeds 1 MiB");
         assert!(publisher(false, &|_, _, _| panic!("Kubo was asked")).unwrap_err().text.contains("none is configured"));
         let down = publisher(true, &|_, _, _| Err(invalid!("connection refused"))).unwrap_err().text;
         assert_eq!(down, "The IPFS node in IPFS_PATH does not answer. Start it with ipfs daemon. connection refused");
@@ -430,13 +430,15 @@ mod tests {
 
     #[test]
     fn index_names() {
-        assert!(is_index(&name()) && is_index(&rule()) && is_index(&cid(b"directory", Codec::Pb)));
+        assert!(is_index(&name()) && is_index(&rule()));
         for bad in [
             "",
             "self",
             "/ipns/x",
             "example.org",
             &cid(b"proof", Codec::Raw),
+            // A UnixFS directory.
+            "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
             &name()[1..],
             &name().replace("aa", "aA"),
         ] {
@@ -581,8 +583,9 @@ mod tests {
             assert!(run(Some(name()), &[&keys, &path, bad]).0.unwrap_err().contains("unrelated IPNS"), "{bad}");
         }
         assert!(run(Some(name()), &[&keys, &format!("/ipfs/{proof}")]).0.unwrap_err().contains("unrelated IPNS"));
-        let full: Vec<_> =
-            (0..MAX_ENTRIES).map(|n| format!(r#""{}":{{"/":"{old}"}}"#, cid(&n.to_be_bytes(), Codec::Raw))).collect();
+        let full: Vec<_> = (0..limits::ENTRIES)
+            .map(|n| format!(r#""{}":{{"/":"{old}"}}"#, cid(&n.to_be_bytes(), Codec::Raw)))
+            .collect();
         let full = format!(r#"{{"format":"pcc-index-v1",{}}}"#, full.join(","));
         assert!(run(Some(name()), &[&keys, &path, &full]).0.unwrap_err().starts_with("Proof index is full"));
     }

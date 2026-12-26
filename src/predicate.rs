@@ -1,11 +1,16 @@
-//! Small offline evaluator. Only a trusted preparation step can supply the pin.
+//! ethotype prepare and ethotype evaluate. Lean checks once that a proof decides a rule by comparing a few values.
+//! After that a small evaluator does these comparisons, offline and without Lean. Only a trusted preparation can
+//! supply the pin. Everything of these two commands is here, apart from their lines in commands.rs, cli.rs and world.rs
+//! and from lean/PccPrepare.lean with the action `prepare` in lean/Verify.lean.
 use crate::{
+    composition::{self, Claim, Header},
     content::{Codec, cid, hex, sha256, valid},
-    error::Result,
-    inputs, json,
-    lean::runtime::MAX_RUNTIME,
-    need,
+    error::{Kind, Result},
+    identity, inputs, invalid, json,
+    lean::check::Folder,
+    limits, need,
     uint::U256,
+    verifier::{self, Ask, Evidence},
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -19,7 +24,7 @@ enum Word {
     Truth(bool),
 }
 
-/// Mirrors readProgram in lean/PccCodec.lean.
+/// Mirrors readProgram in lean/PccPrepare.lean.
 fn run(program: &str, words: &[U256]) -> Result<bool> {
     use Word::{Number, Truth};
     need!((1..=127).contains(&program.chars().count()), "Invalid predicate length");
@@ -35,18 +40,18 @@ fn run(program: &str, words: &[U256]) -> Result<bool> {
                     ('!', Number(x), Number(y)) => x != y,
                     ('&', Truth(x), Truth(y)) => x && y,
                     ('|', Truth(x), Truth(y)) => x || y,
-                    _ => return Err(crate::invalid!("Invalid operand types")),
+                    _ => return Err(invalid!("Invalid operand types")),
                 };
                 stack.truncate(stack.len() - 2);
                 Truth(result)
             }
-            _ => return Err(crate::invalid!("Invalid instruction or stack")),
+            _ => return Err(invalid!("Invalid instruction or stack")),
         };
         stack.push(next);
     }
     match stack[..] {
         [Truth(result)] => Ok(result),
-        _ => Err(crate::invalid!("Expected one Boolean")),
+        _ => Err(invalid!("Expected one Boolean")),
     }
 }
 
@@ -59,6 +64,46 @@ pub fn package(prop: &str, code: &[u8], names: &[String], proof: &[u8], program:
     run(program, &vec![U256::ZERO; names.len()])?;
     Ok(encode(&json!({"format": FORMAT, "property": prop, "runtime_sha256": hex(&sha256(code)),
                       "proof": cid(proof, Codec::Raw), "inputs": names, "program": program})))
+}
+
+/// Check the only proof of a rule with values and its extracted program once. Returns the packet for ethotype evaluate.
+pub fn prepare(prop: &str, code: &[u8], evidence: &Evidence) -> Result<Vec<u8>> {
+    let (names, program) = extract(prop, code, evidence, &mut verifier::lean)?;
+    package(prop, code, &names, &evidence.proof, &program)
+}
+
+fn extract(prop: &str, code: &[u8], evidence: &Evidence, ask: Ask) -> Result<(Vec<String>, String)> {
+    let Evidence { positions, rule, proof, .. } = evidence;
+    need!(
+        (1..=limits::CONTRACT).contains(&code.len())
+            && *positions == [0]
+            && proof.len() <= limits::BLOCK
+            && identity::property_id(rule)? == prop,
+        "Expected one proof for the selected property and contract"
+    );
+    let (paths, names) = inputs::split(&inputs::names(rule)?);
+    need!(paths.is_empty() && !names.is_empty(), "Preparation requires a single runtime and scalar inputs");
+    let raw = composition::unpack(proof)?;
+    let header = Header::read(&raw, code)?;
+    need!(
+        header.claim != Claim::If,
+        "A one-way proof cannot be prepared. It covers only some inputs, and ethotype evaluate would answer FAIL for \
+         the others. Use ethotype check instead"
+    );
+    need!(
+        header.library.is_none() && header.premises.is_empty() && evidence.libraries.is_empty(),
+        "A proof with a library or with premises cannot be prepared. Use ethotype check instead"
+    );
+    let mut folder = Folder::new(&[code.to_vec()], &[])?;
+    folder.add(rule, &raw, &[0], &[])?;
+    let answer = ask(folder.question("prepare", rule.model(), &[])?).or_else(|err| match err.kind {
+        Kind::Invalid => Ok(String::new()),
+        _ => Err(err),
+    })?;
+    let program = answer
+        .strip_prefix("PROGRAM ")
+        .ok_or_else(|| invalid!("Lean could not prepare this proof. Check the runtime and supported comparisons"))?;
+    Ok((names, program.to_string()))
 }
 
 /// PASS (true) or FAIL and the property CID. Every error means UNKNOWN.
@@ -87,19 +132,19 @@ pub fn evaluate(
         "Malformed prepared predicate"
     );
     need!(
-        (1..=MAX_RUNTIME).contains(&code.len()) && hex(&sha256(code)) == text("runtime_sha256"),
+        (1..=limits::CONTRACT).contains(&code.len()) && hex(&sha256(code)) == text("runtime_sha256"),
         "Different runtime bytecode"
     );
     let names = record.get("inputs").and_then(Value::as_array);
-    let names = names.ok_or_else(|| crate::invalid!("Expected a list of at most eight input sources"))?;
+    let names = names.ok_or_else(|| invalid!("Expected a list of at most eight input sources"))?;
     let names: Option<Vec<String>> = names.iter().map(|name| name.as_str().map(String::from)).collect();
-    let names = names.ok_or_else(|| crate::invalid!("Expected a string input source"))?;
+    let names = names.ok_or_else(|| invalid!("Expected a string input source"))?;
     inputs::header(&names)?;
     let words: Option<Vec<U256>> = names.iter().map(|name| observations.get(name).copied()).collect();
     let Some(words) = words
         .filter(|words| !words.is_empty() && words.len() == observations.len() && inputs::split(&names).0.is_empty())
     else {
-        return Err(crate::invalid!("Supply exactly the named observations from the prepared predicate"));
+        return Err(invalid!("Supply exactly the named observations from the prepared predicate"));
     };
     Ok((run(text("program"), &words)?, text("property").into()))
 }
@@ -107,7 +152,11 @@ pub fn evaluate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{identity, models::Rule};
+    use crate::{
+        lean::check::Question,
+        models::{Library, Rule, Text, deflate},
+    };
+    use std::sync::Arc;
 
     const CODE: &[u8] = b"\x00\x01";
     const PROGRAM: &str = "2z!02=1z=12=|&&";
@@ -117,7 +166,7 @@ mod tests {
     }
 
     fn prop() -> String {
-        identity::property_id(&Rule::plain(*b"predicate-v1 storage:0 storage:1 wallet:signer\n")).unwrap()
+        identity::property_id(&Rule::plain(*b"pcc-rule-v1 storage:0 storage:1 wallet:signer\n")).unwrap()
     }
 
     fn packet() -> Vec<u8> {
@@ -197,5 +246,50 @@ mod tests {
             assert!(evaluate(&packet, &pin, CODE, &observations).is_err());
         }
         assert!(evaluate(&packet, &pin, CODE, &sample).unwrap().0);
+    }
+
+    #[test]
+    fn only_a_proof_that_decides_the_rule_alone_is_prepared() {
+        let rule = Rule::plain(*b"pcc-rule-v1 storage:0\n");
+        let key = identity::property_id(&rule).unwrap();
+        let of = |header: &Header| {
+            let line = header.line(CODE) + "\n";
+            Evidence::new(vec![0], rule.clone(), deflate(line.as_bytes(), 6))
+        };
+        let good = of(&Header::new(Claim::Iff));
+        let mut ask = |question: Question| {
+            let Question::Folder { action: "prepare", folder, libraries: [], .. } = question else {
+                panic!("{question:?}")
+            };
+            assert_eq!(std::fs::read(folder.join("n0.expr")).unwrap(), *rule);
+            Ok("PROGRAM 0z=".into())
+        };
+        let found = extract(&key, CODE, &good, &mut ask).unwrap();
+        assert_eq!(found, (vec!["storage:0".to_string()], "0z=".to_string()));
+        let mut never = |question: Question| panic!("Lean ran for {question:?}");
+        let mut error = |evidence: &Evidence| {
+            let key = identity::property_id(&evidence.rule).unwrap();
+            extract(&key, CODE, evidence, &mut never).unwrap_err().text
+        };
+        // A one-way proof is prepared by nobody, and Lean is not asked.
+        let text = error(&of(&Header::new(Claim::If)));
+        assert!(text.starts_with("A one-way proof cannot be prepared.") && text.contains("ethotype check"), "{text}");
+        let library = Library::new(&identity::model_cid(rule.model()), Text::cut(b"library\n").unwrap()).unwrap();
+        let named = Header { library: Some(identity::library_cid(&library)), ..Header::new(Claim::Iff) };
+        let linked = Header { premises: vec![(vec![0], prop())], ..Header::new(Claim::Iff) };
+        let brought = Evidence { libraries: vec![Arc::new(library)], ..good.clone() };
+        for bad in [of(&named), of(&linked), brought] {
+            assert!(error(&bad).starts_with("A proof with a library or with premises cannot be prepared."));
+        }
+        // Another contract, a rule without values, and one that needs a second contract.
+        for bad in [
+            Evidence { positions: vec![1], ..good.clone() },
+            Evidence { rule: Rule::plain(*b"pcc-rule-v1\n"), ..good.clone() },
+            Evidence { rule: Rule::plain(*b"pcc-rule-v1 code:0 storage:0\n"), ..good.clone() },
+        ] {
+            error(&bad);
+        }
+        let refused = extract(&key, CODE, &good, &mut |_| Err(invalid!("x"))).unwrap_err();
+        assert!(refused.text.starts_with("Lean could not prepare this proof."));
     }
 }

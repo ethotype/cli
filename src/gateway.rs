@@ -4,7 +4,7 @@ use crate::{
     cache,
     content::{Codec, cid, link_target, valid},
     error::Result,
-    http, invalid, need, sys,
+    http, invalid, limits, need, sys,
 };
 use std::{
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
@@ -22,10 +22,8 @@ const HEAD_START: Duration = Duration::from_secs(1);
 /// Blocks that one command keeps in memory.
 const REMEMBERED: usize = 16;
 
-/// The verified bytes of a block and their codec.
-type Block = (Vec<u8>, Codec);
-/// Asks one gateway.
-type Fetch = dyn Fn(&str) -> Result<Block> + Send + Sync;
+/// Asks one gateway for the verified bytes of a block.
+type Fetch = dyn Fn(&str) -> Result<Vec<u8>> + Send + Sync;
 
 /// The value of ETHOTYPE_GATEWAYS that lets a command ask no gateway at all.
 const NONE: &str = "none";
@@ -58,7 +56,7 @@ fn origins(setting: &str) -> Result<Vec<String>> {
     Ok(hosts)
 }
 
-fn fetch(host: &str, key: &str, codec: Option<Codec>, limit: usize) -> Result<Block> {
+fn fetch(host: &str, key: &str, codec: Option<Codec>, limit: usize) -> Result<Vec<u8>> {
     let folder = if codec.is_none() { "ipns" } else { "ipfs" };
     let headers = [("Accept", "application/vnd.ipld.raw"), ("Accept-Encoding", "identity")];
     let (data, root) =
@@ -68,16 +66,13 @@ fn fetch(host: &str, key: &str, codec: Option<Codec>, limit: usize) -> Result<Bl
 
 /// A name supplies only an untrusted index hint. Never use a response header to replace an expected CID,
 /// including for the proof itself.
-fn verified(data: Vec<u8>, root: &str, key: &str, codec: Option<Codec>) -> Result<Block> {
-    let (expected, codec) = match codec {
-        Some(codec) => (key, codec),
-        None => {
-            let codec = [Codec::Dag, Codec::Pb].into_iter().find(|&codec| valid(root, codec));
-            (root, codec.ok_or_else(|| invalid!("missing index CID"))?)
-        }
-    };
+fn verified(data: Vec<u8>, root: &str, key: &str, codec: Option<Codec>) -> Result<Vec<u8>> {
+    // A name stands for an index, and that is a DAG-CBOR block.
+    let expected = if codec.is_some() { key } else { root };
+    let codec = codec.unwrap_or(Codec::Dag);
+    need!(valid(expected, codec), "missing index CID");
     need!(cid(&data, codec) == expected, "CID mismatch");
-    Ok((data, codec))
+    Ok(data)
 }
 
 /// Say it once per command. The other gateways still deliver the verdict.
@@ -92,7 +87,13 @@ fn over_limit() {
 }
 
 /// Ask gateways in order. A failed or slow one brings in the next. First verified answer wins.
-fn race(hosts: &[String], key: &str, head_start: Duration, fetch: Arc<Fetch>, over_limit: &dyn Fn()) -> Result<Block> {
+fn race(
+    hosts: &[String],
+    key: &str,
+    head_start: Duration,
+    fetch: Arc<Fetch>,
+    over_limit: &dyn Fn(),
+) -> Result<Vec<u8>> {
     let (sender, results) = mpsc::channel();
     let mut waiting = hosts.iter().enumerate();
     let (mut running, mut errors) = (0, vec![String::new(); hosts.len()]);
@@ -175,12 +176,12 @@ fn unasked(key: &str, folder: bool) -> String {
 
 /// Read one verified block. Without a codec, key is an IPNS name of an index. A block comes from the folder of
 /// ETHOTYPE_BLOCKS if it is there, and from nowhere else then.
-pub fn read(key: &str, codec: Option<Codec>, limit: usize) -> Result<(Vec<u8>, Codec)> {
+pub fn read(key: &str, codec: Option<Codec>, limit: usize) -> Result<Vec<u8>> {
     let hosts = origins(&sys::setting("GATEWAYS").unwrap_or_else(|| DEFAULT.into()))?;
     if let Some(codec) = codec
         && let Some(data) = given(key, codec, limit)?
     {
-        return Ok((data, codec));
+        return Ok(data);
     }
     let ask = || {
         // A name is in no folder.
@@ -191,7 +192,7 @@ pub fn read(key: &str, codec: Option<Codec>, limit: usize) -> Result<(Vec<u8>, C
     match codec {
         Some(codec) if sys::setting("NO_CACHE").as_deref() != Some("1") => {
             let load = || cache::load_block(key, limit);
-            Ok((cached(&MEMORY, key, codec, limit, load, |data| cache::save_block(key, data), || Ok(ask()?.0))?, codec))
+            cached(&MEMORY, key, codec, limit, load, |data| cache::save_block(key, data), ask)
         }
         _ => ask(),
     }
@@ -225,41 +226,24 @@ fn cached(
     Ok(data)
 }
 
-/// Only direct proof links in Ethotype's canonical map or a flat Kubo directory. Names and binary CIDs.
-fn records(data: &[u8], codec: Codec) -> Result<Vec<(&[u8], &[u8])>> {
-    if codec == Codec::Dag {
-        const PREFIX: &[u8] = b"\x66format\x6cpcc-index-v1";
-        const SIZE: usize = 102;
-        let count = data.len().checked_sub(PREFIX.len() + 1).map_or(0, |rest| rest / SIZE + 1);
-        let head = match count {
-            1..=23 => vec![0xa0 + count as u8],
-            24..=255 => vec![0xb8, count as u8],
-            256..=8193 => vec![0xb9, (count >> 8) as u8, count as u8],
-            _ => return Err(invalid!("Invalid proof index size")),
-        };
-        let entries = data
-            .strip_prefix(&head[..])
-            .and_then(|rest| rest.strip_prefix(PREFIX))
-            .filter(|rest| rest.len() == (count - 1) * SIZE)
-            .ok_or_else(|| invalid!("Invalid Ethotype proof index"))?;
-        return entries
-            .chunks(SIZE)
-            .map(|entry| map_entry(entry).ok_or_else(|| invalid!("Invalid proof link")))
-            .collect();
-    }
-    // The final Data field is UnixFS Directory. Sharded directories need Kubo.
-    let (mut rest, mut found) = (data, Vec::new());
-    while let Some(after) = rest.strip_prefix(b"\x12") {
-        let (&size, after) = after
-            .split_first()
-            .filter(|(size, _)| (101..=110).contains(*size))
-            .ok_or_else(|| invalid!("Unsupported UnixFS link"))?;
-        let (link, after) = after.split_at_checked(size.into()).ok_or_else(|| invalid!("Invalid UnixFS proof link"))?;
-        found.push(directory_entry(link).ok_or_else(|| invalid!("Invalid UnixFS proof link"))?);
-        rest = after;
-    }
-    need!(rest == b"\x0a\x02\x08\x01", "Expected a flat UnixFS directory");
-    Ok(found)
+/// The direct proof links in the canonical map of an index: names and binary CIDs.
+fn records(data: &[u8]) -> Result<Vec<(&[u8], &[u8])>> {
+    const PREFIX: &[u8] = b"\x66format\x6cpcc-index-v1";
+    const SIZE: usize = 102;
+    // The format is an entry of the map too.
+    let count = data.len().checked_sub(PREFIX.len() + 1).map_or(0, |rest| rest / SIZE + 1);
+    need!((1..=limits::ENTRIES + 1).contains(&count), "Invalid proof index size");
+    let head = match count {
+        ..24 => vec![0xa0 + count as u8],
+        24..256 => vec![0xb8, count as u8],
+        _ => vec![0xb9, (count >> 8) as u8, count as u8],
+    };
+    let entries = data
+        .strip_prefix(&head[..])
+        .and_then(|rest| rest.strip_prefix(PREFIX))
+        .filter(|rest| rest.len() == (count - 1) * SIZE)
+        .ok_or_else(|| invalid!("Invalid Ethotype proof index"))?;
+    entries.chunks(SIZE).map(|entry| map_entry(entry).ok_or_else(|| invalid!("Invalid proof link"))).collect()
 }
 
 /// Every key is a 59-byte CID string. Every value is a tag-42 link.
@@ -268,24 +252,15 @@ fn map_entry(entry: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((name, link.strip_prefix(b"\xd8\x2a\x58\x25\x00")?))
 }
 
-/// DAG-PB Links contain Hash, Name, and a varint Tsize.
-fn directory_entry(link: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (hash, rest) = link.strip_prefix(b"\x0a\x24")?.split_at_checked(36)?;
-    let (name, rest) = rest.strip_prefix(b"\x12\x3b")?.split_at_checked(59)?;
-    let (last, more) = rest.strip_prefix(b"\x18")?.split_last()?;
-    (*last < 0x80 && more.iter().all(|&c| c >= 0x80)).then_some((name, hash))
-}
-
-/// Find the proof for key in a proof index.
-pub fn lookup(source: &str, codec: Option<Codec>, key: &str, limit: usize) -> Result<Option<String>> {
-    let (data, codec) = read(source, codec, limit)?;
-    search(&data, codec, key)
+/// Find the proof for key in a proof index, which is a CID or a name.
+pub fn lookup(source: &str, name: bool, key: &str) -> Result<Option<String>> {
+    search(&read(source, (!name).then_some(Codec::Dag), limits::BLOCK)?, key)
 }
 
 /// Check the whole index, also after a match.
-fn search(data: &[u8], codec: Codec, key: &str) -> Result<Option<String>> {
+fn search(data: &[u8], key: &str) -> Result<Option<String>> {
     let (mut previous, mut result) = (&b""[..], None);
-    for (name, binary) in records(data, codec)? {
+    for (name, binary) in records(data)? {
         need!(
             name > previous && std::str::from_utf8(name).is_ok_and(|name| valid(name, Codec::Raw)),
             "Invalid proof index key"
@@ -316,7 +291,7 @@ mod tests {
     fn run(
         names: &[&str],
         fetch: impl Fn(&str) -> Result<Vec<u8>> + Send + Sync + 'static,
-    ) -> (Result<Block>, Vec<String>, usize) {
+    ) -> (Result<Vec<u8>>, Vec<String>, usize) {
         let (asked, order): (Sender<String>, _) = mpsc::channel();
         let key = cid(BLOCK, Codec::Raw);
         let wanted = key.clone();
@@ -344,14 +319,14 @@ mod tests {
         };
         let start = Instant::now();
         let (found, asked, _) = run(&both, slow(30_000, BLOCK));
-        assert_eq!((found.unwrap().0, asked), (BLOCK.to_vec(), hosts(&both)));
+        assert_eq!((found.unwrap(), asked), (BLOCK.to_vec(), hosts(&both)));
         assert!(start.elapsed() < Duration::from_secs(10));
         // A fast wrong answer never beats a slow right one.
         let (found, asked, _) = run(&both, slow(200, b"tampered"));
-        assert_eq!((found.unwrap().0, asked), (BLOCK.to_vec(), hosts(&both)));
+        assert_eq!((found.unwrap(), asked), (BLOCK.to_vec(), hosts(&both)));
         // The preferred gateway is the only one asked when it answers in time.
         let (found, asked, _) = run(&both, slow(0, b"tampered"));
-        assert_eq!((found.unwrap().0, asked), (BLOCK.to_vec(), hosts(&both[..1])));
+        assert_eq!((found.unwrap(), asked), (BLOCK.to_vec(), hosts(&both[..1])));
     }
 
     #[test]
@@ -374,7 +349,7 @@ mod tests {
                 OURS => Err(invalid!("{status}")),
                 _ => Ok(BLOCK.to_vec()),
             });
-            assert_eq!((found.unwrap().0, notices), (BLOCK.to_vec(), expected));
+            assert_eq!((found.unwrap(), notices), (BLOCK.to_vec(), expected));
         }
     }
 
@@ -496,9 +471,7 @@ mod tests {
 
     #[test]
     fn a_mutable_name_is_only_a_hint() {
-        for codec in [Codec::Dag, Codec::Pb] {
-            assert_eq!(verified(BLOCK.to_vec(), &cid(BLOCK, codec), "k51", None).unwrap().1, codec);
-        }
+        assert_eq!(verified(BLOCK.to_vec(), &cid(BLOCK, Codec::Dag), "k51", None).unwrap(), BLOCK);
         for (root, reason) in [
             ("", "missing index CID"),
             (&cid(BLOCK, Codec::Raw), "missing index CID"),
@@ -527,16 +500,6 @@ mod tests {
         out
     }
 
-    fn directory(entries: &[(String, Vec<u8>)], size: &[u8]) -> Vec<u8> {
-        let mut out = vec![];
-        for (key, link) in entries {
-            let entry = [&b"\x0a\x24"[..], &link[5..], b"\x12\x3b", key.as_bytes(), b"\x18", size].concat();
-            out.extend([&[0x12, entry.len() as u8][..], &entry].concat());
-        }
-        out.extend(b"\x0a\x02\x08\x01");
-        out
-    }
-
     #[test]
     fn indexes() {
         let proof = cid(b"proof", Codec::Raw);
@@ -544,16 +507,11 @@ mod tests {
         entries.sort();
         for count in [1, 22, 23, 254, 255, 256, 8192] {
             let data = index(&entries[..count]);
-            assert_eq!(search(&data, Codec::Dag, &entries[count - 1].0).unwrap(), Some(proof.clone()), "{count}");
-            assert_eq!(search(&data, Codec::Dag, &entries[count].0).unwrap(), None);
+            assert_eq!(search(&data, &entries[count - 1].0).unwrap(), Some(proof.clone()), "{count}");
+            assert_eq!(search(&data, &entries[count].0).unwrap(), None);
         }
-        assert_eq!(search(&index(&[]), Codec::Dag, &proof).unwrap(), None);
-        assert_eq!(search(&index(&entries), Codec::Dag, &proof).unwrap_err().text, "Invalid proof index size");
-        for size in [&b"\x05"[..], b"\x80\x01", b"\xff\xff\xff\xff\x01"] {
-            let data = directory(&entries[..3], size);
-            assert_eq!(search(&data, Codec::Pb, &entries[1].0).unwrap(), Some(proof.clone()));
-        }
-        assert_eq!(search(&directory(&[], b""), Codec::Pb, &proof).unwrap(), None);
+        assert_eq!(search(&index(&[]), &proof).unwrap(), None);
+        assert_eq!(search(&index(&entries), &proof).unwrap_err().text, "Invalid proof index size");
     }
 
     #[test]
@@ -561,7 +519,7 @@ mod tests {
         let (key, proof) = (cid(b"key", Codec::Raw), cid(b"proof", Codec::Raw));
         let entry = |key: &str, target: &str| (key.to_string(), link(target));
         let good = index(&[entry(&key, &proof)]);
-        assert!(search(&good, Codec::Dag, &key).is_ok());
+        assert!(search(&good, &key).is_ok());
         let mut wrong_count = good.clone();
         wrong_count[0] = 0xa3;
         let mut wrong_tag = good.clone();
@@ -581,23 +539,15 @@ mod tests {
             vec![],
             vec![0xa1],
         ] {
-            assert!(search(&bad, Codec::Dag, &key).is_err());
+            assert!(search(&bad, &key).is_err());
         }
-        let good = directory(&[entry(&key, &proof)], b"\x05");
         for cut in 0..good.len() {
-            assert!(search(&good[..cut], Codec::Pb, &key).is_err());
+            assert!(search(&good[..cut], &key).is_err());
         }
-        for bad in [
-            [&good[..], b"x"].concat(),
-            directory(&[entry(&key, &proof)], b""),
-            directory(&[entry(&key, &proof)], b"\x05\x05"),
-            directory(&[entry(&key, &proof)], b"\x80"),
-            directory(&[entry(&key, &proof)], &[0x80; 11]),
-            directory(&[entry(&key, &proof), entry(&key, &proof)], b"\x05"),
-            replaced(&good, b"\x08\x01", b"\x08\x02"),
-        ] {
-            assert!(search(&bad, Codec::Pb, &key).is_err());
-        }
+        // A UnixFS directory with one file, which another tool would write for such an index.
+        let entry = [b"\x0a\x24", &link(&proof)[5..], b"\x12\x3b", key.as_bytes(), b"\x18\x05"].concat();
+        let directory = [&[0x12, entry.len() as u8], &entry[..], b"\x0a\x02\x08\x01"].concat();
+        assert!(search(&directory, &key).is_err());
     }
 
     fn replaced(data: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {

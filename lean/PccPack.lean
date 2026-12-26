@@ -4,7 +4,7 @@ import Lean.Environment
 import Lean.Util.Sorry
 
 namespace PCC.Producer
-/- Offline producer. Close the predicate or proof, inline every
+/- Offline producer. Close the rule or proof, inline every
    producer-only definition and lemma, and preserve sharing via back references.
    Binder names and pretty-printing metadata have no kernel significance. -/
 open Lean
@@ -58,20 +58,17 @@ def spelled (base producer : Environment) (n : Name) : Pack (Option Name) := do
     | throw <| IO.userError s!"{n} belongs to a type that the model lacks and that the rule does not bring"
   return some name
 
-/-- `runtime` is the contract of a proof: the number that holds its bytes, or the ByteArray of a rule about
-    plain bytes. A table names it with the row `r` and does not spell it out. -/
-partial def pack (base producer : Environment) (runtime : Option Expr) (e : Expr) : Pack Nat := do
+/-- Write a term of a proof. A table names the contract with the row `r` and does not spell it out. -/
+partial def pack (base producer : Environment) (contract : Expr) (e : Expr) : Pack Nat := do
   if let some i := (← get).ids[e]? then return i
-  let sub := pack base producer runtime
+  let sub := pack base producer contract
   let row ← match e with
-    | .app f x => if runtime == some e then pure "r" else pure s!"a {← sub f} {← sub x}"
+    | .app f x => if e == contract then pure "r" else pure s!"a {← sub f} {← sub x}"
     | .lam _ t b _ => pure s!"l {← sub t} {← sub b}"
     | .forallE _ t b _ => pure s!"p {← sub t} {← sub b}"
     | .letE _ t v b _ => pure s!"d {← sub t} {← sub v} {← sub b}"
     | .bvar i => pure s!"b {i}"
-    | .lit (.natVal n) =>
-      -- Keep small constants literal even if they coincide with the runtime.
-      if n > 255 && runtime == some e then pure "r" else pure s!"n {n}"
+    | .lit (.natVal n) => pure s!"n {n}"
     | .proj n i x =>
       let some n ← spelled base producer n | throw <| IO.userError s!"missing {n}"
       pure s!"j {n.toString false} {i} {← sub x}"
@@ -90,7 +87,7 @@ partial def pack (base producer : Environment) (runtime : Option Expr) (e : Expr
         let body := body.instantiateLevelParams info.levelParams us
         -- Keep the statement of a lemma in a proof. Without it the kernel has to infer it again,
         -- which can take longer than its limit.
-        let body := if runtime.isSome && info matches .thmInfo .. then
+        let body := if info matches .thmInfo .. then
           mkApp2 (mkConst ``id [.zero]) (info.type.instantiateLevelParams info.levelParams us) body else body
         let i ← sub body
         modify fun t => {t with ids := t.ids.insert e i}
@@ -226,21 +223,10 @@ partial def canonical (base producer : Environment) (n : Name) : Shape Name := d
 
 end
 
-/-- The rows `t` of a rule that brings these types, and the names of everything that the checker then has
-    from them. `kernel` says whether the checker's kernel accepts them on the model. -/
-def bringRows (base producer : Environment) (kernel : Kernel.Environment) (shapes : Shapes) : Pack Unit := do
-  let mut kernel := kernel
-  for types in shapes.brought do
-    let (next, infos) ← match PCC.bring kernel types with
-      | .ok found => pure found
-      | .error reason => throw <| IO.userError s!"The checker would refuse a type of this rule: {reason}"
-    kernel := next
-    modify fun t => { t with known := infos.foldl (·.insert ·.name) t.known }
-    let mut row := s!"t {types.params}"
-    for type in types.types, i in List.range types.types.length do
-      let digits := ((type.name.toString false).drop "Rule.t".length).toString
-      row := row ++ (if i == 0 then " " else " / ") ++ s!"{digits} {← pack base producer none type.type}"
-      for ctor in type.ctors do row := row ++ s!" {← pack base producer none ctor.type}"
-    modify fun t => { t with rows := t.rows.push row }
+/-- What a rule of the author is for the checker: the types that it brings, and its term. Definitions of the author are
+    written out in both, and nothing of them is in the table but what they say. -/
+def closed (base producer : Environment) (rule : Name) : IO (Shapes × Expr) := do
+  let ((body, _), shapes) ← ((canon base producer [] (mkConst rule)).run {}).run {}
+  return (shapes, body)
 
 end PCC.Producer

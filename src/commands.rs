@@ -213,7 +213,7 @@ pub static COMMANDS: [Command; 20] = [
                       [--out DIR | --raw | --definitions | --predicate]
                       PROPERTY"],
         about: "Create a new directory with statement.txt, ethotype.toml and checked rule data. \
-                Bytecode and proofs are separate. A raw block CID or an export flag selects \
+                Contracts and proofs are separate. A raw block CID or an export flag selects \
                 one block instead. Redirect stdout to save its bytes.",
         args: &[
             place("PROPERTY", concat!(property!(), ", or a raw block CID")),
@@ -254,7 +254,6 @@ pub static COMMANDS: [Command; 20] = [
             place("inputs", "").optional().takes(Takes::Several).hidden(),
             flag("--local", "Check all rules in ethotype.toml").exclusive(),
             option("--catalog", "CID", "Check every rule in a fixed catalog").exclusive(),
-            option("--runtime", "FILE", "").hidden(), // The way to name a file in 0.1.0.
             option("--proof", "CID_OR_FILE", "Use only this proof, for one property"),
             flag("--json", "Write one JSON verdict to stdout for one property and one target"),
             option("--input", "NAME=VALUE", "Public input in decimal or 0x hex. Repeat for distinct names")
@@ -352,10 +351,10 @@ pub static COMMANDS: [Command; 20] = [
     },
     Command {
         name: "env",
-        summary: "Run Lean with the models",
+        summary: "Run Lean with the model of this project",
         usage: &["[-h] {lean} FILE.lean"],
         about: "Run one trusted local Lean file offline with the pinned toolchain and \
-                Bytecode, ExitModel and the model of this project available. Lean code can have side effects.",
+                the model of this project available. Lean code can have side effects.",
         args: &[Arg { value: "{lean}", ..place("tool", "") }, place("FILE.lean", "Trusted local source")],
         examples: "ethotype env lean SizeLimit.lean",
         ..EMPTY

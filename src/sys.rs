@@ -61,13 +61,9 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
 }
 
-/// A setting of Ethotype. Its name from the PCC preview still works, because ignoring that could send a
-/// private lookup to public gateways.
+/// A setting of Ethotype.
 pub fn setting(name: &str) -> Option<String> {
-    ["ETHOTYPE_", "PCC_"]
-        .iter()
-        .find_map(|prefix| std::env::var_os(format!("{prefix}{name}")))
-        .map(|value| value.to_string_lossy().into_owned())
+    std::env::var_os(format!("ETHOTYPE_{name}")).map(|value| value.to_string_lossy().into_owned())
 }
 
 /// Where private folders belong. Whoever can rename one could give Lean other files.

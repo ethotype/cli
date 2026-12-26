@@ -8,10 +8,11 @@ use crate::{
     ipfs, lean, library,
     models::Rule,
     notices::{self, Answer, Source},
+    predicate,
     project::{self, Terms},
     property_dag, proving, sys, toolchain,
     uint::U256,
-    verifier::{self, Claim},
+    verifier::{self, Evidence, Verdict},
 };
 use std::{
     path::{Path, PathBuf},
@@ -132,12 +133,12 @@ pub trait World {
         proving::saved(reference, code)
     }
 
-    fn verify(&self, prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], claims: &[Claim]) -> Result<verifier::Answer> {
-        verifier::verify(prop, codes, rows, claims)
+    fn verify(&self, prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], evidence: &[Evidence]) -> Result<Vec<Verdict>> {
+        verifier::verify(prop, codes, rows, evidence)
     }
 
-    fn prepare(&self, prop: &str, code: &[u8], claim: &Claim) -> Result<Vec<u8>> {
-        verifier::prepare(prop, code, claim)
+    fn prepare(&self, prop: &str, code: &[u8], evidence: &Evidence) -> Result<Vec<u8>> {
+        predicate::prepare(prop, code, evidence)
     }
 
     /// Whether a person reads the output.
@@ -180,8 +181,8 @@ pub mod fake {
         sync::mpsc::{self, Sender},
     };
 
-    /// What verify was asked: the property, the codes, the rows and the claims.
-    pub type Asked = (String, Vec<Vec<u8>>, Vec<Vec<U256>>, Vec<Claim>);
+    /// What verify was asked: the property, the codes, the rows and the evidence.
+    pub type Asked = (String, Vec<Vec<u8>>, Vec<Vec<U256>>, Vec<Evidence>);
 
     /// An empty folder of its own.
     pub struct Folder(sys::TempDir);
@@ -246,7 +247,9 @@ pub mod fake {
         pub open: RefCell<Vec<Sender<Answer>>>,
         /// The Unix time of this machine.
         pub clock: Cell<u64>,
-        /// One verdict for each call of verify. Then it is unknown.
+        /// The verdicts of the next calls of verify, one for each row.
+        pub rows: RefCell<VecDeque<Vec<Verdict>>>,
+        /// After them one verdict for all rows of each call. Then it is unknown.
         pub verdicts: RefCell<VecDeque<Verdict>>,
         pub verified: RefCell<Vec<Asked>>,
         /// Every request that would leave this program, in order.
@@ -270,6 +273,7 @@ pub mod fake {
 
         /// A published rule. Returns its property CID.
         pub fn publish(&self, rule: &Rule) -> String {
+            property_dag::publish_models(&|data, codec| Ok(self.block(data, codec)), &[&**rule.model()]).unwrap();
             self.block(rule, Codec::Raw);
             self.block(&identity::predicate(rule).unwrap(), Codec::Dag)
         }
@@ -496,21 +500,20 @@ pub mod fake {
             prop: &str,
             codes: &[Vec<u8>],
             rows: &[Vec<U256>],
-            claims: &[Claim],
-        ) -> Result<verifier::Answer> {
-            self.verified.borrow_mut().push((prop.into(), codes.into(), rows.into(), claims.into()));
+            evidence: &[Evidence],
+        ) -> Result<Vec<Verdict>> {
+            self.verified.borrow_mut().push((prop.into(), codes.into(), rows.into(), evidence.into()));
+            if let Some(found) = self.rows.borrow_mut().pop_front() {
+                return Ok(found);
+            }
             let verdict = self.verdicts.borrow_mut().pop_front().unwrap_or(Verdict::Unknown);
-            // A one-way proof is unknown here because it does not cover the values, and any other one is refused.
-            // As in the real verifier, one proof that is not linked answers one row of values.
-            let one_way = claims.last().and_then(|claim| composition::unpack(&claim.proof).ok());
-            let one_way = rows.len() == 1 && one_way.is_some_and(|raw| composition::one_way(&raw));
-            let uncovered = verdict == Verdict::Unknown && one_way;
-            Ok(verifier::Answer { verdicts: vec![verdict; rows.len()], uncovered })
+            Ok(vec![verdict; rows.len()])
         }
 
-        fn prepare(&self, _: &str, _: &[u8], claim: &Claim) -> Result<Vec<u8>> {
+        fn prepare(&self, _: &str, _: &[u8], evidence: &Evidence) -> Result<Vec<u8>> {
             self.call("prepare".into());
-            if claim.proof == b"good" { Ok(b"packet".into()) } else { Err(invalid!("Lean refused")) }
+            let good = composition::unpack(&evidence.proof).is_ok_and(|raw| raw.ends_with(b"\ngood\n"));
+            if good { Ok(b"packet".into()) } else { Err(invalid!("Lean refused")) }
         }
 
         fn terminal(&self) -> bool {
