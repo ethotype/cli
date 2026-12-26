@@ -82,7 +82,7 @@ private def installed (definitions : Option PCC.Model.Source) (producer : Enviro
   let differs := fun (reason : String) =>
     IO.userError s!"The Lean source of the model differs from the definitions that the rule pins. {reason}"
   if source.large.isSome then
-    let own := fun found => PCC.renamed (PCC.ownTypes producer (fun _ => false) (brought ++ found)).1
+    let own := fun loaded found => PCC.renamed (PCC.ownTypes producer loaded (brought ++ found)).1
     let (env, found) ← source.stackWith producer.toKernelEnv (some own)
     return (Environment.ofKernelEnv env, found)
   try discard <| PCC.Model.load producer.toKernelEnv path
@@ -167,7 +167,7 @@ private def produce (own : Option PCC.Model.Source) (args : List String) : IO Un
       match PCC.bring kernel types with
       | .ok (next, infos) => (kernel, known) := (next, infos.foldl (·.insert ·.name) known)
       | .error reason => throw <| IO.userError s!"invalid type of the rule: {reason}"
-  let start := { shaped := (PCC.ownTypes env base.contains (brought ++ lower)).1, known }
+  let start := { shaped := (PCC.ownTypes env base.toKernelEnv (brought ++ lower)).1, known }
   discard <| write base env header proof path (some subject) (inputs.count > 0) refs start
 
 def main (args : List String) : IO Unit := do
