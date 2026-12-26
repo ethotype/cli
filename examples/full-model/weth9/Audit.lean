@@ -11,7 +11,7 @@ when it fails.
 -- `lift_prefix_spine` names `node_prefix_spine` only inside its proof.
 #audit Weth9.cert_check Weth9.lifted Weth9.lifted_prefix through Blanc.Lift.node_prefix_spine
 
--- The theorem. `Quiet.quiet_of_spine` names `lift_prefix_spine` only inside its proof.
+-- The theorem. `Weth9.from_start` names `lift_prefix_spine` only inside its proof.
 #audit Weth9.quiet_transfer through Blanc.Lift.node_prefix_spine
 
 -- The rule: what its statement refers to, and what its module imports.

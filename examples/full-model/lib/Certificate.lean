@@ -1,24 +1,26 @@
 import lib.OwnChain
+import lib.Region
 import Jaune.FrameRun.Entered
 import Blanc.Lift.SpinePrefixStep
-import Blanc.Lift.SpineAll
-import Blanc.Lift.NodeKinds
+import Blanc.Chain.StepRecords
 
 /-!
-# From a checked certificate to quiet-transfer
+# From a checked certificate to the steps of a frame
 
 For bytes whose lifting certificate Lean's kernel has checked, Blanc gives every execution
 from the first instruction as a walk through the trees of the certificate, whatever the
-outcome: `lift_prefix_spine`. What is left to prove for a token is that this walk passes no
-call instruction on the two selectors.
+outcome: `lift_prefix_spine`. This file is about one property of such a walk, `Quiet.Chain`:
+from this point to the end of the frame, no instruction of the frame's own chain is a call, a
+creation or a SELFDESTRUCT. Blanc's walking lemmas (`Blanc/Lift/SpinePrefixStep.lean`) take it
+backwards over every other instruction, and `Quiet.Chain.of_region` gives it for a region of the
+certificate that holds none of the seven.
 
-`Quiet.Spine` is the property that the walk carries: from this point to the end of the frame,
-no step of the frame's own chain starts a message. Blanc's walking lemmas
-(`Blanc/Lift/SpinePrefixStep.lean`) take it backwards over every instruction that is not of
-the call family, and `Quiet.Spine.of_tree` gives it for a whole region of the certificate
-that holds no call instruction.
+Two facts about the whole frame follow from it:
 
-Nothing here mentions a token.
+* `Quiet.no_calls`: no point of the execution starts a message. This is quiet-transfer.
+* `Quiet.same_deletions`: the frame has marked no account for removal.
+
+Nothing here mentions a contract.
 -/
 
 open Jaune Blanc.Lift
@@ -40,76 +42,96 @@ theorem Jaune.Frame.start_of_enter {frame : Frame} {start : Frame.Running}
 
 namespace Quiet
 
-/-- From this point to the end of its frame, no step of the frame's own chain starts a
-message. The second argument is where a walk through a tree comes out. It is not used. -/
-def Spine (nd : Frame.Run.Node) (_ : Option Frame.Run.Node) : Prop :=
-  SpineAll (fun n => ¬ QuietTransfer.Calls n) nd
-
-/-- The instructions that start no message: all but the six of the call family. -/
-def noMessage : Option Op → Bool
-  | some (.next (.message _)) => false
+/-- All instructions but the six that start a message and SELFDESTRUCT. -/
+def plain : Option Op → Bool
+  | some (.next (.message _)) | some (.halt .selfdestruct) => false
   | _ => true
 
-/-- A step whose instruction is not of the call family starts no message. -/
-theorem noCall_of_noMessage {n : Frame.Run.Node}
-    (plain : noMessage (n.start.context.code.getOp n.start.pc) = true) :
-    ¬ QuietTransfer.Calls n := by
-  rintro ⟨child, pending, pc, spawned⟩
-  obtain ⟨x, op⟩ := step_spawn_getOp spawned
-  rw [op] at plain
-  cases plain
+/-- From this point to the end of its frame, every instruction of the frame's own chain is
+plain. The second argument is where a walk through a tree comes out. It is not used. -/
+def Chain (nd : Frame.Run.Node) (_ : Option Frame.Run.Node) : Prop :=
+  ∀ x ∈ Frame.Run.spine nd.run, plain (Region.op x) = true
 
-theorem noMessage_of_quiet {op : Op} (quiet : OpQuiet (some op) = true) :
-    noMessage (some op) = true := by
-  unfold noMessage
-  split
-  · rename_i eq
-    rw [eq] at quiet
-    cases quiet
-  · rfl
+theorem Chain.cons {nd nx : Frame.Run.Node} {out out' : Option Frame.Run.Node}
+    (here : plain (Region.op nd) = true) (next : nd.parentNext = some nx) (rest : Chain nx out) :
+    Chain nd out' := by
+  intro x listed
+  rw [spine_of_parentNext_some next] at listed
+  rcases List.mem_cons.mp listed with rfl | listed
+  · exact here
+  · exact rest x listed
 
-instance : SpineStep Spine where
-  step hop quiet _ next rest :=
-    SpineAll.cons next (noCall_of_noMessage ((congrArg noMessage hop).trans (noMessage_of_quiet quiet))) rest
+theorem Chain.last {nd : Frame.Run.Node} {out : Option Frame.Run.Node}
+    (here : plain (Region.op nd) = true) (last : nd.parentNext = none) : Chain nd out := by
+  intro x listed
+  rw [spine_of_parentNext_none last] at listed
+  cases List.mem_singleton.mp listed
+  exact here
 
-instance : SpineCut Spine where
-  cut hop quiet _ last :=
-    SpineAll.last last (noCall_of_noMessage ((congrArg noMessage hop).trans (noMessage_of_quiet quiet)))
+theorem plain_of_quiet {o : Option Op} (quiet : OpQuiet o = true) : plain o = true := by
+  unfold OpQuiet at quiet
+  unfold plain
+  split <;> simp_all
 
-variable {c : Cert} {nd : Frame.Run.Node}
+instance : SpineStep Chain where
+  step hop quiet _ next rest := 
+    Chain.cons ((congrArg plain hop).trans (plain_of_quiet quiet)) next rest
 
-/-- A walk through a tree that holds no call instruction, and that refers only to entries
-of `mask`, which hold none either and refer only to each other. -/
-theorem Spine.of_tree {mask : List Bool} {f : SFunc}
-    (closed : entriesOpsOk noMessage c.prog mask = true)
-    (run : SFunc.RunPrefix c nd f none) (free : f.opsOk noMessage mask = true) :
-    Spine nd none :=
-  run.spineAll_of_tree (inv := fun _ => True) closed (fun _ _ ok => noCall_of_noMessage ok)
-    (fun _ _ _ _ _ => trivial) free trivial fun _ eq => by cases eq
+instance : SpineCut Chain where
+  cut hop quiet _ last := 
+    Chain.last ((congrArg plain hop).trans (plain_of_quiet quiet)) last
 
-/-- A walk that has come to a halting instruction: it is the last step of the frame, and it
-starts no message. -/
-theorem Spine.halt {l : HaltOp} (run : SFunc.RunPrefix c nd (.last l) none) : Spine nd none :=
-  SpineAll.halt run (noCall_of_noMessage (by rw [run.headOp_eq]; rfl))
+/-- A walk through a tree of a region that holds plain instructions only. -/
+theorem Chain.of_region {c : Cert} {entries : List Nat} {f : SFunc} {nd : Frame.Run.Node}
+    (all : Region.closed plain c entries = true) (free : Region.admits plain entries f = true)
+    (run : SFunc.RunPrefix c nd f none) : Chain nd none :=
+  Region.walk (R := fun x => Chain x none) all (fun _ _ => Chain.cons) (fun _ => Chain.last)
+    run free fun _ h => by cases h
 
-/-- Take bytes with a checked certificate and a frame that the machine starts to run for
-them, with any outcome. If the walk from the first tree of the certificate, with an empty
-stack and no memory, passes no call instruction, then no point of the execution starts a
-message. -/
-theorem quiet_of_spine {code : ByteArray} {c : Cert} (check : Cert.check code c = true)
-    {frame : Frame} {start : Frame.Running} {out : Except Fault Frame.Exit}
-    (run : Frame.Run start (.exit out)) (entered : enter frame = .run start)
-    (image : start.context.code = code)
-    (walk : ∀ f, c.prog[0]? = some f → SFunc.RunPrefix c ⟨start, out, run⟩ f none →
-      (⟨start, out, run⟩ : Frame.Run.Node).start.state.stack = [] →
-      (⟨start, out, run⟩ : Frame.Run.Node).start.state.memory.ByteEq .empty →
-      Spine ⟨start, out, run⟩ none) :
+/-- No point of an execution with a plain chain starts a message. -/
+theorem no_calls {start : Frame.Running} {out : Except Fault Frame.Exit}
+    (run : Frame.Run start (.exit out)) (chain : Chain ⟨start, out, run⟩ none) :
     ∀ n ∈ Frame.Run.rawNodes run, ¬ QuietTransfer.Calls n := by
-  obtain ⟨pc, -, stack, memory⟩ := Frame.start_of_enter entered
-  obtain ⟨f, first, tree⟩ := lift_prefix_spine check image pc run
-  exact QuietTransfer.quiet_of_own_chain run
-    (walk f first tree stack (by rw [memory]; exact fun _ => rfl))
+  refine QuietTransfer.quiet_of_own_chain run fun x listed => ?_
+  rintro ⟨child, pending, pc, spawned⟩
+  obtain ⟨m, op⟩ := step_spawn_getOp spawned
+  have here := chain x listed
+  rw [show Region.op x = _ from op] at here
+  cases here
 
-#print axioms quiet_of_spine
+/-- A frame with a plain chain that ends without an error has marked no account for removal. The
+rules of the fork have no state gas: that is so on every fork before Amsterdam. -/
+theorem same_deletions {start : Frame.Running} {output : Bytes} {post : Frame.State}
+    (run : Frame.Run start (.exit (.ok (.finished output post))))
+    (gas : start.context.block.rules.stateGas = none)
+    (chain : Chain ⟨start, _, run⟩ none) :
+    post.selfDestructs = start.state.selfDestructs := by
+  have here := chain ⟨start, _, run⟩ (spine_self_mem _)
+  have no_spawn {child pending pc} (spawned : step start = .ok (.spawn child pending pc)) :
+      False := by
+    obtain ⟨m, op⟩ := step_spawn_getOp spawned
+    rw [show Region.op ⟨start, _, run⟩ = _ from op] at here
+    cases here
+  cases run with
+  | halt ends =>
+    rcases Blanc.Chain.step_records gas ends with same | ⟨-, ⟨-, _, _, h, -⟩ | ⟨op, -⟩⟩
+    · exact Blanc.Chain.SameRecords.selfDestructs same
+    · cases h
+    · rw [show Region.op ⟨start, _, .halt ends⟩ = _ from op] at here
+      cases here
+  | next goes rest =>
+    refine (same_deletions rest gas fun x listed => chain x ?_).trans ?_
+    · rw [Frame.Run.spine]
+      exact List.mem_cons_of_mem _ listed
+    · rcases Blanc.Chain.step_records gas goes with same | ⟨-, ⟨-, _, _, h, same, -⟩ | ⟨-, _, -, -, h⟩⟩
+      · exact Blanc.Chain.SameRecords.selfDestructs same
+      · cases h
+        exact same
+      · cases h
+  | callDone spawned | callRan spawned | callDoneEnd spawned | callRanEnd spawned =>
+    exact (no_spawn spawned).elim
+
+#print axioms no_calls
+#print axioms same_deletions
 
 end Quiet

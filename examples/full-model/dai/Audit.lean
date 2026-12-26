@@ -11,7 +11,7 @@ it fails.
 -- `lift_prefix_spine` names `node_prefix_spine` only inside its proof.
 #audit Dai.cert_check Dai.lifted Dai.lifted_prefix through Blanc.Lift.node_prefix_spine
 
--- The theorem. `Quiet.quiet_of_spine` names `lift_prefix_spine` only inside its proof.
+-- The theorem. `Dai.from_start` names `lift_prefix_spine` only inside its proof.
 #audit Dai.quiet_transfer through Blanc.Lift.node_prefix_spine
 
 #imports dai.QuietTransfer

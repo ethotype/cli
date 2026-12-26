@@ -1,6 +1,7 @@
 import dai.Check
 import lib.Certificate
-import lib.Search
+import lib.Selector
+import lib.Route
 
 /-!
 # DAI satisfies quiet-transfer
@@ -8,7 +9,7 @@ import lib.Search
 `Dai.quiet_transfer : QuietTransfer Dai.code`, for the 7,904 bytes in `dai/Code.lean`.
 
 The certificate in `dai/Cert.lean` gives the bytes as 60 trees. Lean's kernel has checked it.
-The first tree, the dispatcher, has the shape that Blanc's `BinaryDispatch` knows:
+The proof walks the first tree, the dispatcher:
 
 1. Eight instructions up to the branch on the ether of the message. DAI takes no ether: with
    a value that is not zero the dispatcher goes on in three instructions that end with REVERT.
@@ -21,79 +22,112 @@ The first tree, the dispatcher, has the shape that Blanc's `BinaryDispatch` know
    to 34, 4, 5, 36 and 37. None of these holds a call instruction. The one call instruction
    of DAI, a STATICCALL of the precompiled contract for signatures, is in entry 18, the body of
    `permit`. Only entry 45, the wrapper of `permit`, refers to it.
+
+`Dai.dispatch` is the walk through 1 to 4 for any property that Blanc's walking lemmas carry.
+The proof of exact-transfer uses it again.
 -/
 
 open Jaune Blanc.Lift
 
 namespace Dai
 
-open PccDai (cert t_0000_c0 t_002b_c0 t_00b8_c0)
+open PccDai (cert t_0000_c0 t_000c_c0 t_0010_c0 t_001a_c0 t_0142_c0)
 
 /-- The certificate fits the bytes. Lean's kernel decides this in `dai/Check.lean`. -/
 theorem cert_fits : Cert.check Dai.code cert = true := PccDai.cert_check
 
 /-! ## What the kernel computes from the certificate -/
 
-/-- The binary search of the dispatcher: what follows the four instructions that compute the
-selector word. -/
-def search : SFunc :=
-  .next (.plain (.dup 0)) (.next (.push [0x7e, 0xce, 0xbe, 0x00] (by decide)) (.next (.plain .gt)
-    (.next (.push [0x00, 0xb8] (by decide)) (.branch t_002b_c0 t_00b8_c0))))
-
-/-- The first tree is the head of solc's dispatcher with that search. -/
-theorem first : t_0000_c0 = BinaryDispatch.entry [0x01, 0x42] (by decide) search := rfl
-
-/-- Entry 16 is where the search sends a selector that it does not know:
-`JUMPDEST PUSH1 00 DUP1 REVERT`. -/
-theorem unknown : cert.prog[16]? = some (.dest BinaryDispatch.reject) := rfl
-
-/-- The entries named in `entries`, as one mark for each of the 60 entries. -/
-def marks (entries : List Nat) : List Bool := (List.range 60).map entries.contains
-
 /-- The entries that `transfer` and `transferFrom` reach: 38 and 58 with 10, 34, 4, 5, 36
 and 37. -/
-def reached : List Bool := marks [38, 58, 10, 34, 4, 5, 36, 37]
+def reached : List Nat := [38, 58, 10, 34, 4, 5, 36, 37]
 
-/-- These entries hold no call instruction and refer only to each other. -/
-theorem closed : entriesOpsOk Quiet.noMessage cert.prog reached = true := by decide +kernel
+/-- These entries hold no call instruction and no SELFDESTRUCT, and refer only to each other. -/
+theorem reached_plain : Region.closed Quiet.plain cert reached = true := by decide +kernel
 
-/-- The two selectors of the rule, as words. -/
-def selectors : List U256 :=
-  [Bytes.toU256 QuietTransfer.transfer, Bytes.toU256 QuietTransfer.transferFrom]
+/-- Nor do the two trees of the dispatcher that revert. -/
+theorem rejects_plain : Region.admits Quiet.plain reached t_000c_c0 = true ∧
+    Region.admits Quiet.plain reached t_0142_c0 = true := by decide +kernel
 
-/-- The search sends each of the two selectors to one of these entries or to REVERT, and
-every other selector somewhere. -/
-theorem routed :
-    (BinaryDispatch.verify (fun s i => reached.getD i false || !selectors.contains s) 16 64
-      search).isSome = true := by decide +kernel
+/-- The comparisons of the dispatcher, behind the four instructions that compute the selector
+word. -/
+abbrev comparisons : SFunc := Selector.skip 4 t_001a_c0
+
+/-- The comparisons send `a9059cbb` and `23b872dd` to trees that are plain, too. -/
+theorem selected_plain : ∀ sel ∈ [QuietTransfer.transfer, QuietTransfer.transferFrom],
+    Region.admits Quiet.plain reached (Selector.follow cert (Bytes.toU256 sel) comparisons) =
+      true := by
+  decide +kernel
 
 /-! ## The walk through the dispatcher -/
 
-/-- On the way from the first tree of DAI to the end of the frame no call instruction is
-passed when the calldata selects `transfer` or `transferFrom`. -/
-theorem no_call {nd : Frame.Run.Node} {ctx : CallContext} {M : Memory} {W : World}
-    (selected : QuietTransfer.Selected ctx.calldata)
+variable {R : Frame.Run.Node → Option Frame.Run.Node → Prop} [LoglessStep R] [SpineCut R]
+  {nd : Frame.Run.Node} {ctx : CallContext} {M : Memory} {W : World}
+
+/-- The walk from the first tree of DAI: a call with ether and calldata shorter than four bytes
+go to trees that revert, and other calldata to the tree that the comparisons send its first
+four bytes to. -/
+theorem dispatch {sel : Bytes} (take : ctx.calldata.take 4 = sel) (four : sel.length = 4)
+    (small : (Bytes.toU256 sel).toNat < 2 ^ 32)
     (hs : SFunc.RunPrefix cert nd t_0000_c0 none) (hc : nd.start.context = ctx)
     (hst : nd.start.state.stack = []) (hm : nd.start.state.memory.ByteEq M)
-    (hw : nd.start.state.world = W) : Quiet.Spine nd none := by
-  rw [first] at hs
-  refine BinaryDispatch.dispatch routed unknown hs hc hst hm hw (fun _ run => Quiet.Spine.halt run) ?_
-  intro i f x allowed entry run _ _ _ _
-  have member : selectors.contains (BinaryDispatch.word ctx.calldata) = true := by
-    rcases selected with take | take <;>
-      rw [Selector.word_search take rfl (by decide +kernel)] <;> decide +kernel
-  rw [member, Bool.not_true, Bool.or_false] at allowed
-  exact Quiet.Spine.of_tree closed run (entry_opsOk closed allowed entry)
+    (hw : nd.start.state.world = W)
+    (paid : ∀ x, SFunc.RunPrefix cert x t_000c_c0 none → R x none)
+    (short : ∀ x, SFunc.RunPrefix cert x t_0142_c0 none → R x none)
+    (body : ∀ x, SFunc.RunPrefix cert x
+        (Selector.follow cert (Bytes.toU256 sel) comparisons) none → x.start.context = ctx →
+      x.start.state.stack = [Bytes.toU256 sel] →
+      x.start.state.memory.ByteEq
+        (M.write (Bytes.toU256 [0x40]).toNat (Bytes.toU256 [0x80]).toBytes) →
+      x.start.state.world = W → R x none) : R nd none := by
+  -- PUSH1 80, PUSH1 40, MSTORE, CALLVALUE, DUP1, ISZERO, PUSH2 0010, JUMPI
+  unfold t_0000_c0 at hs
+  repeat step_spine_input
+  apply cpsPre_branch hs hc hst hm hw
+  · exact fun x _ run _ _ _ _ => paid x run
+  · -- JUMPDEST, POP, PUSH1 04, CALLDATASIZE, LT, PUSH2 0142, JUMPI
+    intro nx _ hs hc hst hm hw
+    unfold t_0010_c0 at hs
+    repeat step_spine_input
+    apply cpsPre_branch hs hc hst hm hw
+    · -- PUSH1 00, CALLDATALOAD, PUSH1 e0, SHR
+      intro nx _ hs hc hst hm hw
+      unfold t_001a_c0 at hs
+      iterate 4 step_spine_input
+      rw [Selector.word_shr take four small] at hst
+      exact Selector.arrive (t := comparisons) hs hc hst hm hw body
+    · exact fun x _ run _ _ _ _ => short x run
+
+/-- From the first tree of DAI to the end of the frame every instruction is plain when the
+calldata selects `transfer` or `transferFrom`. -/
+theorem plain_chain (selected : QuietTransfer.Selected ctx.calldata)
+    (hs : SFunc.RunPrefix cert nd t_0000_c0 none) (hc : nd.start.context = ctx)
+    (hst : nd.start.state.stack = []) : Quiet.Chain nd none := by
+  rcases selected with take | take <;>
+    exact dispatch take rfl (by decide +kernel) hs hc hst (fun _ => rfl) rfl
+      (fun _ => Quiet.Chain.of_region reached_plain rejects_plain.1)
+      (fun _ => Quiet.Chain.of_region reached_plain rejects_plain.2)
+      fun _ run _ _ _ _ => Quiet.Chain.of_region reached_plain
+        (selected_plain _ (by simp only [List.mem_cons, true_or, or_true])) run
 
 /-! ## The theorem -/
+
+/-- Every execution of a frame for the bytes of DAI is a walk from the first tree, with an
+empty stack. -/
+theorem from_start {frame : Frame} {start : Frame.Running} {out : Except Fault Frame.Exit}
+    (run : Frame.Run start (.exit out)) (entered : enter frame = .run start)
+    (image : start.context.code = Dai.code) :
+    SFunc.RunPrefix cert ⟨start, out, run⟩ t_0000_c0 none ∧ start.state.stack = [] := by
+  obtain ⟨pc, -, stack, -⟩ := Frame.start_of_enter entered
+  obtain ⟨f, first, tree⟩ := lift_prefix_spine cert_fits image pc run
+  cases Option.some.inj (first.symm.trans (show cert.prog[0]? = some t_0000_c0 from rfl))
+  exact ⟨tree, stack⟩
 
 /-- **DAI satisfies quiet-transfer.** -/
 theorem quiet_transfer : QuietTransfer Dai.code := by
   intro frame start out run entered image _ _ selected
-  refine Quiet.quiet_of_spine cert_fits run entered image ?_
-  intro f first tree stack memory
-  cases Option.some.inj (first.symm.trans (show cert.prog[0]? = some t_0000_c0 from rfl))
-  exact no_call selected tree rfl stack memory rfl
+  obtain ⟨tree, stack⟩ := from_start run entered image
+  exact Quiet.no_calls run (plain_chain selected tree rfl stack)
 
 #print axioms quiet_transfer
 
