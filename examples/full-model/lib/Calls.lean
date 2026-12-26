@@ -70,20 +70,6 @@ private theorem push_no_spawn {s : Frame.State} {g : Frame.State → Frame.State
       return MessageOp.Outcome.done (.ok (g t))) ≠ .spawn child pending := by
   cases s.push 0 <;> intro h <;> cases h
 
-private theorem charge_keeps {s t : Frame.State} {cost : Nat} (h : s.chargeGas cost = .ok t) :
-    t.world = s.world := by
-  unfold Frame.State.chargeGas Frame.State.liftMachine at h
-  split at h <;> cases h
-  rfl
-
-private theorem delegation_keeps (rules : ForkRules) (s : Frame.State) (a : Address) :
-    (ForkRules.accessDelegation rules s a).2.2.2.2.world = s.world := by
-  unfold ForkRules.accessDelegation GasSchedule.accessDelegation
-  split
-  · dsimp only
-    split <;> rfl
-  · rfl
-
 private theorem delegation_direct {rules : ForkRules} {s : Frame.State} {a : Address}
     (direct : getDelegatedCodeAddress (s.code a) = none) :
     (ForkRules.accessDelegation rules s a).1 = false ∧
