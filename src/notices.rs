@@ -11,20 +11,22 @@
 use crate::{
     cache, catalog,
     content::{self, Codec, valid},
-    domains,
+    domains::{self, Listed},
     error::Result,
     ethereum::Snapshot,
     http, identity, invalid, ipfs, json,
+    lean::modules::lock_within,
     models::{self, Rule},
     need, sys,
     uint::U256,
     world::World,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::{
     cell::{OnceCell, RefCell},
     collections::BTreeMap,
     fmt,
+    fs::File,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, RecvTimeoutError},
@@ -60,6 +62,13 @@ const OLD: u64 = 7 * DAY;
 const PAUSE: u64 = 3600;
 /// How long a command waits for its lists. The lookups run beside the check, and the time counts from their start.
 pub const PATIENCE: Duration = Duration::from_secs(4);
+/// How often this time is doubled for a domain that gave no answer in it, each time for the next lookup. A network
+/// can be too slow for the usual time, and no lookup outlives its command. In 16 seconds delv can give up and the
+/// validator that comes with the program can still find the list.
+const LONGER: u32 = 2;
+/// How long a command waits at most until another one has written a copy, which takes no time to speak of. The unit
+/// tests share one process, and a program that one of them starts holds the locks of all others until it runs.
+const TURN: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 250 });
 
 /// What a publisher says about one model.
 #[derive(Debug, Clone, PartialEq)]
@@ -331,55 +340,109 @@ pub enum Published {
     Nothing { proved: bool },
 }
 
-fn read(source: &Source) -> Result<Published> {
-    let key = match source {
-        Source::Cid(key) => key.clone(),
-        Source::Domain(domain) => match domains::notices(domain)? {
-            domains::Listed::Link(key) => key,
-            domains::Listed::Nothing { proved } => return Ok(Published::Nothing { proved }),
-        },
+/// What a source answered, and when.
+#[derive(Debug)]
+pub struct Answer {
+    /// The Unix time at which the domain named its list. The command can need the answer much later.
+    pub at: u64,
+    pub said: Result<Published>,
+}
+
+fn read(
+    source: &Source,
+    lookup: &dyn Fn(&str) -> Result<Listed>,
+    get: &dyn Fn(&str) -> Result<Vec<u8>>,
+    now: &dyn Fn() -> u64,
+) -> Answer {
+    let listed = match source {
+        Source::Cid(key) => Ok(Listed::Link(key.clone())),
+        Source::Domain(domain) => lookup(domain),
     };
-    Ok(Published::List(ipfs::get(&key, LIMIT)?))
+    // The domain can name another list while the block of this one is on its way.
+    let at = now();
+    let said = listed.and_then(|listed| match listed {
+        Listed::Link(key) => Ok(Published::List(get(&key)?)),
+        Listed::Nothing { proved } => Ok(Published::Nothing { proved }),
+    });
+    Answer { at, said }
 }
 
 /// Ask a source beside everything else that the command does. The answer comes later, or never.
-pub fn ask(source: &Source) -> Receiver<Result<Published>> {
+pub fn ask(source: &Source) -> Receiver<Answer> {
     let (send, receive) = mpsc::channel();
     let source = source.clone();
     let work = move || {
-        let answer = catch_unwind(AssertUnwindSafe(|| read(&source)));
-        let _ = send.send(answer.unwrap_or_else(|_| Err(invalid!("The lookup ended with a bug in Ethotype"))));
+        let read = || read(&source, &domains::notices, &|key| ipfs::get(key, LIMIT), &sys::now);
+        let bug = |_| Answer { at: sys::now(), said: Err(invalid!("The lookup ended with a bug in Ethotype")) };
+        let _ = send.send(catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(bug));
     };
     // Without a thread nobody answers. The reader takes that for a lookup that failed.
     let _ = thread::Builder::new().spawn(work);
     receive
 }
 
+/// What a domain said when this machine last read its list.
+#[derive(Debug, Clone, PartialEq)]
+struct Read {
+    /// The Unix time of that. None if the clock was set back since, so that nobody knows how long ago it was.
+    at: Option<u64>,
+    /// A domain can also answer that it has none.
+    list: Option<List>,
+    /// False for an answer that there is no list which nothing proves.
+    proved: bool,
+}
+
+impl Read {
+    fn age(&self, now: u64) -> Option<u64> {
+        self.at.map(|at| now.saturating_sub(at))
+    }
+
+    /// Whether this says more about the list of today than another answer does.
+    fn beats(&self, other: &Self) -> bool {
+        self.at > other.at && (self.proved || !other.proved)
+    }
+}
+
 /// What this machine keeps of the list of a domain.
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Kept {
-    /// When the domain was last asked, with or without an answer. Unix time.
-    asked: u64,
-    /// When it last answered, and the list that it had then. A domain can also answer that it has none.
-    read: Option<(u64, Option<List>)>,
+    /// When the domain was last asked, with or without an answer. Unix time. None if it never was, or if the clock
+    /// was set back since.
+    asked: Option<u64>,
+    /// How often the time for an answer is doubled at the next lookup.
+    slow: u32,
+    /// The last answer.
+    read: Option<Read>,
 }
 
 impl Kept {
     fn raw(&self) -> Vec<u8> {
         let mut record = json!({"asked": self.asked});
-        if let Some((at, list)) = &self.read {
-            record["read"] = json!(at);
-            if let Some(list) = list {
+        if self.slow > 0 {
+            record["slow"] = json!(self.slow);
+        }
+        if let Some(read) = &self.read {
+            record["read"] = json!(read.at);
+            if let Some(list) = &read.list {
                 record["list"] = json!(String::from_utf8_lossy(&list.raw()));
+            }
+            if !read.proved {
+                record["unproved"] = json!(true);
             }
         }
         json::canonical(&record).into_bytes()
     }
 
-    /// None for anything that this program did not write, and for a copy from a time that is still to come.
+    /// None for anything that this program did not write. A time that is still to come was written before the
+    /// clock was set back. It says nothing any more, but what the domain said then still counts.
     fn parse(raw: &[u8], now: u64) -> Option<Self> {
         let record = json::parse(raw).ok()?;
-        let asked = record.get("asked")?.as_u64().filter(|asked| *asked <= now)?;
+        let past = |time: &Value| match time {
+            Value::Null => Some(None),
+            time => time.as_u64().map(|time| Some(time).filter(|time| *time <= now)),
+        };
+        let asked = past(record.get("asked")?)?;
+        let slow = record.get("slow").map_or(Some(0), Value::as_u64)?.min(LONGER.into()) as u32;
         let read = match record.get("read") {
             None => None,
             Some(at) => {
@@ -387,10 +450,10 @@ impl Kept {
                     None => None,
                     Some(text) => Some(decode(text.as_str()?.as_bytes()).ok()?),
                 };
-                Some((at.as_u64().filter(|at| at <= &asked)?, list))
+                Some(Read { at: past(at)?, list, proved: record.get("unproved").is_none() })
             }
         };
-        Some(Self { asked, read })
+        Some(Self { asked, slow, read })
     }
 }
 
@@ -420,12 +483,27 @@ fn store(domain: &str, copy: &Kept) {
     }
 }
 
+/// Hold back the other commands that write a copy until the result is dropped, so that none of them replaces what
+/// this one has not seen. If that is not possible, the command goes on without it.
+fn turn() -> Option<File> {
+    let root = directory()?;
+    cache::prepare(&root).ok()?;
+    lock_within(&root.join(".lock"), TURN).ok()?
+}
+
+/// What a command uses in place of a list that it could not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Instead {
+    Nothing,
+    /// A copy that was read so many seconds ago. None if the clock was set back since.
+    Copy(Option<u64>),
+}
+
 /// Why the list of a source may lack a notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
     why: String,
-    /// How many seconds ago the copy in use was read. None if there is no copy.
-    age: Option<u64>,
+    instead: Instead,
 }
 
 /// What a command has of one source in the end.
@@ -437,43 +515,51 @@ struct Got {
     problem: Option<Problem>,
 }
 
-/// A copy in place of an answer. It is a problem if there is none or if it is old.
-fn fallback(source: &Source, read: Option<(u64, Option<List>)>, why: String, now: u64) -> Got {
-    let source = source.clone();
-    let Some((at, list)) = read else { return Got { source, list: None, problem: Some(Problem { why, age: None }) } };
-    let age = now.saturating_sub(at);
-    Got { source, list, problem: (age > OLD).then_some(Problem { why, age: Some(age) }) }
+/// What counts of a copy. `expected`: the user or the program names this source, so it has a list, and an answer
+/// that it has none needs a proof.
+fn usable(read: Option<&Read>, expected: bool) -> Option<&Read> {
+    read.filter(|read| read.proved || !expected)
 }
 
-/// What an answer leaves: what the command uses, and what the machine keeps of a domain for the next command.
-/// `expected`: the user or the program names this source, so it has a list.
-fn settle(
-    source: &Source,
-    expected: bool,
-    copy: Option<Kept>,
-    answer: Result<Published>,
-    now: u64,
-) -> (Got, Option<Kept>) {
-    let before = copy.and_then(|copy| copy.read);
-    let had = before.as_ref().is_some_and(|(_, list)| list.is_some());
-    let read = match answer {
-        Ok(Published::List(raw)) => decode(&raw).map(Some),
+/// A copy in place of an answer. It is a problem if there is none, or if it is old or of unknown age.
+fn fallback(source: &Source, read: Option<&Read>, why: String, now: u64) -> Got {
+    let source = source.clone();
+    let Some(read) = read else {
+        return Got { source, list: None, problem: Some(Problem { why, instead: Instead::Nothing }) };
+    };
+    let age = read.age(now);
+    let problem = age.is_none_or(|age| age > OLD).then_some(Problem { why, instead: Instead::Copy(age) });
+    Got { source, list: read.list.clone(), problem }
+}
+
+/// What an answer leaves: what the command uses, and in `kept` what the machine keeps of a domain for the next
+/// command. `kept` is what it keeps now, which can be more than it had when the command began to ask.
+fn settle(source: &Source, expected: bool, kept: &mut Kept, answer: Answer, now: u64) -> Got {
+    // The clock can have been set back since the answer.
+    let at = answer.at.min(now);
+    let had = kept.read.as_ref().is_some_and(|read| read.list.is_some());
+    let read = match answer.said {
+        Ok(Published::List(raw)) => decode(&raw).map(|list| (Some(list), true)),
         // Anybody on the way can answer "no record" where nothing proves it. That counts only for a domain from
         // which nobody expects a list and this machine never had one.
-        Ok(Published::Nothing { proved }) if proved || !(expected || had) => Ok(None),
+        Ok(Published::Nothing { proved }) if proved || !(expected || had) => Ok((None, proved)),
         Ok(Published::Nothing { .. }) => Err(invalid!("No record was found, and nothing proves that there is none")),
         Err(err) => Err(err),
     };
-    let domain = matches!(source, Source::Domain(_));
+    kept.asked = kept.asked.max(Some(at));
     match read {
-        Ok(list) => {
-            let keep = domain.then(|| Kept { asked: now, read: Some((now, list.clone())) });
-            (Got { source: source.clone(), list, problem: None }, keep)
+        Ok((list, proved)) => {
+            kept.slow = 0;
+            let new = Read { at: Some(at), list, proved };
+            // Another command can have read the list after this answer came. Then that one counts here too.
+            let read = match kept.read.take() {
+                Some(other) if other.beats(&new) => other,
+                _ => new,
+            };
+            let list = kept.read.insert(read).list.clone();
+            Got { source: source.clone(), list, problem: None }
         }
-        Err(err) => {
-            let keep = domain.then(|| Kept { asked: now, read: before.clone() });
-            (fallback(source, before, http::escaped(&err.text, 200), now), keep)
-        }
+        Err(err) => fallback(source, usable(kept.read.as_ref(), expected), http::escaped(&err.text, 200), now),
     }
 }
 
@@ -481,8 +567,9 @@ fn settle(
 struct Asked {
     source: Source,
     expected: bool,
-    copy: Option<Kept>,
-    answer: Receiver<Result<Published>>,
+    /// What the machine kept when the lookup began.
+    copy: Kept,
+    answer: Receiver<Answer>,
 }
 
 /// What `ethotype check` does with a verdict because of the notices about the model of its rule.
@@ -496,8 +583,8 @@ pub enum Effect {
     Withheld(String),
 }
 
-/// A source whose list could not be read, with the age of the copy in use, in seconds.
-type Unread = (String, Option<u64>);
+/// A source whose list could not be read, and what the check used in its place.
+type Unread = (String, Instead);
 
 /// What a check found out about notices, for its result.
 #[derive(Debug, Default, PartialEq)]
@@ -531,10 +618,9 @@ impl Report {
         if self.accepted {
             record["accepted_model"] = json!(self.model);
         }
-        let unread = |(source, age): &Unread| {
-            let mut value = Map::from_iter([("source".to_string(), json!(source))]);
-            value.extend(age.map(|age| ("copy_age".to_string(), json!(age))));
-            Value::Object(value)
+        let unread = |(source, instead): &Unread| match instead {
+            Instead::Nothing => json!({"source": source}),
+            Instead::Copy(age) => json!({"copy_age": age, "source": source}),
         };
         if !self.unread.is_empty() {
             record["unread_notice_lists"] = Value::Array(self.unread.iter().map(unread).collect());
@@ -585,18 +671,15 @@ impl<'a> Watch<'a> {
             let default = source == Source::Domain(DEFAULT.into());
             let expected = chosen.is_some() || default;
             let copy = match &source {
-                Source::Domain(domain) => load(domain, now),
-                Source::Cid(_) => None,
+                Source::Domain(domain) => load(domain, now).unwrap_or_default(),
+                Source::Cid(_) => Kept::default(),
             };
-            let read = copy.as_ref().and_then(|copy| copy.read.clone());
-            let since = |time: u64| now.saturating_sub(time);
-            if let Some((_, list)) = read.clone().filter(|(at, _)| since(*at) < FRESH) {
-                got.push(Got { source, list, problem: None });
-            } else if let Some(copy) = copy.as_ref().filter(|copy| since(copy.asked) < PAUSE) {
-                let why = format!(
-                    "The lookup failed {} minutes ago and is tried again after an hour",
-                    since(copy.asked) / 60
-                );
+            let read = usable(copy.read.as_ref(), expected);
+            let since = copy.asked.map(|asked| now.saturating_sub(asked)).filter(|since| *since < PAUSE);
+            if let Some(read) = read.filter(|read| read.age(now).is_some_and(|age| age < FRESH)) {
+                got.push(Got { source, list: read.list.clone(), problem: None });
+            } else if let Some(since) = since {
+                let why = format!("The lookup failed {} minutes ago and is tried again after an hour", since / 60);
                 got.push(fallback(&source, read, why, now));
             } else if !default && others == MAX_DOMAINS {
                 // The next command asks this one, because it has fresh copies of the others.
@@ -633,38 +716,66 @@ impl<'a> Watch<'a> {
         Scope { watch: self, domains }
     }
 
-    fn keep(&self, asked: &Asked, answer: Result<Published>) -> Got {
+    /// Take an answer in, and keep it for the next command. None if there was none in the time for it.
+    fn keep(&self, asked: &Asked, answer: Option<Answer>) {
         let now = self.world.now();
-        let Source::Domain(domain) = &asked.source else {
-            return settle(&asked.source, asked.expected, None, answer, now).0;
+        let late = answer.is_none();
+        let answer = answer.unwrap_or_else(|| {
+            let seconds = self.time(asked).as_secs_f32();
+            Answer { at: now, said: Err(invalid!("No answer within {seconds} seconds")) }
+        });
+        let mut kept = asked.copy.clone();
+        let _turn = match &asked.source {
+            Source::Domain(domain) => {
+                let turn = turn();
+                // Another command can have written the copy meanwhile, or somebody has removed it.
+                if let Some(copy) = load(domain, now) {
+                    kept = Kept { read: copy.read.clone().or(kept.read), ..copy };
+                }
+                turn
+            }
+            Source::Cid(_) => None,
         };
-        // Another command can have read the list meanwhile. A lookup that failed must not put an older copy back.
-        let read = |copy: &Option<Kept>| copy.as_ref().and_then(|copy| copy.read.as_ref()).map(|(at, _)| *at);
-        let copy = Some(load(domain, now)).filter(|new| read(new) > read(&asked.copy));
-        let copy = copy.unwrap_or_else(|| asked.copy.clone());
-        let (got, copy) = settle(&asked.source, asked.expected, copy, answer, now);
-        copy.iter().for_each(|copy| store(domain, copy));
-        got
+        let got = settle(&asked.source, asked.expected, &mut kept, answer, now);
+        if late {
+            kept.slow = (asked.copy.slow + 1).min(LONGER);
+        }
+        if let Source::Domain(domain) = &asked.source {
+            store(domain, &kept);
+        }
+        self.got.borrow_mut().retain(|got| got.source != asked.source);
+        self.got.borrow_mut().push(got);
     }
 
-    /// Wait for the answers that are still to come, until the time of this command for them is over.
+    /// How long this command waits for this answer, counted from the start of the lookups.
+    fn time(&self, asked: &Asked) -> Duration {
+        self.world.patience() * (1 << asked.copy.slow)
+    }
+
+    /// Wait for the answers that are still to come, until the time of this command for them is over. One that came
+    /// after its time counts for the rules that follow.
     fn collect(&self) {
-        let patience = self.world.patience();
+        let late = self.late.take();
         for asked in self.asked.take() {
-            let left = (self.started + patience).saturating_duration_since(Instant::now());
-            let answer = match asked.answer.recv_timeout(left) {
-                Ok(answer) => answer,
-                Err(RecvTimeoutError::Disconnected) => Err(invalid!("The lookup ended without an answer")),
-                Err(RecvTimeoutError::Timeout) => {
-                    let seconds = patience.as_secs_f32();
-                    // What the machine keeps then says that the lookup failed. A late answer replaces that.
-                    let got = self.keep(&asked, Err(invalid!("No answer within {seconds} seconds")));
-                    self.got.borrow_mut().push(got);
-                    self.late.borrow_mut().push(asked);
-                    continue;
+            let left = (self.started + self.time(&asked)).saturating_duration_since(Instant::now());
+            match asked.answer.recv_timeout(left) {
+                Ok(answer) => self.keep(&asked, Some(answer)),
+                Err(RecvTimeoutError::Disconnected) => {
+                    let said = Err(invalid!("The lookup ended without an answer"));
+                    self.keep(&asked, Some(Answer { at: self.world.now(), said }));
                 }
-            };
-            self.got.borrow_mut().push(self.keep(&asked, answer));
+                Err(RecvTimeoutError::Timeout) => {
+                    // What the machine keeps then says that the lookup failed. A late answer replaces that.
+                    self.keep(&asked, None);
+                    self.late.borrow_mut().push(asked);
+                }
+            }
+        }
+        for asked in late {
+            match asked.answer.try_recv() {
+                Ok(answer) => self.keep(&asked, Some(answer)),
+                Err(_) => self.late.borrow_mut().push(asked),
+            }
         }
     }
 }
@@ -674,7 +785,7 @@ impl Drop for Watch<'_> {
     fn drop(&mut self) {
         for asked in self.asked.take().into_iter().chain(self.late.take()) {
             if let Ok(answer) = asked.answer.try_recv() {
-                self.keep(&asked, answer);
+                self.keep(&asked, Some(answer));
             }
         }
     }
@@ -698,13 +809,14 @@ impl Scope<'_> {
             let known = got.iter().find(|got| got.source == source);
             let listed = known.and_then(|got| got.list.as_ref()).and_then(|list| list.models.get(model));
             notices.extend(listed.into_iter().flatten().map(|notice| (source.to_string(), notice.clone())));
-            let unasked = Problem { why: "It was not asked".into(), age: None };
+            let unasked = Problem { why: "It was not asked".into(), instead: Instead::Nothing };
             let Some(problem) = known.map_or(Some(&unasked), |got| got.problem.as_ref()) else { continue };
-            unread.push((source.to_string(), problem.age));
+            unread.push((source.to_string(), problem.instead));
             if !self.watch.told.borrow().contains(&source) {
-                let copy = match problem.age {
-                    Some(age) => format!("The copy in use is {} days old", age / DAY),
-                    None => "There is no earlier copy".into(),
+                let copy = match problem.instead {
+                    Instead::Copy(Some(age)) => format!("The copy in use is {} days old", age / DAY),
+                    Instead::Copy(None) => "The copy in use is of unknown age because the clock was set back".into(),
+                    Instead::Nothing => "There is no earlier copy".into(),
                 };
                 self.watch.world.progress(&format!(
                     "The list of notices of {source} could not be read. {}. {copy}, so a notice about a model \
@@ -799,6 +911,15 @@ mod tests {
 
     fn list(notices: &[Notice]) -> List {
         List::new(BTreeMap::from([(model(), notices.to_vec())])).unwrap()
+    }
+
+    /// A copy of what the domain said at this time, with a proof.
+    fn copy(asked: u64, at: u64, list: Option<&List>) -> Kept {
+        Kept {
+            asked: Some(asked),
+            read: Some(Read { at: Some(at), list: list.cloned(), proved: true }),
+            ..Kept::default()
+        }
     }
 
     fn about(models: usize, notices: &[Notice]) -> Result<List> {
@@ -1040,25 +1161,59 @@ mod tests {
 
     #[test]
     fn a_copy_is_only_what_this_program_wrote() {
-        let had = Kept { asked: 9, read: Some((7, Some(list(&[wrong()])))) };
-        for copy in [had.clone(), Kept { asked: 9, read: Some((9, None)) }, Kept { asked: 9, read: None }] {
-            assert_eq!(Kept::parse(&copy.raw(), 9), Some(copy.clone()));
-            // A copy from a time that is still to come says nothing about its age.
-            assert_eq!(Kept::parse(&copy.raw(), 8), None);
+        let had = copy(9, 7, Some(&list(&[wrong()])));
+        let unproved = Read { at: Some(9), list: None, proved: false };
+        let undated = Read { at: None, ..had.read.clone().unwrap() };
+        for kept in [
+            had.clone(),
+            copy(9, 9, None),
+            Kept { asked: Some(9), slow: 2, read: None },
+            Kept { asked: Some(9), slow: 0, read: Some(unproved) },
+            Kept { asked: Some(9), slow: 1, read: Some(undated.clone()) },
+        ] {
+            assert_eq!(Kept::parse(&kept.raw(), 9), Some(kept.clone()));
         }
         let text = String::from_utf8(had.raw()).unwrap();
         for bad in [
             String::new(),
             "{}".into(),
             "[]".into(),
-            text.replace("\"read\":7", "\"read\":10"),
             text.replace("\"read\":7", "\"read\":\"7\""),
+            text.replace("\"read\":7", "\"read\":-7"),
             text.replace("\"asked\":9", "\"asked\":-9"),
+            text.replace("\"asked\":9,", ""),
+            text.replace("\"asked\":9", "\"asked\":9,\"slow\":-1"),
             text.replace("pcc-notices-v1", "pcc-notices-v0"),
             text.replace("SSTORE", "SSTORE\\n"),
         ] {
             assert_eq!(Kept::parse(bad.as_bytes(), 9), None, "{bad}");
         }
+        // After the clock was set back, nobody knows how old the copy is, and the domain can be asked at once.
+        assert_eq!(Kept::parse(&had.raw(), 6), Some(Kept { asked: None, slow: 0, read: Some(undated) }));
+        assert_eq!(Kept::parse(&had.raw(), 8), Some(Kept { asked: None, ..had }));
+        // No file makes a command wait longer than this program would.
+        let slow = Kept::parse(b"{\"asked\":9,\"slow\":4000000000}", 9).unwrap();
+        assert_eq!(slow.slow, LONGER);
+    }
+
+    #[test]
+    fn an_answer_has_the_time_at_which_the_domain_named_its_list() {
+        let (clock, raw) = (std::cell::Cell::new(100), list(&[wrong()]).raw());
+        let block = |key: &str| {
+            clock.set(clock.get() + 60);
+            if key == "gone" { Err(invalid!("No block")) } else { Ok(raw.clone()) }
+        };
+        let ask = |says: Result<Listed>| {
+            let answer = read(&Source::Domain(ORG.into()), &|_| says.clone(), &block, &|| clock.get());
+            (answer.at, answer.said)
+        };
+        // The block comes a minute later.
+        assert_eq!(ask(Ok(Listed::Link("key".into()))), (100, Ok(Published::List(raw.clone()))));
+        assert!(matches!(ask(Ok(Listed::Link("gone".into()))), (160, Err(_))));
+        assert_eq!(ask(Ok(Listed::Nothing { proved: false })), (220, Ok(Published::Nothing { proved: false })));
+        assert!(matches!(ask(Err(invalid!("offline"))), (220, Err(_))));
+        let answer = read(&Source::Cid("key".into()), &|_| panic!("asked"), &block, &|| clock.get());
+        assert_eq!((answer.at, answer.said), (220, Ok(Published::List(raw.clone()))));
     }
 
     /// What one answer of a source leaves, for each kind of source and of copy.
@@ -1066,59 +1221,93 @@ mod tests {
     fn an_answer_never_drops_what_a_copy_knows_without_proof() {
         let (domain, block) = (Source::Domain(ORG.into()), Source::Cid(cid(b"x", Codec::Raw)));
         let (new, old) = (list(&[wrong()]), list(&[covers(5)]));
-        let copies = [None, Some(Kept { asked: 50, read: None }), Some(Kept { asked: 50, read: Some((40, None)) })];
-        let with_list = Some(Kept { asked: 50, read: Some((40, Some(old.clone()))) });
         let now = 100;
-        for copy in copies.iter().chain([&with_list]) {
+        let settle = |source: &Source, expected, copy: &Kept, said, now| {
+            let mut kept = Kept { slow: 1, ..copy.clone() };
+            let got = settle(source, expected, &mut kept, Answer { at: now, said }, now);
+            (got.list, got.problem.map(|problem| problem.instead), kept)
+        };
+        let unproved = Read { at: Some(now), list: None, proved: false };
+        let copies = [Kept { asked: Some(50), ..Kept::default() }, copy(50, 40, None), copy(50, 40, Some(&old))];
+        for copy in copies.iter().chain([&Kept::default()]) {
             for expected in [false, true] {
                 // A list, or a proof that there is none, replaces everything.
-                let (got, kept) = settle(&domain, expected, copy.clone(), Ok(Published::List(new.raw())), now);
-                assert_eq!((got.list, got.problem), (Some(new.clone()), None));
-                assert_eq!(kept, Some(Kept { asked: now, read: Some((now, Some(new.clone()))) }));
-                let (got, kept) = settle(&domain, expected, copy.clone(), Ok(Published::Nothing { proved: true }), now);
-                assert_eq!((got.list, got.problem), (None, None));
-                assert_eq!(kept, Some(Kept { asked: now, read: Some((now, None)) }));
+                let (list, problem, kept) = settle(&domain, expected, copy, Ok(Published::List(new.raw())), now);
+                assert_eq!((list.as_ref(), problem, kept), (Some(&new), None, self::copy(now, now, Some(&new))));
+                let nothing = Published::Nothing { proved: true };
+                let (list, problem, kept) = settle(&domain, expected, copy, Ok(nothing), now);
+                assert_eq!((list, problem, kept), (None, None, self::copy(now, now, None)));
                 // Everything else leaves the copy as it is, and counts as a lookup that failed.
-                let before = copy.clone().and_then(|copy| copy.read);
-                let had = before.as_ref().is_some_and(|(_, list)| list.is_some());
+                let had = copy.read.as_ref().is_some_and(|read| read.list.is_some());
                 for answer in [
                     Err(invalid!("offline")),
                     Ok(Published::List(b"{}".to_vec())),
                     Ok(Published::List(new.raw()[1..].to_vec())),
                     Ok(Published::Nothing { proved: false }),
                 ] {
-                    let unproved = answer == Ok(Published::Nothing { proved: false });
-                    let (got, kept) = settle(&domain, expected, copy.clone(), answer, now);
-                    if unproved && !expected && !had {
+                    let believed = answer == Ok(Published::Nothing { proved: false }) && !expected && !had;
+                    let (list, problem, kept) = settle(&domain, expected, copy, answer, now);
+                    if believed {
                         // Nobody expects a list of this domain, and it never had one.
-                        assert_eq!(
-                            (got.list, got.problem, kept),
-                            (None, None, Some(Kept { asked: now, read: Some((now, None)) }))
-                        );
+                        let kept_now = Kept { asked: Some(now), slow: 0, read: Some(unproved.clone()) };
+                        assert_eq!((list, problem, kept), (None, None, kept_now));
                         continue;
                     }
-                    assert_eq!(kept, Some(Kept { asked: now, read: before.clone() }));
-                    assert_eq!(got.list, if had { Some(old.clone()) } else { None });
+                    assert_eq!(kept, Kept { asked: Some(now), slow: 1, read: copy.read.clone() });
+                    assert_eq!(list, had.then(|| old.clone()));
                     // A copy that was read not long ago needs no warning.
-                    assert_eq!(
-                        got.problem.map(|problem| problem.age),
-                        if before.is_some() { None } else { Some(None) }
-                    );
+                    assert_eq!(problem, if copy.read.is_some() { None } else { Some(Instead::Nothing) });
                 }
             }
         }
-        // An old copy is used with a warning that says how old it is.
-        let stale = Some(Kept { asked: 50, read: Some((40, Some(old.clone()))) });
-        let later = 40 + OLD + 1;
-        let (got, _) = settle(&domain, false, stale.clone(), Err(invalid!("offline")), later);
-        assert_eq!((got.list, got.problem.map(|problem| problem.age)), (Some(old.clone()), Some(Some(OLD + 1))));
-        let (got, _) = settle(&domain, false, stale, Err(invalid!("offline")), later - 1);
-        assert_eq!((got.list, got.problem), (Some(old), None));
+        // An old copy is used with a warning that says how old it is, and so is one of unknown age.
+        let (stale, later) = (copy(50, 40, Some(&old)), 40 + OLD);
+        let (list, problem, _) = settle(&domain, false, &stale, Err(invalid!("offline")), later);
+        assert_eq!((list.as_ref(), problem), (Some(&old), None));
+        let (list, problem, _) = settle(&domain, false, &stale, Err(invalid!("offline")), later + 1);
+        assert_eq!((list.as_ref(), problem), (Some(&old), Some(Instead::Copy(Some(OLD + 1)))));
+        let undated = Kept { read: Some(Read { at: None, ..stale.read.unwrap() }), ..Kept::default() };
+        let (list, problem, kept) = settle(&domain, false, &undated, Err(invalid!("offline")), now);
+        assert_eq!((list.as_ref(), problem), (Some(&old), Some(Instead::Copy(None))));
+        assert_eq!(kept.read, undated.read);
+        // Every answer is newer than a copy of unknown age.
+        let (list, _, kept) = settle(&domain, false, &undated, Ok(Published::List(new.raw())), now);
+        assert_eq!((list.as_ref(), kept), (Some(&new), copy(now, now, Some(&new))));
+        // An unproved answer that there is no list says nothing about a domain that must have one.
+        let empty = Kept { asked: Some(now), slow: 0, read: Some(unproved) };
+        let (list, problem, kept) = settle(&domain, true, &empty, Err(invalid!("offline")), now);
+        assert_eq!((list, problem, kept.read), (None, Some(Instead::Nothing), empty.read));
         // A list that is named by its CID has no copy.
-        let (got, kept) = settle(&block, true, None, Ok(Published::List(new.raw())), now);
-        assert_eq!((got.list, got.problem, kept), (Some(new), None, None));
-        let (got, kept) = settle(&block, true, None, Err(invalid!("offline")), now);
-        assert!(got.list.is_none() && got.problem.is_some() && kept.is_none());
+        let (list, problem, _) = settle(&block, true, &Kept::default(), Ok(Published::List(new.raw())), now);
+        assert_eq!((list, problem), (Some(new), None));
+        let (list, problem, _) = settle(&block, true, &Kept::default(), Err(invalid!("offline")), now);
+        assert_eq!((list, problem), (None, Some(Instead::Nothing)));
+    }
+
+    /// A lookup can take long, and a command can come to its answer long after that. What another one has read
+    /// meanwhile is newer then.
+    #[test]
+    fn an_older_answer_replaces_no_newer_one() {
+        let domain = Source::Domain(ORG.into());
+        let (new, old) = (list(&[wrong()]), list(&[covers(5)]));
+        let settle = |copy: &Kept, at, said| {
+            let mut kept = copy.clone();
+            let got = settle(&domain, false, &mut kept, Answer { at, said }, 100);
+            assert_eq!(got.problem, None);
+            (got.list, kept)
+        };
+        let ours = || Ok(Published::List(old.raw()));
+        assert_eq!(settle(&copy(60, 60, Some(&new)), 50, ours()), (Some(new.clone()), copy(60, 60, Some(&new))));
+        assert_eq!(settle(&copy(60, 60, None), 50, ours()), (None, copy(60, 60, None)));
+        assert_eq!(settle(&copy(40, 40, Some(&new)), 50, ours()), (Some(old.clone()), copy(50, 50, Some(&old))));
+        // A failed lookup of the other command says nothing about the list.
+        assert_eq!(settle(&copy(60, 40, Some(&new)), 50, ours()), (Some(old.clone()), copy(60, 50, Some(&old))));
+        // Nor does an answer without a proof that there is none.
+        let read = Read { at: Some(60), list: None, proved: false };
+        let unproved = Kept { asked: Some(60), slow: 0, read: Some(read) };
+        assert_eq!(settle(&unproved, 50, ours()), (Some(old.clone()), copy(60, 50, Some(&old))));
+        // The clock was set back after this answer.
+        assert_eq!(settle(&Kept::default(), 5000, ours()), (Some(old.clone()), copy(100, 100, Some(&old))));
     }
 
     /// A world whose machine keeps copies, in which these domains publish these lists.
@@ -1293,6 +1482,12 @@ mod tests {
         assert!(lines.is_empty() && !err.contains("example.org"), "{err}");
     }
 
+    /// Answer the last lookup that is still open with this list.
+    fn late(world: &Fake, list: &List) {
+        let answer = Answer { at: world.clock.get(), said: Ok(Published::List(list.raw())) };
+        world.open.borrow_mut().pop().unwrap().send(answer).unwrap();
+    }
+
     #[test]
     fn a_slow_source_does_not_hold_up_a_command() {
         let (mut world, _folder) = world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, None)]);
@@ -1307,8 +1502,7 @@ mod tests {
         );
         assert_eq!(err.lines().count(), 1);
         // The answer comes while the command does something else. The next command has it without asking.
-        let answer = Ok(Published::List(list(&[wrong()]).raw()));
-        world.open.borrow_mut().pop().unwrap().send(answer).unwrap();
+        late(&world, &list(&[wrong()]));
         drop(watch);
         world.calls.take();
         assert_eq!(shown(&world, Some(ORG)), (shown(&world, Some(ORG)).0, String::new(), 0));
@@ -1326,6 +1520,171 @@ mod tests {
     }
 
     #[test]
+    fn a_late_list_counts_for_the_rules_that_follow() {
+        let (mut world, _folder) = world(&[(DEFAULT, None)]);
+        world.silent = vec![ORG.into()];
+        let watch = Watch::start(&world, &[ORG], vec![]).unwrap();
+        let lines = || watch.scope(&[ORG]).lines(&rule()).unwrap().len();
+        assert_eq!((lines(), lines()), (0, 0));
+        late(&world, &list(&[wrong()]));
+        assert_eq!((lines(), lines()), (1, 1));
+        assert_eq!(world.err.take().lines().count(), 1);
+    }
+
+    #[test]
+    fn a_clock_that_was_set_back_takes_no_notice_away() {
+        let (mut world, _folder) = world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, None)]);
+        assert_eq!(shown(&world, Some(ORG)).0.len(), 1);
+        let online = std::mem::take(&mut world.lists);
+        world.clock.set(1_000_000 - 3 * DAY);
+        // Nobody knows how old the copy is, so the domain is asked at once. The notice still counts.
+        let (lines, err, asked) = shown(&world, Some(ORG));
+        assert_eq!((lines.len(), asked), (1, 2), "{err}");
+        assert!(
+            err.starts_with(
+                "The list of notices of example.org could not be read. offline. The copy in use is of unknown age \
+                 because the clock was set back, so a notice about a model can go unseen.\n"
+            ),
+            "{err}"
+        );
+        // The lookup that failed does not make it a new copy, also when the clock comes to its time again.
+        world.clock.set(1_000_000);
+        let (lines, err, asked) = shown(&world, Some(ORG));
+        assert_eq!((lines.len(), asked), (1, 2), "{err}");
+        assert!(err.contains("of unknown age"), "{err}");
+        // An answer does.
+        world.lists = online;
+        later(&world, PAUSE);
+        let (lines, err, asked) = shown(&world, Some(ORG));
+        assert_eq!((lines.len(), err.as_str(), asked), (1, "", 2));
+        assert_eq!(shown(&world, Some(ORG)).2, 0);
+    }
+
+    /// The world of another command on the same machine at the same time, for which the domain has this list.
+    fn beside(world: &Fake, list: &List) -> Fake {
+        let mut other = Fake { notices: None, ..Fake::default() };
+        other.clock.set(world.clock.get());
+        let key = other.block(&list.raw(), Codec::Raw);
+        other.lists = BTreeMap::from([(ORG.into(), Some(key)), (DEFAULT.into(), None)]);
+        other
+    }
+
+    #[test]
+    fn an_answer_that_waited_does_not_replace_a_later_one() {
+        let (world, _folder) = world(&[(ORG, Some(&List::default())), (DEFAULT, None)]);
+        // The answer comes at once, but this command works for minutes before it needs the list.
+        let slow = Watch::start(&world, &[ORG], vec![]).unwrap();
+        // It does not even need this one.
+        let unused = Watch::start(&world, &[ORG], vec![]).unwrap();
+        later(&world, 60);
+        // Meanwhile the domain publishes a notice, and another command reads it.
+        assert_eq!(shown(&beside(&world, &list(&[wrong()])), Some(ORG)).0.len(), 1);
+        later(&world, 60);
+        // The notice counts for this command too, and for the next one.
+        assert_eq!(slow.scope(&[ORG]).lines(&rule()).unwrap().len(), 1);
+        drop(slow);
+        drop(unused);
+        world.calls.take();
+        let (lines, err, asked) = shown(&world, Some(ORG));
+        assert_eq!((lines.len(), err.as_str(), asked), (1, "", 0));
+        // The copy has the time of the answer and not the time at which a command came to it.
+        later(&world, FRESH - 60);
+        assert_eq!(shown(&world, Some(ORG)).2, 2);
+    }
+
+    #[test]
+    fn two_commands_do_not_write_a_copy_at_once() {
+        let (world, _folder) = world(&[(ORG, Some(&List::default())), (DEFAULT, None)]);
+        let watch = Watch::start(&world, &[ORG], vec![]).unwrap();
+        // Another command is about to write the copy that it has read a moment after this one.
+        let turn = turn().unwrap();
+        later(&world, 1);
+        let (path, now) = (directory().unwrap(), world.clock.get());
+        let raw = copy(now, now, Some(&list(&[wrong()]))).raw();
+        let other = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            cache::write(&path, &format!("{ORG}.json"), &raw).unwrap();
+            drop(turn);
+        });
+        assert_eq!(watch.scope(&[ORG]).lines(&rule()).unwrap().len(), 1);
+        other.join().unwrap();
+        drop(watch);
+        assert_eq!(shown(&world, Some(ORG)).0.len(), 1);
+        // A command that holds the others back for long holds up nobody for long.
+        let turn = self::turn().unwrap();
+        later(&world, FRESH);
+        let began = Instant::now();
+        assert_eq!(shown(&world, Some(ORG)).0.len(), 0);
+        assert!(began.elapsed() < TURN * 10);
+        drop(turn);
+    }
+
+    #[test]
+    fn a_slow_network_gets_more_time_at_the_next_try() {
+        let (mut world, _folder) = world(&[(DEFAULT, None)]);
+        world.silent = vec![ORG.into()];
+        let waited = |world: &Fake| {
+            let (_, err, asked) = shown(world, Some(ORG));
+            let time = err.split_once("No answer within ").and_then(|(_, rest)| rest.split_once(" seconds"));
+            (time.map_or(String::new(), |(time, _)| time.into()), asked > 0)
+        };
+        for seconds in ["0.005", "0.01", "0.02", "0.02"] {
+            assert_eq!(waited(&world), (seconds.into(), true));
+            // Still only once in an hour.
+            assert_eq!(waited(&world), (String::new(), false));
+            later(&world, PAUSE);
+        }
+        // A lookup that fails at once is no reason to go back. An answer is.
+        world.silent.clear();
+        assert!(shown(&world, Some(ORG)).1.contains("offline"));
+        later(&world, PAUSE);
+        world.silent = vec![ORG.into()];
+        assert_eq!(waited(&world).0, "0.02");
+        later(&world, PAUSE);
+        world.silent.clear();
+        world.lists.insert(ORG.into(), None);
+        assert_eq!(shown(&world, Some(ORG)).1, "");
+        later(&world, OLD + 1);
+        world.silent = vec![ORG.into()];
+        assert_eq!(waited(&world).0, "0.005");
+    }
+
+    /// For the domain of a catalog an answer without a proof is enough. That is no copy for a source that the user
+    /// names, which has a list.
+    #[test]
+    fn a_copy_without_proof_is_none_for_a_source_that_the_user_names() {
+        let (mut world, _folder) = world(&[(DEFAULT, None)]);
+        world.unproved = vec![ORG.into()];
+        assert_eq!(shown(&world, Some(ORG)).1, "");
+        assert_eq!(shown(&world, Some(ORG)), (vec![], String::new(), 0));
+        world.notices = Some(ORG.into());
+        let (_, err, asked) = shown(&world, None);
+        assert!(
+            err.contains("The lookup failed 0 minutes ago") && err.contains("no earlier copy") && asked == 0,
+            "{err}"
+        );
+        later(&world, PAUSE);
+        let (_, err, asked) = shown(&world, None);
+        assert!(err.contains("No record was found, and nothing proves") && asked == 1, "{err}");
+        // The other way to name it goes on as before.
+        world.notices = None;
+        assert_eq!(shown(&world, Some(ORG)), (vec![], String::new(), 0));
+    }
+
+    #[test]
+    fn a_result_says_how_old_a_copy_is() {
+        let unread = vec![
+            ("a.org".into(), Instead::Nothing),
+            ("b.org".into(), Instead::Copy(Some(700_000))),
+            ("c.org".into(), Instead::Copy(None)),
+        ];
+        let mut record = json!({});
+        Report { unread, ..Report::default() }.json(&mut record);
+        let expected = r#"{"unread_notice_lists":[{"source":"a.org"},{"copy_age":700000,"source":"b.org"},{"copy_age":null,"source":"c.org"}]}"#;
+        assert_eq!(json::canonical(&record), expected);
+    }
+
+    #[test]
     fn a_failed_lookup_keeps_what_another_command_read_meanwhile() {
         // Checks can run side by side. The one that reaches nobody must not hide what another one has read.
         for silent in [false, true] {
@@ -1337,14 +1696,14 @@ mod tests {
             let watch = Watch::start(&world, &[ORG], vec![]).unwrap();
             later(&world, 1);
             let now = world.clock.get();
-            store(ORG, &Kept { asked: now, read: Some((now, Some(list(&[wrong()])))) });
+            store(ORG, &copy(now, now, Some(&list(&[wrong()]))));
             later(&world, 1);
             // This command has the new notice too, and so has every later one.
             assert_eq!(watch.scope(&[ORG]).lines(&rule()).unwrap().len(), 1);
             drop(watch);
             later(&world, FRESH - 2);
             assert_eq!(shown(&world, Some(ORG)).0.len(), 1);
-            assert_eq!(load(ORG, world.clock.get()).unwrap().read.unwrap().0, now);
+            assert_eq!(load(ORG, world.clock.get()).unwrap().read.unwrap().at, Some(now));
         }
     }
 

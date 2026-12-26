@@ -33,14 +33,17 @@ fn private(root: PathBuf) -> Option<PathBuf> {
     (safe(parent, 0o002) && safe(&root, 0o077)).then_some(root)
 }
 
-/// One atomic file per item. Concurrent commands never see a partial one.
-pub fn write(root: &Path, filename: &str, data: &[u8]) -> Result {
+/// Make a folder of the cache and the two above it.
+pub fn prepare(root: &Path) -> Result {
     // ~/.cache must not be open to others either, or the module cache of Lean refuses to keep anything in it.
     let mut folders: Vec<_> = root.ancestors().take(3).collect();
     folders.reverse();
-    for folder in folders {
-        make(folder).map_err(|err| Error::file(folder, err))?;
-    }
+    folders.into_iter().try_for_each(|folder| make(folder).map_err(|err| Error::file(folder, err)))
+}
+
+/// One atomic file per item. Concurrent commands never see a partial one.
+pub fn write(root: &Path, filename: &str, data: &[u8]) -> Result {
+    prepare(root)?;
     let work = sys::TempDir::within(root, "tmp")?;
     let staged = work.path().join("record");
     fs::write(&staged, data)?;

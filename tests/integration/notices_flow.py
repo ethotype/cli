@@ -101,7 +101,7 @@ class Lab:
         for path in self.copies.glob("*.json"):
             copy = json.loads(path.read_text())
             for field in ("asked", "read"):
-                if field in copy:
+                if copy.get(field) is not None:
                     copy[field] -= seconds
             path.write_text(json.dumps(copy))
 
@@ -258,6 +258,14 @@ def run_flow():
         answer = json.loads(lab.wallet("check", ref, addr, "--json", status=2)[0])
         assert sorted(entry["source"] for entry in answer["unread_notice_lists"]) == [DOMAIN, DEFAULT], answer
         assert all(entry["copy_age"] >= 8 * DAY for entry in answer["unread_notice_lists"]), answer
+        # The clock was ahead when the lists were read, and somebody has set it right. The copies keep counting, and
+        # the wallet asks at once, because it does not know how old they are.
+        lab.later(-30 * DAY)
+        lab.asked()
+        out, err = lab.wallet("check", ref, addr, status=2)
+        assert f"{DEFAULT}: The model is known to be wrong." in out and f"{about} This block" in out, out
+        assert len(unread(err)) == 2 and all("of unknown age" in line for line in unread(err)), err
+        assert {record(DOMAIN), record(DEFAULT)} <= set(lab.asked())
 
         # Both publishers withdraw their notices with a signature. A day later at most, the verdict is back.
         lab.answer(record(DOMAIN), f"signed {empty}")

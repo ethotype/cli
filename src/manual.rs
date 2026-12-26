@@ -138,7 +138,7 @@ ethotype list \-\-all \-\-json returns catalogs and fetched paths. A single cata
 .PP
 ethotype check \-\-json accepts one property and one target. A verified result records verdict, property, target, runtime_sha256, proof, checker, inputs and any block details. UNKNOWN includes a reason and may omit unavailable fields. Usage errors leave standard output empty.
 .PP
-If a list has a notice about the model of the rule, the result also has model and notices, each notice with its source and with applies, which says whether it speaks against this check. accepted_model names the model if \-\-accept\-model let the verdict stand against a notice, and the line for scripts then ends with accepted_model=CID. unread_notice_lists names the sources whose list could not be read, with copy_age in seconds if an older copy was used.
+If a list has a notice about the model of the rule, the result also has model and notices, each notice with its source and with applies, which says whether it speaks against this check. accepted_model names the model if \-\-accept\-model let the verdict stand against a notice, and the line for scripts then ends with accepted_model=CID. unread_notice_lists names the sources whose list could not be read, with copy_age in seconds if an older copy was used, or null if its age is not known.
 .SH EXIT STATUS",
     );
     page.paragraph("0", "PASS for a check, success for other commands.");
@@ -205,7 +205,8 @@ For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. etho
     page.paragraph(
         "ETHOTYPE_DNS_SERVER",
         "Resolver IP, used instead of any other. By default the system resolver \
-         comes first, then 1.1.1.1 if the answer has no verifiable DNSSEC data. Signatures are checked \
+         comes first, then 1.1.1.1 if the answer has no verifiable DNSSEC data. For a list of notices \
+         1.1.1.1 is also asked if there is no answer after one second. Signatures are checked \
          locally. Reading through Kubo turns off 1.1.1.1. A fixed catalog CID bypasses DNS.",
     );
     let services: Vec<_> = ethereum::PUBLIC.iter().filter_map(|url| url.split('/').nth(2)).collect();

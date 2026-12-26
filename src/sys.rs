@@ -22,7 +22,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 /// What an interrupted command must clean up: private folders and running children.
@@ -54,6 +54,11 @@ pub fn base(name: &str, fallback: &str) -> Result<PathBuf> {
         Some(path) if path.is_absolute() => Ok(path),
         _ => Ok(home()?.join(fallback)),
     }
+}
+
+/// The Unix time of this machine.
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
 }
 
 /// A setting of Ethotype. Its name from the PCC preview still works, because ignoring that could send a

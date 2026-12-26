@@ -121,7 +121,7 @@ fn lock(cache: &Path, limit: Limit) -> Result<File> {
 
 /// Wait so long at most for a lock on this file, which lasts until the result is dropped or the process ends.
 /// None if somebody else holds the lock at the end of that time.
-pub(super) fn lock_within(path: &Path, wait: Duration) -> Result<Option<File>> {
+pub fn lock_within(path: &Path, wait: Duration) -> Result<Option<File>> {
     let file = File::options().append(true).create(true).open(path).map_err(|err| Error::file(path, err))?;
     let end = Instant::now() + wait;
     loop {

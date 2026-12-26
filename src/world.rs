@@ -7,7 +7,7 @@ use crate::{
     ethereum::{self, Snapshot, Target},
     ipfs, lean, library,
     models::Rule,
-    notices::{self, Published, Source},
+    notices::{self, Answer, Source},
     project::{self, Terms},
     property_dag, proving, sys, toolchain,
     uint::U256,
@@ -16,7 +16,7 @@ use crate::{
 use std::{
     path::{Path, PathBuf},
     sync::mpsc::Receiver,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 pub trait World {
@@ -104,7 +104,7 @@ pub trait World {
     }
 
     /// Start to read the list of notices of a source. The answer comes later, or never.
-    fn notices(&self, source: &Source) -> Receiver<Result<Published>> {
+    fn notices(&self, source: &Source) -> Receiver<Answer> {
         notices::ask(source)
     }
 
@@ -115,7 +115,7 @@ pub trait World {
 
     /// The Unix time of this machine. It says how old the copy of a list of notices is.
     fn now(&self) -> u64 {
-        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
+        sys::now()
     }
 
     /// Make sure that Lean is there.
@@ -170,6 +170,7 @@ pub mod fake {
         content::{cid, hex, sha256},
         error::{Error, Kind},
         identity, invalid,
+        notices::Published,
     };
     use std::{
         cell::{Cell, RefCell},
@@ -240,7 +241,7 @@ pub mod fake {
         pub unproved: Vec<String>,
         /// Sources that do not answer in time. Their lookups stay open here.
         pub silent: Vec<String>,
-        pub open: RefCell<Vec<Sender<Result<Published>>>>,
+        pub open: RefCell<Vec<Sender<Answer>>>,
         /// The Unix time of this machine.
         pub clock: Cell<u64>,
         /// One verdict for each call of verify. Then it is unknown.
@@ -446,7 +447,7 @@ pub mod fake {
             self.notices.clone()
         }
 
-        fn notices(&self, source: &Source) -> Receiver<Result<Published>> {
+        fn notices(&self, source: &Source) -> Receiver<Answer> {
             self.call(format!("notices {source}"));
             let (send, receive) = mpsc::channel();
             if self.silent.contains(&source.to_string()) {
@@ -454,7 +455,7 @@ pub mod fake {
                 return receive;
             }
             let block = |key: &str| self.get(key, notices::LIMIT).map(Published::List);
-            let answer = match source {
+            let said = match source {
                 Source::Cid(key) => block(key),
                 Source::Domain(domain) => match self.lists.get(domain) {
                     Some(Some(key)) => block(key),
@@ -463,7 +464,7 @@ pub mod fake {
                     None => Err(invalid!("offline")),
                 },
             };
-            send.send(answer).unwrap();
+            send.send(Answer { at: self.clock.get(), said }).unwrap();
             receive
         }
 

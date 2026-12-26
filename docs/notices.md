@@ -37,7 +37,7 @@ The answer does not say whether Lean found PASS or FAIL. With `--json` the resul
 | `model` | The CID of the model of the rule. Only there if a list has a notice about it. |
 | `notices` | Each notice about the model with its `source`, and `applies`: whether it speaks against this check. A notice that this version cannot read has `"unread":true` in place of its fields. |
 | `accepted_model` | The model, if a notice speaks against the check and you accepted the model. Then the verdict stands. |
-| `unread_notice_lists` | The sources whose list could not be read, each with `copy_age` in seconds if an older copy was used. |
+| `unread_notice_lists` | The sources whose list could not be read, each with `copy_age` in seconds if an older copy was used. It is `null` if nobody knows the age of the copy. |
 
 A result without notices and with every list read has none of these fields, and is the result of earlier versions.
 
@@ -104,7 +104,7 @@ export ETHOTYPE_NOTICES=none                   # read no list
 
 A value that is neither is an error, and the check answers UNKNOWN. A service on a machine without a network gets the list as a block in the [folder of `ETHOTYPE_BLOCKS`](ipfs.md#blocks-from-a-folder) and names its CID in `ETHOTYPE_NOTICES`. Somebody has to bring it a new list when there is one.
 
-Ethotype downloads a whole list and looks for the model on your machine. So a resolver sees the name `_dnslink.notices.pcc.<domain>.` and a gateway sees the CID of the list. Neither learns which rule or model you check. With `IPFS_PATH` set, the list comes through your own node, and 1.1.1.1 is never asked.
+Ethotype downloads a whole list and looks for the model on your machine. So a resolver sees the name `_dnslink.notices.pcc.<domain>.` and a gateway sees the CID of the list. Neither learns which rule or model you check. Your own resolver is asked first. If it gives no signed answer, or none after one second, Ethotype asks 1.1.1.1 too, which then sees the name. With `IPFS_PATH` or `ETHOTYPE_DNS_SERVER` set, 1.1.1.1 is never asked. With `IPFS_PATH` set, the list also comes through your own node.
 
 ## How old a list can be
 
@@ -113,13 +113,17 @@ A check must not get slow or fail because of a list. So Ethotype keeps the last 
 - A copy that is less than a day old is used, and nobody is asked.
 - After a day Ethotype asks again, beside the check. It waits at most four seconds for the answer, counted from the start of the lookup.
 - If asking fails, the check uses the copy and gives its verdict. It asks again after an hour at the earliest.
-- If the copy is then older than a week, or there is none, the check says so in one line on stderr and in `unread_notice_lists`, and gives its verdict.
+- If no answer came in the four seconds, the next lookup gets eight, and those after it sixteen, until the domain answers. So a slow network gets the list in the end. Where the lookup is blocked, one check in an hour takes up to sixteen seconds.
+- If the copy is older than a week, or there is none, a check that could not read the list says so in one line on stderr and in `unread_notice_lists`, and gives its verdict.
+- If the clock of the machine was set back after a copy was read, nobody knows how old the copy is. It keeps counting. Ethotype asks at once, and if that fails, the check says that the copy is of unknown age until the domain answers.
 
 ```
 The list of notices of winterlock.app could not be read. No validated DNS response for _dnslink.notices.pcc.winterlock.app. The copy in use is 8 days old, so a notice about a model can go unseen.
 ```
 
-A list that is named by its CID in `ETHOTYPE_NOTICES` is read each time and has no copy.
+The time of a copy is the time at which the domain named the list. Commands can run side by side, and one can come to its answer late. It then uses what another one has read after that, and never puts an older list back.
+
+A list that is named by its CID in `ETHOTYPE_NOTICES` is read each time and has no copy. The check waits at most four seconds for it.
 
 This has a price, and you should know it:
 
@@ -127,7 +131,7 @@ This has a price, and you should know it:
 - **Whoever can block the lookup can hide a new notice.** That is somebody who controls your network, your resolver or the gateways. For a week after the last read nothing shows this. After that every check says that the list could not be read, for as long as the lookup is blocked, and still gives its verdict. A script that does not read stderr or `unread_notice_lists` never notices.
 - **Whoever can answer DNS in place of the domain can repeat an old signed answer.** It names the old list, and the machine takes that for a fresh read. So a new notice stays hidden without a sign until the old signature expires. The zone decides when that is, often after days or weeks. Then the week above begins.
 - Nobody can add a notice without the signature of the domain. A notice that your machine has read keeps counting while the list cannot be read, however long.
-- **Whoever can forge DNS answers can hide the list of a catalog's domain from a machine that never read it, without a sign, for as long as he does it and up to a day longer.** Most domains have no list. A machine can often not prove that: Ethotype's own DNSSEC check verifies records and not their absence, and only BIND `delv` does both. So an answer "no such record" without proof is believed for the domain of a catalog from which this machine never read a list. It is not believed for `winterlock.app`, for a source in `ETHOTYPE_NOTICES`, or for a domain whose list this machine has read. There it counts as a lookup that failed.
+- **Whoever can forge DNS answers can hide the list of a catalog's domain from a machine that never read it, without a sign, for as long as he does it and up to a day longer.** Most domains have no list. A machine can often not prove that: Ethotype's own DNSSEC check verifies records and not their absence, and only BIND `delv` does both. So an answer "no such record" without proof is believed for the domain of a catalog from which this machine never read a list. It is not believed for `winterlock.app`, for a source in `ETHOTYPE_NOTICES`, or for a domain whose list this machine has read. There it counts as a lookup that failed, also if it was believed before for a catalog.
 - Whoever can write into the folder of copies can hide notices. Ethotype uses the folder only if it and the folders above it are yours and nobody else can write to them. With `ETHOTYPE_NO_CACHE=1` there are no copies and every check asks.
 
 If a verdict must not stand on an old list, treat a result with `unread_notice_lists` as UNKNOWN in your own code.

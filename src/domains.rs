@@ -8,11 +8,23 @@ use crate::{
     ethereum, invalid, ipfs, need, sys,
 };
 use serde_json::{Value, json};
-use std::{net::IpAddr, process::Command, time::Duration};
+use std::{
+    net::IpAddr,
+    process::Command,
+    sync::{Arc, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
 
 const IPFS_NS: [u8; 2] = [0xe3, 0x01]; // ERC-1577 IPFS multicodec
 const PUBLIC_DNS: &str = "1.1.1.1";
 const TIMEOUT: Duration = Duration::from_secs(12);
+/// How long the resolver of the user has alone for a list of notices before a public one is asked beside it. It can
+/// take delv all of its time to see that nobody answers, and no check waits for that.
+const HEAD_START: Duration = Duration::from_secs(1);
+/// After this time an answer that proves nothing is enough for a list of notices. A check that waits for the list
+/// waits a little longer.
+const ENOUGH: Duration = Duration::from_secs(3);
 
 /// Check and normalize a domain.
 pub fn name(domain: &str) -> Result<String> {
@@ -69,7 +81,7 @@ pub fn resolve(domain: &str, browse: bool) -> Result<String> {
     if host.ends_with(".eth") {
         return catalog(&host, ethereum::endpoint("ENS_RPC_URL"), ethereum::endpoint("ETH_RPC_URL"), &rpc);
     }
-    dns(&|dns| dns.link(&host, browse))
+    dns()?.link(&host, browse)
 }
 
 /// What a domain says about its list of notices.
@@ -91,21 +103,21 @@ pub fn notices(domain: &str) -> Result<Listed> {
     if host.ends_with(".eth") {
         return listed(&host, ethereum::endpoint("ENS_RPC_URL"), ethereum::endpoint("ETH_RPC_URL"), &rpc);
     }
-    dns(&|dns| dns.notices(&host))
+    dns()?.notices(&host, HEAD_START, ENOUGH)
 }
 
-/// Ask DNS the way the settings of the user say.
-fn dns<T>(ask: &dyn Fn(&Dns) -> Result<T>) -> Result<T> {
+/// DNS the way the settings of the user say.
+fn dns() -> Result<Dns> {
     let server = match sys::setting("DNS_SERVER").filter(|server| !server.is_empty()) {
         Some(server) => Some(address(&server)?),
         None => None,
     };
     let installed = sys::which("delv").is_some();
-    ask(&Dns {
-        delv: if installed { Some(&delv) } else { None },
-        builtin: &|query, server| {
+    Ok(Dns {
+        delv: if installed { Some(Arc::new(delv)) } else { None },
+        builtin: Arc::new(|query, server| {
             dnssec::lookup(query, server.map(String::from).or_else(dnssec::system_resolver).as_deref())
-        },
+        }),
         server,
         private: ipfs::use_kubo(),
     })
@@ -126,13 +138,21 @@ enum Reply {
     Unsigned,
 }
 
-/// Takes the query and the server.
-type Ask<'a, T> = &'a dyn Fn(&str, Option<&str>) -> Option<T>;
+impl Reply {
+    /// Whether nobody else needs to be asked. A signature says so, or delv proves that there can be none.
+    fn settled(&self) -> bool {
+        matches!(self, Self::Records(_) | Self::Denied)
+    }
+}
 
-struct Dns<'a> {
+/// Takes the query and the server.
+type Ask<T> = Arc<dyn Fn(&str, Option<&str>) -> Option<T> + Send + Sync>;
+
+#[derive(Clone)]
+struct Dns {
     /// Whether BIND delv succeeded, and its output.
-    delv: Option<Ask<'a, (bool, String)>>,
-    builtin: Ask<'a, Answer>,
+    delv: Option<Ask<(bool, String)>>,
+    builtin: Ask<Answer>,
     /// The user's choice.
     server: Option<String>,
     /// Never tell a public resolver what the user looks up.
@@ -167,10 +187,10 @@ fn word(text: &str) -> (&str, &str) {
     (word, rest.trim_start())
 }
 
-impl Dns<'_> {
+impl Dns {
     /// Ask one resolver and check the signatures here. None means the answer did not validate.
     fn delv(&self, query: &str, server: Option<&str>) -> Option<Reply> {
-        let (success, output) = self.delv.and_then(|delv| delv(query, server))?;
+        let (success, output) = self.delv.as_ref().and_then(|delv| delv(query, server))?;
         let mut lines = output.lines();
         let status = match lines.next() {
             Some("; negative response, fully validated") => return Some(Reply::Denied),
@@ -186,7 +206,7 @@ impl Dns<'_> {
     fn builtin(&self, query: &str, server: Option<&str>) -> Option<Reply> {
         match (self.builtin)(query, server) {
             Some(answer) if answer.0 == Status::Validated => Some(Reply::Records(answer)),
-            Some((Status::Missing, _)) if server.is_some() => Some(Reply::Unproved),
+            Some((Status::Missing, _)) => Some(Reply::Unproved),
             Some(_) if server.is_some() => Some(Reply::Unsigned),
             _ => None,
         }
@@ -200,12 +220,49 @@ impl Dns<'_> {
     /// Ask the resolver of the user, and a public one if that leaves the question open.
     fn reply(&self, query: &str) -> Option<Reply> {
         let answer = self.ask(query, self.server.as_deref());
+        // The usual resolver drops signatures. That it has no record is no answer about a catalog.
+        let answer = answer.filter(|reply| self.server.is_some() || *reply != Reply::Unproved);
         // Many routers and Ubuntu's default resolver drop signatures. A public resolver only carries
         // the signed answer, but it sees the name. Never ask it in private mode or against a choice.
         if answer.is_none() && self.server.is_none() && !self.private {
             return self.ask(query, Some(PUBLIC_DNS));
         }
         answer
+    }
+
+    /// The same for a list of notices, for which no check waits long. The public resolver is asked as soon as that of
+    /// the user has no answer or has had its time alone, and then the first settled answer of the two counts. One
+    /// that proves nothing counts when both have ended, or when enough time is over.
+    fn soon(&self, query: &str, alone: Duration, enough: Duration) -> Option<Reply> {
+        if self.server.is_some() || self.private {
+            return self.ask(query, self.server.as_deref());
+        }
+        let started = Instant::now();
+        let (send, receive) = mpsc::channel();
+        let begin = |server: Option<&'static str>| {
+            let (dns, query, send) = (self.clone(), query.to_string(), send.clone());
+            // Without a thread this resolver gives no answer.
+            let _ = thread::Builder::new().spawn(move || send.send((server, dns.ask(&query, server))));
+        };
+        begin(None);
+        let mut held = receive.recv_timeout(alone).ok().and_then(|(_, reply)| reply);
+        if held.as_ref().is_some_and(Reply::settled) {
+            return held;
+        }
+        begin(Some(PUBLIC_DNS));
+        drop(send);
+        loop {
+            let left = held.as_ref().map(|_| enough.saturating_sub(started.elapsed()));
+            // Who waits for a list gives up by itself, so without any answer there is no hurry here.
+            let next = left.map_or_else(|| receive.recv().ok(), |left| receive.recv_timeout(left).ok());
+            let Some((server, reply)) = next else { return held };
+            match reply {
+                Some(reply) if reply.settled() => return Some(reply),
+                // The public resolver passes signatures on, so its word about a missing one is worth more.
+                Some(reply) if server.is_some() || held.is_none() => held = Some(reply),
+                _ => {}
+            }
+        }
     }
 
     /// The CIDs that the DNSLinks in these records name.
@@ -261,9 +318,9 @@ impl Dns<'_> {
 
     /// The list of notices at a name. Only a signed answer names one. A signed answer without a DNSLink says
     /// that the domain has none.
-    fn notices(&self, host: &str) -> Result<Listed> {
+    fn notices(&self, host: &str, alone: Duration, enough: Duration) -> Result<Listed> {
         let query = format!("_dnslink.{host}.");
-        let lines = match self.reply(&query) {
+        let lines = match self.soon(&query, alone, enough) {
             Some(Reply::Records((Status::Validated, lines))) => lines,
             Some(Reply::Denied) => return Ok(Listed::Nothing { proved: true }),
             Some(Reply::Unproved) => return Ok(Listed::Nothing { proved: false }),
@@ -335,7 +392,7 @@ fn catalog(host: &str, ens: Option<String>, eth: Option<String>, rpc: Rpc) -> Re
 mod tests {
     use super::*;
     use crate::{content::cid, ens::tests::response};
-    use std::cell::RefCell;
+    use std::{cell::RefCell, sync::Mutex};
 
     const DOMAIN: &str = "example.org";
     const QUERY: &str = "_dnslink.pcc.example.org.";
@@ -360,25 +417,27 @@ mod tests {
         server: Option<&str>,
         private: bool,
     ) -> (std::result::Result<String, String>, Vec<String>, Vec<String>) {
-        let (one, two) = (RefCell::new(vec![]), RefCell::new(vec![]));
-        let log = |list: &RefCell<Vec<String>>, query: &str, server: Option<&str>| {
+        type Log = Arc<Mutex<Vec<String>>>;
+        let (one, two) = (Log::default(), Log::default());
+        let log = |list: &Log, query: &str, server: Option<&str>| {
             assert_eq!(query, QUERY);
-            list.borrow_mut().push(server.unwrap_or("system").to_string());
-            list.borrow().len() - 1
+            let mut list = list.lock().unwrap();
+            list.push(server.unwrap_or("system").to_string());
+            list.len() - 1
         };
-        let run = |query: &str, server: Option<&str>| {
-            let at = log(&one, query, server);
-            delv.and_then(|answers| answers.get(at).copied().flatten()).map(|text| (true, text.to_string()))
-        };
-        let lookup = |query: &str, server: Option<&str>| builtin.get(log(&two, query, server)).cloned().flatten();
-        let dns = Dns {
-            delv: if delv.is_some() { Some(&run) } else { None },
-            builtin: &lookup,
-            server: server.map(String::from),
-            private,
-        };
+        let run = delv.map(|answers| -> Ask<(bool, String)> {
+            let (one, answers) = (one.clone(), answers.iter().map(|text| text.map(String::from)).collect::<Vec<_>>());
+            Arc::new(move |query, server| {
+                answers.get(log(&one, query, server)).cloned().flatten().map(|text| (true, text))
+            })
+        });
+        let (asked, answers) = (two.clone(), builtin.to_vec());
+        let lookup =
+            move |query: &str, server: Option<&str>| answers.get(log(&asked, query, server)).cloned().flatten();
+        let dns = Dns { delv: run, builtin: Arc::new(lookup), server: server.map(String::from), private };
         let found = dns.link(&name(DOMAIN).unwrap(), browse).map_err(|err| err.text);
-        (found, one.into_inner(), two.into_inner())
+        let asked = |log: Log| log.lock().unwrap().clone();
+        (found, asked(one), asked(two))
     }
 
     #[test]
@@ -481,8 +540,8 @@ mod tests {
             assert_eq!(servers, [asked]);
         }
         // The output of a failed delv does not count.
-        let failed = |_: &str, _: Option<&str>| Some((false, valid.clone()));
-        let dns = Dns { delv: Some(&failed), builtin: &|_, _| None, server: None, private: true };
+        let failed = move |_: &str, _: Option<&str>| Some((false, valid.clone()));
+        let dns = Dns { delv: Some(Arc::new(failed)), builtin: Arc::new(|_, _| None), server: None, private: true };
         assert!(dns.link("pcc.example.org", true).is_err());
     }
 
@@ -521,20 +580,74 @@ mod tests {
         assert_eq!((found, asked), (Ok(key()), servers(&["192.0.2.1"])));
     }
 
-    /// What the two ways to ask say about the list of notices of the domain.
+    /// What the two ways to ask say about the list of notices of the domain, whichever server they ask.
     fn list(delv: Option<&str>, builtin: Option<Answer>, server: Option<&str>) -> std::result::Result<Listed, String> {
         let query = "_dnslink.notices.pcc.example.org.";
-        let run = |asked: &str, _: Option<&str>| {
-            assert_eq!(asked, query);
-            delv.map(|text| (true, text.to_string()))
-        };
-        let lookup = |asked: &str, _: Option<&str>| {
+        let delv = delv.map(|text| -> Ask<(bool, String)> {
+            let text = text.to_string();
+            Arc::new(move |asked, _| {
+                assert_eq!(asked, query);
+                Some((true, text.clone()))
+            })
+        });
+        let lookup = move |asked: &str, _: Option<&str>| {
             assert_eq!(asked, query);
             builtin.clone()
         };
-        let delv: Option<Ask<(bool, String)>> = if delv.is_some() { Some(&run) } else { None };
-        let dns = Dns { delv, builtin: &lookup, server: server.map(String::from), private: false };
-        dns.notices(&notices_name(DOMAIN).unwrap()).map_err(|err| err.text)
+        let dns = Dns { delv, builtin: Arc::new(lookup), server: server.map(String::from), private: false };
+        dns.notices(&notices_name(DOMAIN).unwrap(), HEAD_START, ENOUGH).map_err(|err| err.text)
+    }
+
+    /// What a resolver says about the list of notices of the domain.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Says {
+        /// The list, with a signature.
+        List,
+        /// The same after a while.
+        Late,
+        /// That there is no record, without a proof.
+        Missing,
+        /// Records without a signature.
+        Unsigned,
+        /// Nothing that can be used.
+        Fails,
+        /// Nothing at all before a test is over.
+        Silent,
+    }
+
+    /// The answer about the list when the resolver of the user and the public one say this, and who was asked.
+    fn two(
+        own: Says,
+        public: Says,
+        (server, private): (Option<&str>, bool),
+        [alone, enough]: [u64; 2],
+    ) -> (std::result::Result<Listed, String>, Vec<String>) {
+        let asked = Arc::new(Mutex::new(vec![]));
+        let (log, chosen) = (asked.clone(), server.map(String::from));
+        let lookup = move |query: &str, server: Option<&str>| {
+            log.lock().unwrap().push(server.unwrap_or("system").to_string());
+            let record = format!("{query} TXT \"dnslink=/ipfs/{}\"", key());
+            let says = if server == chosen.as_deref() { own } else { public };
+            match says {
+                Says::Late => thread::sleep(Duration::from_millis(200)),
+                Says::Silent => thread::sleep(Duration::from_secs(600)),
+                _ => {}
+            }
+            match says {
+                Says::List | Says::Late => Some((Status::Validated, vec![record])),
+                Says::Missing => Some((Status::Missing, vec![])),
+                Says::Unsigned => Some((Status::Unsigned, vec![record])),
+                Says::Fails | Says::Silent => None,
+            }
+        };
+        let dns = Dns { delv: None, builtin: Arc::new(lookup), server: server.map(String::from), private };
+        let (began, time) = (Instant::now(), Duration::from_millis);
+        let found = dns.notices(&notices_name(DOMAIN).unwrap(), time(alone), time(enough));
+        // Nobody waits for a resolver that says nothing.
+        assert!(began.elapsed() < Duration::from_secs(60));
+        let mut asked = asked.lock().unwrap().clone();
+        asked.sort();
+        (found.map_err(|err| err.text), asked)
     }
 
     #[test]
@@ -582,6 +695,58 @@ mod tests {
             let found = list(delv.as_deref(), builtin, server);
             assert!(found.as_ref().is_err_and(|text| text.contains(reason)), "{found:?}");
         }
+    }
+
+    #[test]
+    fn a_silent_resolver_does_not_use_up_the_time_of_a_check() {
+        use Says::*;
+        const LONG: u64 = 300_000;
+        let (list, unproved) = (Ok(Listed::Link(key())), Ok(Listed::Nothing { proved: false }));
+        let usual = (None, false);
+        let (one, both) = (servers(&["system"]), servers(&[PUBLIC_DNS, "system"]));
+        // The public resolver is asked beside the one of the user, and at once if that one has no answer.
+        assert_eq!(two(Silent, List, usual, [20, LONG]), (list.clone(), both.clone()));
+        for own in [Fails, Missing, Unsigned] {
+            assert_eq!(two(own, List, usual, [LONG, LONG]), (list.clone(), both.clone()));
+        }
+        // It does not see the name if the resolver of the user has the answer in time. After that the first
+        // answer with a signature counts, of whichever it is.
+        assert_eq!(two(List, Silent, usual, [LONG, LONG]), (list.clone(), one));
+        for public in [Silent, Fails, Missing, Unsigned] {
+            assert_eq!(two(Late, public, usual, [20, LONG]), (list.clone(), both.clone()));
+        }
+        // An answer without a proof counts when nobody else is left, or when there is no more time for the other.
+        for (own, public, enough) in
+            [(Missing, Fails, LONG), (Fails, Missing, LONG), (Missing, Silent, 50), (Silent, Missing, 50)]
+        {
+            assert_eq!(two(own, public, usual, [20, enough]).0, unproved);
+        }
+        let (found, _) = two(Missing, Unsigned, usual, [20, LONG]);
+        assert!(found.unwrap_err().contains("may be forged"));
+        let (found, _) = two(Fails, Fails, usual, [20, LONG]);
+        assert!(found.unwrap_err().starts_with("No validated DNS response"));
+        // A check that waits for the list still waits then.
+        assert!(HEAD_START < ENOUGH && ENOUGH < crate::notices::PATIENCE);
+    }
+
+    /// Nobody else is asked then, so this is all that anybody will say about the list.
+    #[test]
+    fn private_mode_and_a_chosen_server_learn_that_a_domain_has_no_list() {
+        for (setting, asked) in [((None, true), "system"), ((Some("192.0.2.1"), false), "192.0.2.1")] {
+            let ask = |own| two(own, Says::List, setting, [0, 0]);
+            let asked = servers(&[asked]);
+            assert_eq!(ask(Says::Late), (Ok(Listed::Link(key())), asked.clone()));
+            assert_eq!(ask(Says::Missing), (Ok(Listed::Nothing { proved: false }), asked.clone()));
+            for own in [Says::Fails, Says::Unsigned] {
+                let (found, servers) = ask(own);
+                assert!(found.is_err() && servers == asked, "{found:?} {servers:?}");
+            }
+        }
+        // For a catalog a missing record is no answer of the usual resolver, as before.
+        let missing = Some((Status::Missing, vec![]));
+        let (found, _, asked) = run(None, &[missing], false, None, true);
+        assert!(found.unwrap_err().starts_with("No validated DNS response for _dnslink.pcc.example.org."));
+        assert_eq!(asked, ["system"]);
     }
 
     #[test]
