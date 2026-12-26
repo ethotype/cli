@@ -63,7 +63,7 @@ ethotype \- verify security properties of smart contract bytecode
     );
     page.raw(PURPOSE);
     page.raw(
-        r"Run ethotype list to explore offline or ethotype help tutorial for a complete local proof.
+        r"Run ethotype list DOMAIN to read the rules that a domain publishes, or ethotype help tutorial for a complete local proof.
 Run ethotype help COMMAND or ethotype COMMAND \-\-help for any command below.
 Use ethotype help publish proof for a nested command.
 .SH CONCEPTS",
@@ -77,13 +77,22 @@ Use ethotype help publish proof for a nested command.
     page.paragraph(
         "Catalog",
         "A map from names to property CIDs. A domain can change the catalog it publishes. \
-         The bundled and cached lists are browsing aids. Checks never use a cached domain selection.",
+         No catalog comes with Ethotype. It remembers the ones that you read, and these cached lists \
+         are browsing aids. Checks never use a cached domain selection.",
     );
     page.paragraph(
         "Evidence",
         "A proof or refutation about specific runtime bytes. Ethotype retrieves candidates \
          from IPFS or reads a local proof, then checks the evidence locally with Lean. \
          CHECKED means the certificate was accepted. Use ethotype check for a verdict.",
+    );
+    page.paragraph(
+        "Notice",
+        "What a publisher says against a model: that it is wrong, or that it describes a chain only \
+         before some time. Lean checks proofs and nothing checks a model, and a published model cannot \
+         be corrected. The domain of a catalog and winterlock.app can each publish a list of notices. \
+         ethotype check answers UNKNOWN where a notice speaks against the model of its rule, and \
+         --accept-model lets the verdict stand. A notice never makes a PASS or a FAIL.",
     );
     page.paragraph(
         "Prepared predicate",
@@ -117,6 +126,8 @@ Use ethotype help publish proof for a nested command.
         r".SH VERIFICATION
 Use ethotype show to inspect the exact rule and the order of its inputs. A PASS covers only that rule, in the model that it pins. Obtain expected values independently of the deployment being checked.
 .PP
+ethotype show prints the CID of the model as Definitions, and each notice against it. A notice that a model is wrong speaks against every check. A notice that a model describes a chain only before some time speaks against a check of an address on that chain, at a block of that time or later, and not against a check of a file. A check uses the last copy of a list for a day. If a list cannot be read and the copy is older than a week, or there is none, the check says so in one line and gives its verdict. So whoever can block the lookup can hide a new notice.
+.PP
 Use a 20-byte hex address starting with 0x to check a deployment. Ethotype reads runtime code and required state at one block from one RPC provider. The result depends on the accuracy of those observations.
 .PP
 For a file, supply deployed runtime bytes as pairs of hex digits with an optional 0x prefix. Local proof files cover one runtime. Linked proofs use IPFS. If the bytes change, the previous certificate may no longer verify, even when the rule still holds.
@@ -126,6 +137,8 @@ Progress and diagnostics go to standard error. Redirect standard output to save 
 ethotype list \-\-all \-\-json returns catalogs and fetched paths. A single catalog or project returns a name-to-CID map.
 .PP
 ethotype check \-\-json accepts one property and one target. A verified result records verdict, property, target, runtime_sha256, proof, checker, inputs and any block details. UNKNOWN includes a reason and may omit unavailable fields. Usage errors leave standard output empty.
+.PP
+If a list has a notice about the model of the rule, the result also has model and notices, each notice with its source and with applies, which says whether it speaks against this check. accepted_model names the model if \-\-accept\-model let the verdict stand against a notice, and the line for scripts then ends with accepted_model=CID. unread_notice_lists names the sources whose list could not be read, with copy_age in seconds if an older copy was used, or null if its age is not known.
 .SH EXIT STATUS",
     );
     page.paragraph("0", "PASS for a check, success for other commands.");
@@ -151,7 +164,15 @@ For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. etho
         "Up to four comma-separated HTTPS origins serving raw blocks. \
          Defaults to https://ipfs.winterlock.app, https://ipfs.filebase.io, \
          https://gateway.pinata.cloud and https://trustless-gateway.link. The next one is asked after an error or \
-         one second. Gateways see requested IDs. Ethotype checks each CID. IPNS lookups are untrusted hints.",
+         one second. Gateways see requested IDs. Ethotype checks each CID. IPNS lookups are untrusted hints. \
+         Set to none to ask no gateway. A block that is neither in the folder of ETHOTYPE_BLOCKS nor among \
+         the downloaded blocks then ends the command at once.",
+    );
+    page.paragraph(
+        "ETHOTYPE_BLOCKS",
+        "A folder of blocks, each in a file named by its CID, for use without a network. Ethotype looks \
+         there first and checks each file against its CID like the answer of a gateway. For a block that \
+         the folder lacks, it goes on to its downloaded blocks and the gateways, or to your node.",
     );
     page.paragraph(
         "IPFS_PATH",
@@ -163,8 +184,17 @@ For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. etho
         "ETHOTYPE_INDEXES",
         "Comma-separated list of up to 32 proof index CIDs or IPNS names. \
          Searched before the indexes named by the catalog in use. Without it, Ethotype also searches the \
-         indexes of every catalog it has read. Include indexes for linked proofs. \
+         indexes of every catalog it has read. No index comes with Ethotype, so a check that knows none \
+         answers UNKNOWN. Include indexes for linked proofs. \
          A reader can always supply a specific top-level proof with --proof.",
+    );
+    page.paragraph(
+        "ETHOTYPE_NOTICES",
+        "Comma-separated list of up to 8 domains or CIDs of lists of notices about models. A check reads \
+         these and no others. Without it, a check reads the list of the domain whose catalog names the \
+         rule, at _dnslink.notices.pcc.DOMAIN with DNSSEC or at the ENS name notices.pcc.NAME.eth, \
+         and the list of winterlock.app. Set to none to read no list. A list that is named by its CID \
+         can be a block in the folder of ETHOTYPE_BLOCKS.",
     );
     page.paragraph(
         "ETHOTYPE_PUBLISH_INDEX",
@@ -175,7 +205,8 @@ For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. etho
     page.paragraph(
         "ETHOTYPE_DNS_SERVER",
         "Resolver IP, used instead of any other. By default the system resolver \
-         comes first, then 1.1.1.1 if the answer has no verifiable DNSSEC data. Signatures are checked \
+         comes first, then 1.1.1.1 if the answer has no verifiable DNSSEC data. For a list of notices \
+         1.1.1.1 is also asked if there is no answer after one second. Signatures are checked \
          locally. Reading through Kubo turns off 1.1.1.1. A fixed catalog CID bypasses DNS.",
     );
     let services: Vec<_> = ethereum::PUBLIC.iter().filter_map(|url| url.split('/').nth(2)).collect();
@@ -194,7 +225,8 @@ For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. etho
     );
     page.paragraph(
         "ETHOTYPE_NO_CACHE",
-        "Set to 1 to skip browsing history, downloaded blocks and the compiled Lean module cache.",
+        "Set to 1 to skip browsing history, downloaded blocks, the copies of lists of notices and the \
+         compiled Lean module cache.",
     );
     page.raw(".SH FILES");
     page.paragraph(
@@ -214,8 +246,16 @@ For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. etho
          Defaults to ~/.cache/ethotype/library. Run ethotype list inside a moved copy to remember it again.",
     );
     page.paragraph(
+        "$XDG_CACHE_HOME/ethotype/notices",
+        "The last list of notices that each domain published, with the time when it was read. \
+         Defaults to ~/.cache/ethotype/notices. A copy serves for a day. Delete the folder to ask again.",
+    );
+    page.paragraph(
         "~/.cache/ethotype-lean",
-        "Compiled installed modules. Proofs and verdicts are checked on each run.",
+        "Compiled installed modules, and each model in several parts and each library that the kernel has \
+         checked. Proofs and verdicts are checked on each run. A kept model or library goes when no check \
+         has used it for 30 days, and the ones used longest ago go when all take more than 4 GB. Delete the \
+         folder to get all of its space back.",
     );
     page.raw(".SH EXAMPLES\n.SS Offline proof");
     page.literal(TUTORIAL.split_once("\n\n").map_or("", |(_, text)| text));

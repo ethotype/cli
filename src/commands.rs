@@ -156,21 +156,24 @@ const RUNTIME: Arg = place("RUNTIME", "File with deployed runtime hex");
 const TRACKED: Arg = place("DOMAIN/NAME", "Published property name");
 const REVIEWED: Arg = option("--expect", "CID", "Require the reviewed property CID");
 
-pub static COMMANDS: [Command; 19] = [
+pub static COMMANDS: [Command; 20] = [
     Command {
         name: "setup",
         summary: "Install Lean now instead of at the first check",
-        usage: &["[-h]"],
+        usage: &["[-h] [--large]"],
         about: "The first command that needs Lean does this by itself. Download the pinned Lean toolchain (about \
-                600 MB), compile the models used by every check and add the manual page. Safe to run again.",
-        examples: "ethotype setup",
+                600 MB), compile the models used by every check and add the manual page. Rules on a model in several \
+                parts need another version of Lean. It is a second download (about 700 MB), and --large gets it too. \
+                Safe to run again.",
+        args: &[flag("--large", "Also install the Lean for models in several parts")],
+        examples: "ethotype setup\nethotype setup --large",
         ..EMPTY
     },
     Command {
         name: "list",
         summary: "Find catalogs, fetched copies and local names",
         usage: &["[DOMAIN_OR_CID | --all] [--json]"],
-        about: "Outside a project, browse bundled and last-seen names offline. \
+        about: "Outside a project, browse the catalogs that you have read and your fetched copies offline. \
                 Inside a project or fetched directory, list local names. \
                 Supply a domain or catalog CID to read it via HTTPS, or through your own IPFS node if IPFS_PATH is \
                 set. A listing alone does not download the rules.",
@@ -188,7 +191,9 @@ pub static COMMANDS: [Command; 19] = [
         usage: &["[-h] [--print NAME] PROPERTY"],
         about: "Check and print the Lean expression, public inputs and property CID. \
                 Domain names use the network. A built or fetched short name works offline. \
-                A domain or catalog CID alone lists its rules.",
+                A domain or catalog CID alone lists its rules. Definitions is the CID of the \
+                model of the rule. A line that starts with Notice is what a publisher says \
+                against this model. See ethotype help check.",
         args: &[PROPERTY, option("--print", "NAME", "Unfold a named model definition")],
         examples: "ethotype show winterlock.app/right-to-exit\n\
                    ethotype show winterlock.app/right-to-exit --print Exit.ExitWithin",
@@ -230,18 +235,24 @@ pub static COMMANDS: [Command; 19] = [
         usage: &[
             "PROPERTY TARGET [OPTIONS] [--json]",
             "PROPERTY ADDRESS --also ADDRESS [OPTIONS]",
-            "CATALOG TARGET [--input NAME=VALUE]...",
+            "CATALOG TARGET [--input NAME=VALUE]...
+                      [--accept-model CID]...",
         ],
         about: concat!(
             "Check a contract on Ethereum mainnet or a file with its runtime bytecode. Proofs in this directory \
              are tried first, then those that the catalog's proof indexes list. Set ETHOTYPE_INDEXES to \
-             search your own list of index CIDs or IPNS names before them. Set ETH_RPC_URL to use your own \
-             RPC endpoint or another chain. Rules that read storage need an address. ",
+             search your own list of index CIDs or IPNS names before them. A rule given as a CID alone has \
+             no catalog. Then Ethotype looks in the indexes of the catalogs that you have read. Set \
+             ETH_RPC_URL to use your own RPC endpoint or another chain. Rules that read storage need an address. \
+             A proof holds in the model of its rule. The domain of the catalog and winterlock.app can publish \
+             a notice that a model is wrong, or that it describes a chain only before a time. Then PASS and \
+             FAIL become UNKNOWN with the notice as the reason, unless --accept-model names the model. Set \
+             ETHOTYPE_NOTICES to domains or CIDs of lists of notices to read these and no others, or to none. ",
             exits!()
         ),
         more: "PROPERTY is DOMAIN/NAME, CATALOG_CID/NAME, a CID or a local name.\n\
-               TARGET is an address or a runtime file. OPTIONS are --input and\n\
-               --proof. CATALOG is DOMAIN, --local or --catalog CID.",
+               TARGET is an address or a runtime file. OPTIONS are --input, --proof\n\
+               and --accept-model. CATALOG is DOMAIN, --local or --catalog CID.",
         args: &[
             place("inputs", "").optional().takes(Takes::Several).hidden(),
             flag("--local", "Check all rules in ethotype.toml").exclusive(),
@@ -252,6 +263,8 @@ pub static COMMANDS: [Command; 19] = [
             option("--input", "NAME=VALUE", "Public input in decimal or 0x hex. Repeat for distinct names")
                 .takes(Takes::Each),
             option("--also", "ADDRESS", "Repeat for matching deployments, up to 100 addresses in total")
+                .takes(Takes::Each),
+            option("--accept-model", "CID", "Let verdicts stand in spite of the notices against this model")
                 .takes(Takes::Each),
         ],
         examples: "ethotype check size-limit runtime.hex\n\
@@ -343,10 +356,14 @@ pub static COMMANDS: [Command; 19] = [
     Command {
         name: "env",
         summary: "Run Lean with the models",
-        usage: &["[-h] {lean} FILE.lean"],
+        usage: &["[-h] [--large] {lean} FILE.lean"],
         about: "Run one trusted local Lean file offline with the pinned toolchain and \
                 Bytecode, ExitModel and the model of this project available. Lean code can have side effects.",
-        args: &[Arg { value: "{lean}", ..place("tool", "") }, place("FILE.lean", "Trusted local source")],
+        args: &[
+            Arg { value: "{lean}", ..place("tool", "") },
+            place("FILE.lean", "Trusted local source"),
+            flag("--large", "Use the Lean for models in several parts, without the model of this project"),
+        ],
         examples: "ethotype env lean SizeLimit.lean",
         ..EMPTY
     },
@@ -383,11 +400,12 @@ pub static COMMANDS: [Command; 19] = [
     },
     Command {
         name: "publish",
-        summary: "Publish a project, rule, catalog or proof to IPFS",
+        summary: "Publish a project, rule, catalog, proof or notices to IPFS",
         usage: &[
             "[--expect CID] [--domain DOMAIN]",
             "property NAME",
             "catalog [FILE] [--domain DOMAIN]",
+            "notices FILE [--domain DOMAIN]",
             "proof PROPERTY RUNTIME --lean FILE.lean [--using ...]",
         ],
         about: concat!(
@@ -430,6 +448,27 @@ pub static COMMANDS: [Command; 19] = [
             option("--domain", "DOMAIN", "Print the DNS or ENS record on stderr without setting it"),
         ],
         examples: "ethotype publish catalog choices.toml --domain example.org",
+        ..EMPTY
+    },
+    Command {
+        name: "publish notices",
+        summary: "Pin a list of notices about models",
+        usage: &["[-h] [--domain DOMAIN] FILE"],
+        about: concat!(
+            "Read a TOML file with one [[notices]] table for each notice, pin the list on IPFS and print \
+             its CID. A notice names a model by its CID, which ethotype show prints as Definitions, a \
+             kind and a reason of one line. The kind wrong says that the model is wrong. The kind covers \
+             says that the model describes the chain with the number chain only before the Unix time \
+             until. A check that reads the list answers UNKNOWN where a notice speaks against the model \
+             of its rule. A notice never makes a PASS or a FAIL. A new list replaces the earlier one, \
+             so keep every notice that still holds. Write notices = [] to withdraw all. ",
+            publisher!()
+        ),
+        args: &[
+            place("FILE", "Notices TOML"),
+            option("--domain", "DOMAIN", "Print the DNS or ENS record on stderr without setting it"),
+        ],
+        examples: "ethotype publish notices notices.toml --domain example.org",
         ..EMPTY
     },
     Command {

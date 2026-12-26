@@ -7,12 +7,18 @@ use crate::{
     ethereum::{self, Snapshot, Target},
     ipfs, lean, library,
     models::Rule,
+    notices::{self, Answer, Source},
     project::{self, Terms},
-    property_dag, proving, sys, toolchain,
+    property_dag, proving, sys,
+    toolchain::Lean,
     uint::U256,
     verifier::{self, Claim, Verdict},
 };
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::Receiver,
+    time::Duration,
+};
 
 pub trait World {
     /// The folder with ethotype.toml. The empty path is the current one and keeps messages short.
@@ -62,6 +68,17 @@ pub trait World {
         ipfs::discover(prop, digest, &named, &known, visit)
     }
 
+    /// The indexes that discover asks now. The user, a catalog that was read or the project file names them.
+    fn sources(&self) -> Result<Vec<String>> {
+        let (named, known) = library::indexes();
+        ipfs::sources(&named, &known)
+    }
+
+    /// Whether discover has an index to ask.
+    fn indexed(&self) -> Result<bool> {
+        Ok(!self.sources()?.is_empty())
+    }
+
     fn subject(&self, target: &Target) -> Result<Snapshot> {
         ethereum::subject(target)
     }
@@ -82,9 +99,29 @@ pub trait World {
         snapshot.at(address)
     }
 
-    /// Make sure that Lean is there.
-    fn require(&self) -> Result {
-        toolchain::require()
+    /// ETHOTYPE_NOTICES: the sources of notices about models in place of the usual ones, or the word for none.
+    fn notice_setting(&self) -> Option<String> {
+        sys::setting("NOTICES")
+    }
+
+    /// Start to read the list of notices of a source. The answer comes later, or never.
+    fn notices(&self, source: &Source) -> Receiver<Answer> {
+        notices::ask(source)
+    }
+
+    /// How long a command waits for its lists of notices, counted from the start of their lookups.
+    fn patience(&self) -> Duration {
+        notices::PATIENCE
+    }
+
+    /// The Unix time of this machine. It says how old the copy of a list of notices is.
+    fn now(&self) -> u64 {
+        sys::now()
+    }
+
+    /// Make sure that this Lean is there.
+    fn require(&self, lean: &Lean) -> Result {
+        lean.require()
     }
 
     fn inspect(&self, rule: &Rule, name: Option<&str>) -> Result<String> {
@@ -132,11 +169,14 @@ pub mod fake {
     use super::*;
     use crate::{
         content::{cid, hex, sha256},
+        error::{Error, Kind},
         identity, invalid,
+        notices::Published,
     };
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         collections::{BTreeMap, VecDeque},
+        sync::mpsc::{self, Sender},
     };
 
     /// What verify was asked: the property, the codes, the rows and the claims.
@@ -173,17 +213,45 @@ pub mod fake {
         pub rules: BTreeMap<String, Rule>,
         /// Proof CIDs by property CID and hash of the code.
         pub proofs: BTreeMap<(String, String), Vec<String>>,
+        /// Whether a proof index is known. offer brings one.
+        pub indexed: bool,
+        /// The user's own indexes, like ETHOTYPE_INDEXES. Then the remembered ones are not asked.
+        pub chosen: Option<String>,
+        /// Indexes that cannot be read.
+        pub broken: Vec<String>,
+        /// Proofs that only an index lists, by the CID of the index. Nobody finds them before a catalog names it.
+        pub indexes: BTreeMap<String, BTreeMap<(String, String), Vec<String>>>,
         /// Contracts by address.
         pub contracts: BTreeMap<String, Snapshot>,
         /// Values and dependencies by address and source.
         pub values: BTreeMap<(String, String), U256>,
         pub links: BTreeMap<(String, String), String>,
+        /// How many times the service loses the block before it answers a read of a value.
+        pub lost: Cell<u32>,
+        /// The same for a read of another contract at the block of the first one.
+        pub astray: Cell<u32>,
+        /// How many blocks it has lost. A snapshot after that is of a newer block.
+        pub newer: Cell<u32>,
         pub saved: Vec<(PathBuf, Vec<u8>)>,
+        /// ETHOTYPE_NOTICES. A new world reads no list, so that only a test about notices has any.
+        pub notices: Option<String>,
+        /// What a domain says about its list of notices: its CID, or with a signature that it has none. A domain
+        /// that is not here cannot be reached.
+        pub lists: BTreeMap<String, Option<String>>,
+        /// Domains that have no record of a list, which nothing proves.
+        pub unproved: Vec<String>,
+        /// Sources that do not answer in time. Their lookups stay open here.
+        pub silent: Vec<String>,
+        pub open: RefCell<Vec<Sender<Answer>>>,
+        /// The Unix time of this machine.
+        pub clock: Cell<u64>,
         /// One verdict for each call of verify. Then it is unknown.
         pub verdicts: RefCell<VecDeque<Verdict>>,
         pub verified: RefCell<Vec<Asked>>,
         /// Every request that would leave this program, in order.
         pub calls: RefCell<Vec<String>>,
+        /// The Lean versions that had to be there, in order.
+        pub leans: RefCell<Vec<&'static str>>,
         pub out: RefCell<Vec<u8>>,
         pub err: RefCell<String>,
     }
@@ -192,7 +260,7 @@ pub mod fake {
         /// Nothing is known yet. The library forgets what an earlier test did in this thread.
         pub fn new() -> Self {
             library::start(None);
-            Self::default()
+            Self { notices: Some("none".into()), ..Self::default() }
         }
 
         pub fn block(&self, data: &[u8], codec: Codec) -> String {
@@ -211,7 +279,21 @@ pub mod fake {
         pub fn offer(&mut self, prop: &str, code: &[u8], proof: &[u8]) -> String {
             let key = self.block(proof, Codec::Raw);
             self.proofs.entry((prop.into(), hex(&sha256(code)))).or_default().push(key.clone());
+            self.indexed = true;
             key
+        }
+
+        /// A proof that only this index lists. Returns its CID.
+        pub fn list(&mut self, index: &str, prop: &str, code: &[u8], proof: &[u8]) -> String {
+            let key = self.block(proof, Codec::Raw);
+            let listed = self.indexes.entry(index.into()).or_default();
+            listed.entry((prop.into(), hex(&sha256(code)))).or_default().push(key.clone());
+            key
+        }
+
+        /// The indexes that a search asks, if they are known here.
+        fn named(&self) -> impl Iterator<Item = &BTreeMap<(String, String), Vec<String>>> {
+            self.sources().unwrap().into_iter().filter_map(|index| self.indexes.get(&index))
         }
 
         /// Write a file into the folder and return its path as an argument.
@@ -233,6 +315,16 @@ pub mod fake {
 
         fn call(&self, text: String) {
             self.calls.borrow_mut().push(text);
+        }
+
+        /// Fail if the service still has a block to lose.
+        fn lose(&self, left: &Cell<u32>, method: &str) -> Result {
+            if left.get() == 0 {
+                return Ok(());
+            }
+            left.set(left.get() - 1);
+            self.newer.set(self.newer.get() + 1);
+            Err(Error::new(Kind::Behind, format!("{method} failed: hash is not currently canonical")))
         }
 
         fn key(snapshot: &Snapshot, source: &str) -> (String, String) {
@@ -289,19 +381,41 @@ pub mod fake {
 
         fn discover(&self, prop: &str, digest: &str, visit: &mut dyn FnMut(String) -> Result<bool>) -> Result {
             self.call(format!("discover {prop}"));
-            for key in self.proofs.get(&(prop.into(), digest.into())).into_iter().flatten() {
+            let wanted = (prop.to_string(), digest.to_string());
+            let listed = self.named().filter_map(|index| index.get(&wanted)).flatten();
+            let mut seen = false;
+            for key in self.proofs.get(&wanted).into_iter().flatten().chain(listed) {
+                seen = true;
                 if !visit(key.clone())? {
-                    break;
+                    return Ok(());
                 }
             }
+            // Like the real search: an index that cannot be read is an error only if no other one had a proof.
+            if !seen && self.sources()?.iter().any(|index| self.broken.contains(index)) {
+                return Err(Error::new(Kind::Ipfs, "Could not read proof index. It is gone"));
+            }
             Ok(())
+        }
+
+        fn sources(&self) -> Result<Vec<String>> {
+            let (named, remembered) = library::indexes();
+            ipfs::indexes(self.chosen.clone(), &named, &remembered)
+        }
+
+        fn indexed(&self) -> Result<bool> {
+            Ok(self.indexed || self.named().next().is_some())
         }
 
         fn subject(&self, target: &Target) -> Result<Snapshot> {
             match target {
                 Target::Address(address) => {
                     self.call(format!("subject {address}"));
-                    self.contracts.get(address).cloned().ok_or_else(|| invalid!("No contract at {address}"))
+                    let found = self.contracts.get(address).cloned();
+                    let mut found = found.ok_or_else(|| invalid!("No contract at {address}"))?;
+                    if self.newer.get() > 0 {
+                        found.block_hash = found.block_hash.map(|hash| format!("{hash}{}", self.newer.get()));
+                    }
+                    Ok(found)
                 }
                 Target::File(path) => Ok(Snapshot::local(lean::runtime::read_runtime(path)?)),
             }
@@ -314,6 +428,7 @@ pub mod fake {
         fn observe(&self, snapshot: &Snapshot, source: &str) -> Result<U256> {
             let key = Self::key(snapshot, source);
             self.call(format!("observe {} {source}", key.0));
+            self.lose(&self.lost, "eth_getStorageAt")?;
             self.values.get(&key).copied().ok_or_else(|| invalid!("Cannot observe {source}"))
         }
 
@@ -325,12 +440,47 @@ pub mod fake {
 
         fn at(&self, snapshot: &Snapshot, address: &str) -> Result<Snapshot> {
             self.call(format!("at {address}"));
+            self.lose(&self.astray, "eth_getCode")?;
             let mut found = self.contracts.get(address).cloned().ok_or_else(|| invalid!("Not deployed"))?;
-            found.block_hash = snapshot.block_hash.clone();
+            (found.block_hash, found.time) = (snapshot.block_hash.clone(), snapshot.time);
             Ok(found)
         }
 
-        fn require(&self) -> Result {
+        fn notice_setting(&self) -> Option<String> {
+            self.notices.clone()
+        }
+
+        fn notices(&self, source: &Source) -> Receiver<Answer> {
+            self.call(format!("notices {source}"));
+            let (send, receive) = mpsc::channel();
+            if self.silent.contains(&source.to_string()) {
+                self.open.borrow_mut().push(send);
+                return receive;
+            }
+            let block = |key: &str| self.get(key, notices::LIMIT).map(Published::List);
+            let said = match source {
+                Source::Cid(key) => block(key),
+                Source::Domain(domain) => match self.lists.get(domain) {
+                    Some(Some(key)) => block(key),
+                    Some(None) => Ok(Published::Nothing { proved: true }),
+                    None if self.unproved.contains(domain) => Ok(Published::Nothing { proved: false }),
+                    None => Err(invalid!("offline")),
+                },
+            };
+            send.send(Answer { at: self.clock.get(), said }).unwrap();
+            receive
+        }
+
+        fn patience(&self) -> Duration {
+            Duration::from_millis(5)
+        }
+
+        fn now(&self) -> u64 {
+            self.clock.get()
+        }
+
+        fn require(&self, lean: &Lean) -> Result {
+            self.leans.borrow_mut().push(lean.version);
             Ok(())
         }
 

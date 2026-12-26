@@ -22,7 +22,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 /// What an interrupted command must clean up: private folders and running children.
@@ -54,6 +54,11 @@ pub fn base(name: &str, fallback: &str) -> Result<PathBuf> {
         Some(path) if path.is_absolute() => Ok(path),
         _ => Ok(home()?.join(fallback)),
     }
+}
+
+/// The Unix time of this machine.
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
 }
 
 /// A setting of Ethotype. Its name from the PCC preview still works, because ignoring that could send a
@@ -149,21 +154,7 @@ pub fn handle_signals(report: impl Fn(i32) + Send + 'static) {
         let mut signal = 0;
         // SAFETY: both pointers are valid for the whole call.
         while unsafe { libc::sigwait(&set, &mut signal) } != 0 {}
-        // Keep the lock, so that nothing new appears.
-        let mess = mess();
-        for &child in &mess.children {
-            // SAFETY: start() removes a child from the list before it is reaped, so this ID is still ours.
-            unsafe { libc::kill(child as libc::pid_t, libc::SIGKILL) };
-        }
-        for folder in &mess.folders {
-            // Another thread may still be writing into it.
-            for _ in 0..20 {
-                if fs::remove_dir_all(folder).is_ok() || !present(folder) {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-        }
+        let _mess = clean_up();
         let status = if signal == libc::SIGINT { 130 } else { 2 };
         if status == 130 {
             let _ = writeln!(std::io::stderr(), "Cancelled.");
@@ -171,6 +162,27 @@ pub fn handle_signals(report: impl Fn(i32) + Send + 'static) {
         report(status);
         std::process::exit(status);
     });
+}
+
+/// End the children and remove the private folders that are left when this process ends. After a command that was
+/// not interrupted, only a lookup that nobody waits for any more has some, such as that of a list of notices. Keep
+/// the result until the process has ended, so that nothing new appears.
+pub fn clean_up() -> impl Sized {
+    let mess = mess();
+    for &child in &mess.children {
+        // SAFETY: run_with removes a child from the list before it is reaped, so this ID is still ours.
+        unsafe { libc::kill(child as libc::pid_t, libc::SIGKILL) };
+    }
+    for folder in &mess.folders {
+        // Another thread may still be writing into it.
+        for _ in 0..20 {
+            if fs::remove_dir_all(folder).is_ok() || !present(folder) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    mess
 }
 
 /// Keep file descriptor 3 away from children. Only this process may report a status.

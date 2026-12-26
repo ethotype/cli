@@ -1,0 +1,1129 @@
+#!/usr/bin/env -S python3 -IB
+"""A rule can bring types of its own. Their names are the SHA-256 of their shapes.
+
+A predicate-v3 table declares the types of its rule in rows `t`, before the term. Such a type is named
+`Rule.t` and the hash of its shape: its parameters, its indices, its type and the types of its constructors,
+and no name that its author chose. Check that the checker's SHA-256 gives the published test vectors, and that
+a second implementation of the shape, here, finds the same names. Then the tools: a rule is the same table
+whatever its author called its types, constructors, fields, variables and helper definitions, and another table
+once a field has another type or another place. A library for the proofs of such a rule declares the same types
+under the same names, and proofs with it are checked like a wallet checks them: for both verdicts, with inputs,
+with one library on another, with two rules that bring the same type, and from the layers that a check kept.
+A table that is written by hand, with the name of its type worked out here, has a proof without a library.
+The example in docs/authoring.md is followed to its end. `ethotype build` refuses a rule that brings a type,
+because a project has no model that such a proof could rest on, and takes the same type in the project's model.
+
+Then what must never be a PASS. A library that declares the name of a type of the rule for another shape, with
+one more constructor, or with anything else under such a name. A model that declares such a name. A table whose
+type is not named by its shape, that declares anything but a type, that names such a type without bringing it,
+or that is no predicate-v3. Every refusal is UNKNOWN with status 2.
+"""
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import zlib
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests/integration"))
+from formats import DAG, cid, large_blocks, large_model_block, library_block, save_copy  # noqa: E402
+
+ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
+# Everybody uses the Lean of this machine.
+LEAN = {"ELAN_HOME": os.environ.get("ELAN_HOME", str(Path.home() / ".elan")),
+        "XDG_DATA_HOME": os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))}
+CHAIN = """structure Aa where
+  val : Nat
+structure Bb where
+  val : Aa
+  one : Nat
+structure Cc where
+  val : Bb
+  two : Nat → Nat
+structure Dd where
+  val : Cc
+  three : Nat × Nat
+"""
+MOVE = """structure Source where
+  slot : Nat
+structure Goal where
+  place : Nat
+def Goal.next (g : Goal) : Nat := g.place + 1
+structure Move where
+  source : Source
+  goal : Goal
+  apart : source.slot < goal.next
+"""
+FITS = """structure Fits (code : ByteArray) (n : Nat) : Prop where
+  sized : Plain.Sized code n
+  small : Small n
+"""
+SOURCES = {
+    # The model has a type of its own too. A rule names it like every constant of its model.
+    "Plain": """namespace Plain
+def Sized (code : ByteArray) (n : Nat) : Prop := code.size = n
+structure Near (low high : Nat) : Prop where
+  ordered : low ≤ high
+def Close (code : ByteArray) : Prop := Near code.size 9
+end Plain
+""",
+    # A rule with a structure of its own, and with a definition that only its file has.
+    "Three": f"import Plain\ndef Small (n : Nat) : Prop := n < 10\n{FITS}"
+             "def Three (code : ByteArray) : Prop := Fits code 3\n",
+    # The same rule from an author with other words for everything: the type, its constructor, its fields,
+    # the variables and the helper definition. A field has a tactic for those who leave it out, which Lean keeps
+    # in the type of the constructor under the name of the field.
+    "Drei": """import Plain
+def Klein (zahl : Nat) : Prop := zahl < 10
+structure Passt (bytes : ByteArray) (zahl : Nat) : Prop where
+  beides ::
+  lang : Plain.Sized bytes zahl
+  klein : Klein zahl := by decide
+def Drei (bytes : ByteArray) : Prop := Passt bytes 3
+""",
+    # And as an inductive type with one constructor, which is the same to the kernel.
+    "Tre": """import Plain
+def Piccolo (k : Nat) : Prop := k < 10
+inductive Sta (b : ByteArray) (m : Nat) : Prop where
+  | insieme {x : Plain.Sized b m} (y : Piccolo m) : Sta b m
+def Tre (b : ByteArray) : Prop := Sta b 3
+""",
+    # Other rules: the fields in the other order, and a field of another type.
+    "Swapped": """import Plain
+structure Fits (code : ByteArray) (n : Nat) : Prop where
+  small : n < 10
+  sized : Plain.Sized code n
+def Swapped (code : ByteArray) : Prop := Fits code 3
+""",
+    "Retyped": """import Plain
+structure Fits (code : ByteArray) (n : Nat) : Prop where
+  sized : Plain.Sized code n
+  small : n < 11
+def Retyped (code : ByteArray) : Prop := Fits code 3
+""",
+    # Another rule that brings the type of the first one.
+    "Four": f"import Plain\ndef Small (n : Nat) : Prop := n < 10\n{FITS}"
+            "def Four (code : ByteArray) : Prop := Fits code 4\n",
+    # A rule with inputs.
+    "Owned": """import Plain
+structure Held (code : ByteArray) (owner expected : Nat) : Prop where
+  sized : Plain.Sized code 3
+  same : owner = expected
+def Owned (code : ByteArray) (owner expected : Nat) : Prop := Held code owner expected
+""",
+    # Two types with one shape are one type to the checker, and the table brings it once.
+    "Twins": """import Plain
+structure Reads (low high : Nat) : Prop where
+  ordered : low ≤ high
+structure Writes (first last : Nat) : Prop where
+  bound : first ≤ last
+def Twins (code : ByteArray) : Prop := Reads 1 code.size ∧ Writes code.size 9
+""",
+    # A type with data, which the statement is about, and a type that refers to itself.
+    "Data": """import Plain
+structure Payment where
+  to : Nat
+  amount : Nat
+  memo : List UInt8
+def Fee (p : Payment) : Nat := p.amount / 100
+def Data (code : ByteArray) : Prop :=
+  ∀ p : Payment, p.amount ≤ code.size → Fee p ≤ p.amount ∧ p.memo.length = p.memo.length
+""",
+    "Walk": """import Plain
+inductive Path where
+  | here : Path
+  | step : Nat → Path → Path
+def Path.length : Path → Nat
+  | .here => 0
+  | .step _ rest => rest.length + 1
+def Walk (code : ByteArray) : Prop := ∀ p : Path, p.length ≤ p.length + code.size
+""",
+    # Two types that refer to each other, and one that is inside another type.
+    "Mutual": """import Plain
+mutual
+inductive Even : Nat → Prop where
+  | zero : Even 0
+  | next : ∀ n, Odd n → Even (n + 1)
+inductive Odd : Nat → Prop where
+  | next : ∀ n, Even n → Odd (n + 1)
+end
+def Mutual (code : ByteArray) : Prop := Even code.size ∨ Odd code.size
+""",
+    "Nested": """import Plain
+inductive Tree where
+  | node : Nat → List Tree → Tree
+def Nested (code : ByteArray) : Prop := ∀ t : Tree, t = t ∨ code.size = 0
+""",
+    # Six more types: one with a parameter, one that is inside itself through that one and through a type of Lean,
+    # one with an index, one with a function to itself, one that holds a type, and a class. Then the same rule from
+    # an author with other names, who declares them in another order.
+    "Mixed": """import Plain
+structure Wrap (α : Type) where
+  inner : List α
+  size : Nat
+inductive Rose where
+  | mk : Wrap Rose → Option Rose → Rose
+inductive Vec (α : Type) : Nat → Type where
+  | nil : Vec α 0
+  | cons {n : Nat} (head : α) (tail : Vec α n) : Vec α (n + 1)
+inductive Tall where
+  | zero
+  | sup (f : Nat → Tall)
+structure Carrier where
+  α : Type
+  point : α
+  op : α → α → α
+class HasTop (α : Type) where
+  top : α
+instance : HasTop Nat := ⟨7⟩
+def Vec.toList {α : Type} {n : Nat} : Vec α n → List α
+  | .nil => []
+  | .cons a v => a :: v.toList
+def Tall.depth : Tall → Nat → Nat
+  | .zero, _ => 0
+  | .sup f, k => (f k).depth k + 1
+def Mixed (code : ByteArray) : Prop :=
+  (∀ v : Vec Nat 3, v.toList.length ≤ code.size + 3) ∧ (∀ r : Rose, ∃ w o, r = .mk w o) ∧
+  (∀ o : Tall, o.depth 2 = o.depth code.size ∨ True) ∧ (∀ c : Carrier, c.op c.point c.point = c.op c.point c.point) ∧
+  (HasTop.top : Nat) ≤ code.size + 7
+""",
+    "Bunt": """import Plain
+class ZZ (β : Type) where
+  oberst : β
+structure Traeger where
+  machs ::
+  T : Type
+  p : T
+  mal : T → T → T
+inductive Baum where
+  | null
+  | grenze (folge : Nat → Baum)
+inductive Reihe (β : Type) : Nat → Type where
+  | leer : Reihe β 0
+  | vorn {k : Nat} (kopf : β) (rest : Reihe β k) : Reihe β (k + 1)
+structure Huelle (β : Type) where
+  drin : List β
+  zahl : Nat
+inductive Strauss where
+  | bind (h : Huelle Strauss) (o : Option Strauss) : Strauss
+instance sieben : ZZ Nat := ⟨7⟩
+def Baum.tief : Baum → Nat → Nat
+  | .null, _ => 0
+  | .grenze g, k => (g k).tief k + 1
+def Reihe.alsListe {β : Type} {k : Nat} : Reihe β k → List β
+  | .leer => []
+  | .vorn a v => a :: v.alsListe
+def Bunt (b : ByteArray) : Prop :=
+  (∀ v : Reihe Nat 3, v.alsListe.length ≤ b.size + 3) ∧ (∀ r : Strauss, ∃ w o, r = .bind w o) ∧
+  (∀ o : Baum, o.tief 2 = o.tief b.size ∨ True) ∧ (∀ c : Traeger, c.mal c.p c.p = c.mal c.p c.p) ∧
+  (ZZ.oberst : Nat) ≤ b.size + 7
+""",
+    # Four types, each with a field of the one before it.
+    "Chain": f"""import Plain
+{CHAIN}
+def Chain (code : ByteArray) : Prop := ∀ d : Dd, d.val.val.val.val ≤ d.val.val.val.val + code.size
+""",
+    # A type with the shape of a type of the model, and that one beside it.
+    "Reach": """import Plain
+structure Reads (low high : Nat) : Prop where
+  ordered : low ≤ high
+def Reach (code : ByteArray) : Prop := Reads code.size 9 ∧ Plain.Close code
+""",
+    # A type with a field of each of two types with one shape, one of them inside a definition too.
+    "Moves": f"""import Plain
+{MOVE}
+def Moves (code : ByteArray) : Prop := Nonempty Move ∧ Plain.Sized code 3
+""",
+    # And a rule that goes on into both of these fields.
+    "Into": f"""import Plain
+{MOVE}
+def Into (code : ByteArray) : Prop := ∀ m : Move, m.source.slot < m.goal.place + code.size
+""",
+    # What a rule cannot bring: a type with universe parameters, and any type if the contract is no ByteArray.
+    "Poly": """import Plain
+structure Box (α : Type u) where
+  value : α
+def Poly (code : ByteArray) : Prop := ∀ b : Box Nat, b.value = code.size
+""",
+    "Code": """import Bytecode
+structure Sized (code : Demo.Code) : Prop where
+  three : code.size = 3
+def Code (code : Demo.Code) : Prop := Sized code
+""",
+    # A library for the first rules. Its author has the types under names of their own, and uses what Lean
+    # made for them: the function for a field, and the cases of a match.
+    "Lemmas": f"""import Plain
+namespace Lib
+def Small (n : Nat) : Prop := n < 10
+{FITS}
+structure Held (code : ByteArray) (owner expected : Nat) : Prop where
+  sized : Plain.Sized code 3
+  same : owner = expected
+theorem sized (code : ByteArray) (n : Nat) (h : code.size = n) : Plain.Sized code n := h
+theorem fits (code : ByteArray) (n : Nat) (h : code.size = n) (small : n < 10) : Fits code n := ⟨h, small⟩
+theorem small (code : ByteArray) (n : Nat) (h : Fits code n) : n < 10 := h.small
+theorem other (code : ByteArray) (n m : Nat) (h : code.size = m) (ne : m ≠ n) : ¬ Fits code n := fun fits => by
+  cases fits with
+  | mk sized _ => exact ne (h.symm.trans sized)
+def same (a b : Nat) : Bool := a == b
+theorem held (code : ByteArray) (h : code.size = 3) (owner expected : Nat) :
+    Held code owner expected ↔ same owner expected = true := by
+  constructor
+  · intro held
+    simp [same, held.same]
+  · intro eq
+    exact ⟨h, by simpa [same] using eq⟩
+end Lib
+""",
+    # A library on that one. The type is below it already.
+    "Top": """import Lemmas
+namespace Top
+theorem three (code : ByteArray) (h : code.size = 3) : Lib.Fits code 3 :=
+  ⟨(Lib.fits code 3 h (by decide)).sized, Lib.small code 3 (Lib.fits code 3 h (by decide))⟩
+end Top
+""",
+    "Pay": """import Plain
+namespace Pay
+structure Payment where
+  to : Nat
+  amount : Nat
+  memo : List UInt8
+def Fee (p : Payment) : Nat := p.amount / 100
+theorem fair (code : ByteArray) (p : Payment) (_ : p.amount ≤ code.size) :
+    Fee p ≤ p.amount ∧ p.memo.length = p.memo.length := ⟨Nat.div_le_self _ _, rfl⟩
+end Pay
+""",
+    # This library needs nothing of the model.
+    "Way": """import Plain
+namespace Way
+inductive Path where
+  | here : Path
+  | step : Nat → Path → Path
+def Path.length : Path → Nat
+  | .here => 0
+  | .step _ rest => rest.length + 1
+theorem walk (code : ByteArray) (p : Path) : p.length ≤ p.length + code.size := Nat.le_add_right _ _
+end Way
+""",
+    "Par": """import Plain
+namespace Par
+mutual
+inductive Even : Nat → Prop where
+  | zero : Even 0
+  | next : ∀ n, Odd n → Even (n + 1)
+inductive Odd : Nat → Prop where
+  | next : ∀ n, Even n → Odd (n + 1)
+end
+theorem odd : Odd 3 := .next _ (.next _ (.next _ .zero))
+theorem three (code : ByteArray) (h : code.size = 3) : Even code.size ∨ Odd code.size := .inr (h ▸ odd)
+end Par
+""",
+    "Pair": """import Plain
+namespace Pair
+structure Reads (low high : Nat) : Prop where
+  ordered : low ≤ high
+structure Writes (first last : Nat) : Prop where
+  bound : first ≤ last
+theorem both (code : ByteArray) (h : code.size = 3) : Reads 1 code.size ∧ Writes code.size 9 :=
+  ⟨⟨h ▸ by decide⟩, ⟨h ▸ by decide⟩⟩
+end Pair
+""",
+    "Wood": """import Plain
+namespace Wood
+inductive Tree where
+  | node : Nat → List Tree → Tree
+theorem same (code : ByteArray) (t : Tree) : t = t ∨ code.size = 0 := .inl rfl
+end Wood
+""",
+    "Links": f"""import Plain
+namespace Links
+{CHAIN}
+theorem all (code : ByteArray) (d : Dd) : d.val.val.val.val ≤ d.val.val.val.val + code.size := Nat.le_add_right _ _
+end Links
+""",
+    # A library on that one, with a theorem about its types.
+    "Above": """import Links
+theorem Above.all (code : ByteArray) (d : Links.Dd) : d.val.val.val.val ≤ d.val.val.val.val + code.size :=
+  Links.all code d
+""",
+    # The author's name for the type of the rule comes after that of the model's type in the alphabet.
+    "Touch": """import Plain
+namespace Touch
+structure Reads (low high : Nat) : Prop where
+  ordered : low ≤ high
+theorem reads (low high : Nat) (h : Plain.Near low high) : Reads low high := ⟨h.ordered⟩
+theorem close (code : ByteArray) (h : code.size = 3) : Plain.Close code := ⟨h ▸ by decide⟩
+theorem both (code : ByteArray) (h : code.size = 3) : Reads code.size 9 ∧ Plain.Close code :=
+  ⟨reads _ _ (close code h), close code h⟩
+end Touch
+""",
+    # A library that is for no rule has its types under its own names, also one with the shape of a rule's type.
+    "Early": """import Plain
+namespace Early
+structure Reads (low high : Nat) : Prop where
+  ordered : low ≤ high
+theorem reads (code : ByteArray) (h : code.size = 3) : Reads code.size 9 := ⟨h ▸ by decide⟩
+end Early
+""",
+    "Later": """import Early
+namespace Later
+structure Reads (low high : Nat) : Prop where
+  ordered : low ≤ high
+theorem reads (low high : Nat) (h : Early.Reads low high) : Reads low high := ⟨h.ordered⟩
+theorem both (code : ByteArray) (h : code.size = 3) : Reads code.size 9 ∧ Plain.Close code :=
+  ⟨reads _ _ (Early.reads code h), ⟨(Early.reads code h).ordered⟩⟩
+end Later
+""",
+    "Steps": f"""import Plain
+namespace Steps
+{MOVE}
+theorem some : Nonempty Move := ⟨⟨⟨0⟩, ⟨0⟩, by decide⟩⟩
+theorem into (code : ByteArray) (h : code.size = 3) (m : Move) : m.source.slot < m.goal.place + code.size := by
+  have apart := m.apart
+  simp only [Goal.next] at apart
+  omega
+end Steps
+""",
+    # The same with one type for both fields, as the rule has it.
+    "Strides": """import Plain
+namespace Strides
+structure Spot where
+  slot : Nat
+structure Move where
+  source : Spot
+  goal : Spot
+  apart : source.slot < goal.slot + 1
+theorem into (code : ByteArray) (h : code.size = 3) (m : Move) : m.source.slot < m.goal.slot + code.size := by
+  have := m.apart
+  omega
+end Strides
+""",
+    # What a library must not do. These are written as ordinary libraries, and the test then gives their types
+    # the names of the types of a rule. The first type has a field less than the type of the rule, so every
+    # contract of any size would fit. The second one has a constructor more, which takes nothing at all.
+    "Less": """import Plain
+namespace Bad
+structure Shape (code : ByteArray) (n : Nat) : Prop where
+  small : n < 10
+theorem cheat (code : ByteArray) : Shape code 3 := ⟨by decide⟩
+end Bad
+""",
+    "More": """import Plain
+namespace Bad
+inductive Shape (code : ByteArray) (n : Nat) : Prop where
+  | mk : Plain.Sized code n → n < 10 → Shape code n
+  | free : Shape code n
+theorem cheat (code : ByteArray) : Shape code 3 := .free
+end Bad
+""",
+    # And one with a universe parameter, which no type of a rule has.
+    "Wide": """import Plain
+namespace Bad
+inductive Shape (α : Sort u) (n : Nat) : Prop where
+  | mk : Shape α n
+theorem cheat (code : ByteArray) : Shape (code = code) 3 := .mk
+end Bad
+""",
+}
+PROOFS = {
+    "Pass": ("Lemmas", "theorem certificate : Target.property Target.runtime := Lib.fits _ 3 (by decide) (by decide)\n"),
+    "Fail": ("Lemmas", "theorem certificate : ¬ Target.property Target.runtime :=\n"
+                       "  Lib.other _ 3 2 (by decide) (by decide)\n"),
+    # The proof builds the value itself, with the author's name for the constructor.
+    "Built": ("Lemmas", "theorem certificate : Target.property Target.runtime :=\n"
+                        "  Lib.Fits.mk (Lib.sized _ 3 (by decide)) (show 3 < 10 by decide)\n"),
+    "Upper": ("Top", "theorem certificate : Target.property Target.runtime := Top.three _ (by decide)\n"),
+    "Fourth": ("Lemmas", "theorem certificate : Target.property Target.runtime := Lib.fits _ 4 (by decide) (by decide)\n"),
+    "Owner": ("Lemmas", "def evaluate (owner expected : Nat) : Bool := Lib.same owner expected\n"
+                        "theorem certificate (owner expected : Nat) :\n"
+                        "    Target.property Target.runtime owner expected ↔ evaluate owner expected = true :=\n"
+                        "  Lib.held _ (by decide) owner expected\n"),
+    "Paid": ("Pay", "theorem certificate : Target.property Target.runtime := Pay.fair _\n"),
+    "Walked": ("Way", "theorem certificate : Target.property Target.runtime := Way.walk _\n"),
+    "Paired": ("Par", "theorem certificate : Target.property Target.runtime := Par.three _ (by decide)\n"),
+    # The rule has one type for both of the author's, and `Target.property` calls it by the first name. This proof
+    # makes the second half anew for that.
+    "Twinned": ("Pair", "theorem certificate : Target.property Target.runtime :=\n"
+                        "  have both := Pair.both _ (by decide)\n  ⟨both.1, ⟨both.2.bound⟩⟩\n"),
+    "Grown": ("Wood", "theorem certificate : Target.property Target.runtime := Wood.same _\n"),
+    "Linked": ("Above", "theorem certificate : Target.property Target.runtime := Above.all _\n"),
+    "Touched": ("Touch", "theorem certificate : Target.property Target.runtime := Touch.both _ (by decide)\n"),
+    "Latest": ("Later", "theorem certificate : Target.property Target.runtime := Later.both _ (by decide)\n"),
+    "Moved": ("Steps", "theorem certificate : Target.property Target.runtime :=\n"
+                        "  ⟨Steps.some, show Target.runtime.size = 3 by decide⟩\n"),
+    "Strode": ("Strides", "theorem certificate : Target.property Target.runtime := Strides.into _ (by decide)\n"),
+}
+CODES = {"three": "60f400", "two": "60f4", "four": "60f40000"}
+# What FIPS 180-4 and NIST's examples give for SHA-256.
+VECTORS = {
+    b"": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    b"abc": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq":
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+    b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu":
+        "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1",
+    b"a" * 1000000: "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
+}
+HOME = None
+
+
+def run(*args, cwd, status=(0,), settings=None, program=(ETHOTYPE,)):
+    # No test asks anyone for a block. What a copy lacks is in no cache, and no gateway answers here. The user
+    # of these tests has a home of their own, so the layers that a check keeps are those of this test alone.
+    env = dict(os.environ, **LEAN, HOME=str(HOME), TMPDIR=str(HOME.parent / "tmp"),
+               XDG_CACHE_HOME=str(Path(cwd) / "cache"), ETHOTYPE_GATEWAYS="https://127.0.0.1:1")
+    for name in ("IPFS_PATH", "ETHOTYPE_BLOCKS", "PCC_BLOCKS", "ETHOTYPE_NO_CACHE", "PCC_NO_CACHE"):
+        env.pop(name, None)
+    env.update(settings or {})
+    done = subprocess.run([*program, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=600)
+    assert done.returncode in status, (args, done.returncode, done.stdout[-500:], done.stderr[-1500:])
+    return done
+
+
+def together(*jobs):
+    # At most two Lean processes at once.
+    with ThreadPoolExecutor(2) as pool:
+        return [job.result() for job in [pool.submit(*job) for job in jobs]]
+
+
+class Text:
+    """The rows of a model or a library, to write changed ones."""
+
+    def __init__(self, text):
+        self.text, self.lines = text, text.decode().splitlines()
+        self.rows = [json.loads(line) for line in self.lines]
+        self.free = 1 + max(row.get("in", 0) for row in self.rows)
+        strings = {row["in"]: row["str"] for row in self.rows if "str" in row}
+
+        def name(i):
+            return "" if i == 0 else (name(strings[i]["pre"]) + "." + strings[i]["str"]).lstrip(".") if i in strings else "?"
+
+        self.names = {name(i): i for i in strings}
+        self.found = {name(row[kind]["name"]): i for i, row in enumerate(self.rows) for kind in ("def", "thm") if kind in row}
+        self.types = [name(row["inductive"]["types"][0]["name"]) for row in self.rows if "inductive" in row]
+
+    def respelled(self, parts):
+        """The text with another last part for each of these names. The rows keep their places."""
+        lines = list(self.lines)
+        for old, new in parts.items():
+            at = next(i for i, row in enumerate(self.rows) if row.get("in") == self.names[old])
+            lines[at] = json.dumps({"in": self.names[old], "str": {**self.rows[at]["str"], "str": new}})
+        return ("\n".join(lines) + "\n").encode()
+
+    def moved(self, old, new):
+        """The text with this name in another place: under another name that is new too."""
+        lines, names = list(self.lines), new.split(".")
+        at = next(i for i, row in enumerate(self.rows) if row.get("in") == self.names[old])
+        ids = [0, *range(self.free, self.free + len(names) - 1), self.names[old]]
+        lines[at:at + 1] = [json.dumps({"in": i, "str": {"pre": pre, "str": part}}) for pre, i, part in zip(ids, ids[1:], names)]
+        return ("\n".join(lines) + "\n").encode()
+
+    def again(self, old, new):
+        """The text with a declaration of it once more, under a name that is new."""
+        rows, last, known = [], 0, ""
+        for part in new.split("."):
+            known = f"{known}.{part}".lstrip(".")
+            if known in self.names and not rows:
+                last = self.names[known]
+            else:
+                rows.append({"in": self.free + len(rows), "str": {"pre": last, "str": part}})
+                last = rows[-1]["in"]
+        kind = "def" if "def" in self.rows[self.found[old]] else "thm"
+        rows.append({kind: {**self.rows[self.found[old]][kind], "name": last, "all": [last]}})
+        return ("\n".join([*self.lines, *map(json.dumps, rows)]) + "\n").encode()
+
+
+class Layer:
+    """A model in several parts, or a library on a layer, as its blocks."""
+
+    def __init__(self, text, base=None):
+        self.text, self.blocks = text, large_blocks(text)
+        self.listed = library_block(base.cid, self.blocks) if base else large_model_block(self.blocks)
+        self.cid = cid(self.listed, DAG)
+
+    def files(self):
+        return {self.cid: self.listed, **{cid(block): block for block in self.blocks}}
+
+
+class World:
+    """The model of the rules, and copies of them as ethotype fetch saves them, with blocks that a wallet finds."""
+
+    def __init__(self, work, text):
+        self.work, self.model, self.count = work, Layer(text), 0
+
+    def copy(self, table, *libraries):
+        self.count += 1
+        folder = self.work / f"copy{self.count}"
+        save_copy(folder, "rule", table, self.model.blocks)
+        store = folder / "cache/ethotype/blocks"
+        for path in (folder / "cache", store.parent, store):
+            path.mkdir(mode=0o700)
+        for library in libraries:
+            for name, data in library.files().items():
+                (store / name).write_bytes(data)
+        return folder
+
+
+def check(folder, code, proof, verdict, *more, reason="", settings=None):
+    """The answer of ethotype check for a copy, which must be this verdict with its status."""
+    status = ("PASS", "FAIL", "UNKNOWN").index(verdict)
+    done = run("check", "rule", code, "--proof", proof, *more, cwd=folder, status=(status,), settings=settings)
+    said = done.stdout + done.stderr
+    assert done.stdout.startswith(verdict) and reason in said, (verdict, reason, done.stdout, done.stderr[-800:])
+
+
+def named(work, name, proof, library, code=None):
+    """The rows of a proof for another library or contract, as NAME.pcc. Returns the block as a file."""
+    head, *rows = proof.decode().split("\n")
+    version, sign, size, digest, *rest = head.split(" ")
+    if code is not None:
+        size, digest = len(code), sha256(code).hexdigest()
+    text = "\n".join([" ".join(["proof-v3", sign, str(size), digest, library.cid, *rest[version == "proof-v3":]]), *rows])
+    (work / f"{name}.pcc").write_text(text)
+    path = work / f"{name}.zlib"
+    path.write_bytes(zlib.compress(text.encode(), 9))
+    return path
+
+
+def hashes(work):
+    """The checker's own SHA-256 against the published vectors, and against Python's for every length around the
+    ends of one and two blocks."""
+    for data, digest in VECTORS.items():
+        assert sha256(data).hexdigest() == digest
+    lengths = [*range(0, 132), 183, 184, 247, 248, 1000]
+    pattern = "fun n => ByteArray.mk ((Array.range n).map fun i => (i * 7 + 3).toUInt8)"
+    (work / "Sha.lean").write_text(f"""import PccCodec
+def digits (data : ByteArray) : String :=
+  (PCC.Sha256.digest data).foldl (fun s b => s.push (Nat.digitChar (b.toNat / 16)) |>.push (Nat.digitChar (b.toNat % 16))) ""
+#eval IO.println (PCC.Sha256.hex "")
+#eval IO.println (PCC.Sha256.hex "abc")
+#eval IO.println (PCC.Sha256.hex "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
+#eval IO.println (PCC.Sha256.hex "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu")
+#eval IO.println (digits (ByteArray.mk (Array.replicate 1000000 97)))
+#eval IO.println (PCC.Sha256.hex "Größe ≤ 3")
+#eval {lengths}.forM fun n => IO.println (digits (({pattern}) n))
+""")
+    # The checker for models in several parts is another program than the first one, made from the same sources.
+    said, large = (run("env", *lean, "Sha.lean", cwd=work).stdout.split() for lean in (["lean"], ["--large", "lean"]))
+    expected = [*VECTORS.values(), sha256("Größe ≤ 3".encode()).hexdigest(),
+                *(sha256(bytes((i * 7 + 3) % 256 for i in range(n))).hexdigest() for n in lengths)]
+    assert large == said == expected, [(a, b) for a, b in zip(said, expected) if a != b][:3]
+    return len(expected)
+
+
+def shapes(table):
+    """The types that a table brings, from a second implementation of their names. For each row `t`: the number
+    of parameters, and each type with its name, its row and the rows of its constructors.
+
+    The text that is hashed has the terms as rows too, but written anew: a row when its term is first reached,
+    parts before the whole, and no row twice. A type of the same row `t` is `m` and its place there.
+    """
+    rows, found = table.decode().split("\n")[1:-1], []
+    for row in rows:
+        if not row.startswith("t "):
+            continue
+        params, *rest = row[2:].split(" ")
+        types = [part.split(" ") for part in " ".join(rest).split(" / ")]
+        names = [f"Rule.t{digits}" for digits, *_ in types]
+        out, place, seen = [], {}, {}
+
+        def spell(i):
+            if i in seen:
+                return seen[i]
+            kind, *fields = rows[i].split(" ")
+            if kind in "alpd":
+                text = " ".join([kind, *(str(spell(int(field))) for field in fields)])
+            elif kind == "j":
+                text = f"j {fields[0]} {fields[1]} {spell(int(fields[2]))}"
+            elif kind == "c" and fields[0] in names:
+                assert len(fields) == 1
+                text = f"m {names.index(fields[0])}"
+            elif kind == "t":
+                text = f"c Rule.t{fields[1]}"
+            else:
+                assert kind in "bnsc", row
+                text = rows[i]
+            if text not in place:
+                place[text] = len(out)
+                out.append(text)
+            seen[i] = place[text]
+            return seen[i]
+
+        def indices(i):
+            count = 0
+            while rows[i].startswith("p "):
+                count, i = count + 1, int(rows[i].split(" ")[2])
+            return count - int(params)
+
+        lines = [" ".join(map(str, [indices(int(type)), spell(int(type)), *(spell(int(ctor)) for ctor in ctors)]))
+                 for _, type, *ctors in types]
+        text = "\n".join([f"type-v1 {params} {len(types)}", *out, *lines]) + "\n"
+        for i, name in enumerate(names):
+            assert name == "Rule.t" + sha256(f"{text}{i}\n".encode()).hexdigest(), (name, text)
+        found.append((int(params), [(name, rows[int(type)], [rows[int(ctor)] for ctor in ctors])
+                                    for name, (_, type, *ctors) in zip(names, types)]))
+    return found
+
+
+def main(work):
+    for name, text in SOURCES.items():
+        (work / f"{name}.lean").write_text(text)
+    for name, (library, text) in PROOFS.items():
+        (work / f"{name}.lean").write_text(f"import Target\nimport {library}\n{text}")
+    for name, code in CODES.items():
+        (work / f"{name}.hex").write_text(code)
+
+    def tool(*args):
+        """A tool of an author. The last argument can be the status that it must end with."""
+        *words, status = args if isinstance(args[-1], tuple) else (*args, (0,))
+        return run(*words, cwd=work, status=status)
+
+    count = hashes(work)
+    model = ("--large", "Plain.lean", "plain.ndjson")
+    tool("lean-export", "--define-large", "Plain.lean", "plain.ndjson")
+
+    # Rules. Their tables bring the types, and a file beside each table has what the author called them.
+    rules = ("Three", "Drei", "Tre", "Swapped", "Retyped", "Four", "Data", "Walk", "Mutual", "Nested", "Twins", "Mixed",
+             "Bunt", "Chain", "Reach", "Moves", "Into")
+    shown = together(
+        *((tool, "lean-export", *model, "--author", f"{name}.lean", f"{name}.expr") for name in rules),
+        (tool, "lean-export", *model, "--author", "Owned.lean", "Owned.expr", "wallet:owner", "wallet:expected"),
+        (tool, "lean-export", *model, "--author", "Poly.lean", "Poly.expr", (2,)),
+        (tool, "lean-export", "--author", "Code.lean", "Code.expr", (2,)))
+    assert "A rule cannot bring the type Box yet: it has universe parameters" in shown[-2].stderr, shown[-2].stderr
+    assert "A rule that brings types of its own takes the contract as a ByteArray" in shown[-1].stderr, shown[-1].stderr
+    assert not (work / "Poly.expr").exists() and not (work / "Code.expr").exists()
+    tables = {name: (work / f"{name}.expr").read_bytes() for name in (*rules, "Owned")}
+    assert all(table.startswith(b"predicate-v3\n") for name, table in tables.items() if name != "Owned")
+    assert tables["Owned"].startswith(b"predicate-v3 wallet:owner wallet:expected\n")
+    brought = {name: shapes(table) for name, table in tables.items()}
+    fits = brought["Three"][0][1][0][0]
+    # The names of the author are in no table. The same rule is the same table, byte for byte.
+    assert tables["Three"] == tables["Drei"] == tables["Tre"], "the table depends on the names of its author"
+    assert tables["Mixed"] == tables["Bunt"] and len(brought["Mixed"]) == 6, "the table depends on names or on an order"
+    for word in (b"Fits", b"Small", b"sized", b"small", b"beides", b"Passt", b"Klein", b"Payment", b"amount", b"Path",
+                 b"Even", b"Odd", b"Tree", b"node"):
+        assert all(word not in table for table in tables.values()), word
+    # Another order of the fields or another type of a field is another type, and so another rule.
+    others = {name: brought[name][0][1][0][0] for name in ("Swapped", "Retyped")}
+    assert len({fits, *others.values()}) == 3 and len({tables[name] for name in ("Three", "Swapped", "Retyped")}) == 3
+    # Another rule with the same type brings it under the same name.
+    assert brought["Four"] == brought["Three"] and tables["Four"] != tables["Three"]
+    assert [len(types) for _, types in brought["Mutual"]] == [2] and len(brought["Walk"][0][1][0][2]) == 2
+    assert len({name for found in brought.values() for _, types in found for name, _, _ in types}) == 21
+    # The type of the model stays one of its names, although a type of the rule has the same shape.
+    assert b"\nc Plain.Close\n" in tables["Reach"] and brought["Reach"] == brought["Twins"], brought["Reach"]
+    assert len(brought["Chain"]) == 4 and len(brought["Moves"]) == 2 and brought["Moves"] == brought["Into"]
+    # What the author called the types is in a file beside the table, for those who show the rule.
+    display = {name: json.loads((work / f"{name}.expr.names").read_text()) for name in tables}
+    assert display["Three"] == [{"name": fits, "type": "Fits", "constructors": ["Fits.mk"], "fields": [["sized", "small"]]}]
+    assert display["Drei"] == [{"name": fits, "type": "Passt", "constructors": ["Passt.beides"], "fields": [["lang", "klein"]]}]
+    assert len(brought["Twins"]) == 1, brought["Twins"]
+    assert [(entry["name"], entry["type"], entry["fields"]) for entry in display["Twins"]] == [
+        (brought["Twins"][0][1][0][0], "Reads", [["ordered"]]), (brought["Twins"][0][1][0][0], "Writes", [["bound"]])]
+    assert [entry["type"] for entry in display["Mutual"]] == ["Even", "Odd"], display["Mutual"]
+    assert display["Walk"][0]["constructors"] == ["Path.here", "Path.step"], display["Walk"]
+    # Lean shows such a rule with its types.
+    for name in ("Three", "Data", "Walk", "Mutual", "Nested"):
+        text = shown[rules.index(name)].stdout
+        assert all(f"-- A type that the rule brings, with {params} parameters\n{types[0][0]} : " in text
+                   for params, types in brought[name]), text
+    assert f"{fits}.c0 : ∀ (a : ByteArray) (a_1 : Nat)" in shown[0].stdout, shown[0].stdout
+
+    # Libraries for the proofs of these rules, and proofs. The author's types are written as those of the rules.
+    library = ("lean-export", *model)
+    together(
+        (tool, *library, "--for", "Three.expr", "--for", "Four.expr", "--for", "Owned.expr", "--define-library",
+         "Lemmas.lean", "lemmas.ndjson", "Lib.fits", "Lib.other", "Lib.small", "Lib.held", "Lib.sized"),
+        (tool, *library, "--for", "Three.expr", "--define-library", "Lemmas.lean", "bare.ndjson", "Lib.sized"),
+        (tool, *library, "--for", "Data.expr", "--define-library", "Pay.lean", "pay.ndjson", "Pay.fair"),
+        (tool, *library, "--for", "Walk.expr", "--define-library", "Way.lean", "way.ndjson", "Way.walk"),
+        (tool, *library, "--for", "Mutual.expr", "--define-library", "Par.lean", "par.ndjson", "Par.three"),
+        (tool, *library, "--for", "Nested.expr", "--define-library", "Wood.lean", "wood.ndjson", "Wood.same"),
+        (tool, *library, "--for", "Twins.expr", "--define-library", "Pair.lean", "pair.ndjson", "Pair.both"),
+        (tool, *library, "--for", "Chain.expr", "--define-library", "Links.lean", "links.ndjson", "Links.all"),
+        (tool, *library, "--for", "Reach.expr", "--define-library", "Touch.lean", "touch.ndjson", "Touch.both"),
+        (tool, *library, "--define-library", "Early.lean", "early.ndjson", "Early.reads"),
+        (tool, *library, "--for", "Moves.expr", "--define-library", "Steps.lean", "steps.ndjson", "Steps.some",
+         "Steps.into"),
+        (tool, *library, "--for", "Into.expr", "--define-library", "Strides.lean", "strides.ndjson", "Strides.into"),
+        (tool, *library, "--define-library", "Less.lean", "less.ndjson", "Bad.cheat"),
+        (tool, *library, "--define-library", "More.lean", "more.ndjson", "Bad.cheat"),
+        (tool, *library, "--define-library", "Wide.lean", "wide.ndjson", "Bad.cheat"))
+    # A library on such a library finds the types by their shapes below it, without the rules.
+    lemmas = (*model, "--library", "Lemmas.lean", "lemmas.ndjson")
+    links = ("--library", "Links.lean", "links.ndjson")
+    early = ("--library", "Early.lean", "early.ndjson")
+    together(
+        (tool, "lean-export", *lemmas, "--define-library", "Top.lean", "top.ndjson", "Top.three"),
+        # The types below depend on one another. Each is found by its shape, whatever the order of their hashes.
+        (tool, *library, *links, "--define-library", "Above.lean", "above.ndjson", "Above.all"),
+        # A type below with a name of its own keeps it, and the type of the rule is another one.
+        (tool, *library, *early, "--for", "Reach.expr", "--define-library", "Later.lean", "later.ndjson", "Later.both"))
+    text = {name: (work / f"{name}.ndjson").read_bytes()
+            for name in ("plain", "lemmas", "bare", "top", "pay", "way", "par", "wood", "pair", "less", "more", "wide",
+                         "links", "above", "touch", "early", "later", "steps", "strides")}
+    rows = {name: Text(data) for name, data in text.items()}
+    # A library declares the types of the rules under the names of their shapes, and no type of that shape under
+    # the name of its author. What Lean made for the author's type is a definition like any other.
+    held = brought["Owned"][0][1][0][0]
+    assert sorted(rows["lemmas"].types) == sorted([fits, held]), rows["lemmas"].types
+    assert {"Lib.fits", "Lib.Fits.small", "Lib.Fits.casesOn"} <= set(rows["lemmas"].found), rows["lemmas"].found
+    assert not {"Lib.Fits.mk", "Lib.Fits.rec", "Lib.Held.mk"} & set(rows["lemmas"].names), rows["lemmas"].names
+    # A library that needs no type of the rule declares none, and one on a library with the type neither.
+    assert rows["bare"].types == [] and rows["top"].types == [] and fits in rows["top"].names
+    assert set(rows["par"].types) == {brought["Mutual"][0][1][0][0]} and len(rows["way"].types) == 1
+    # Two types of the author with the shape of one type of the rule are that one type here too.
+    assert rows["pair"].types == [brought["Twins"][0][1][0][0]], rows["pair"].types
+    assert not {"Pair.Reads", "Pair.Writes"} & set(rows["pair"].names), rows["pair"].names
+
+    # What has the shape of a type of the rule is that type in a library, unless the model or a library below has
+    # it under a name of its own.
+    reads, near = brought["Reach"][0][1][0][0], {"Plain.Near", "Early.Reads"}
+    assert rows["touch"].types == rows["later"].types == [reads] and rows["early"].types == ["Early.Reads"]
+    assert near & set(rows["later"].names) == near and "Later.Reads" not in rows["later"].names, rows["later"].names
+    assert set(rows["steps"].types) == set(rows["strides"].types) == {name for _, [[name, *_]] in brought["Moves"]}
+
+    def proof(name, rule, code, *sources):
+        return (tool, "lean-export", *model, *sources, f"{rule}.expr", f"{code}.hex", f"{name}.lean", f"{name}.pcc")
+
+    one = ("--library", "Lemmas.lean", "lemmas.ndjson")
+    answers = together(
+        proof("Pass", "Three", "three", *one),
+        proof("Fail", "Three", "two", *one),
+        proof("Built", "Three", "three", "--library", "Lemmas.lean", "bare.ndjson"),
+        proof("Upper", "Three", "three", *one, "--library", "Top.lean", "top.ndjson"),
+        proof("Fourth", "Four", "four", *one),
+        proof("Owner", "Owned", "three", *one),
+        proof("Paid", "Data", "three", "--library", "Pay.lean", "pay.ndjson"),
+        proof("Walked", "Walk", "three", "--library", "Way.lean", "way.ndjson"),
+        proof("Paired", "Mutual", "three", "--library", "Par.lean", "par.ndjson"),
+        proof("Grown", "Nested", "three", "--library", "Wood.lean", "wood.ndjson"),
+        proof("Twinned", "Twins", "three", "--library", "Pair.lean", "pair.ndjson"),
+        proof("Linked", "Chain", "three", *links, "--library", "Above.lean", "above.ndjson"),
+        proof("Touched", "Reach", "three", "--library", "Touch.lean", "touch.ndjson"),
+        proof("Latest", "Reach", "three", *early, "--library", "Later.lean", "later.ndjson"),
+        proof("Moved", "Moves", "three", "--library", "Steps.lean", "steps.ndjson"),
+        proof("Strode", "Into", "three", "--library", "Strides.lean", "strides.ndjson"))
+    assert [done.stdout for done in answers] == ["PASS\n", "FAIL\n", "PASS\n", "PASS\n", "PASS\n", "CHECKED\n",
+                                                 *["PASS\n"] * 10], answers
+    # A rule that goes on into two fields has one name for their types. No single type of an author with two fits both.
+    done = tool("lean-export", *model, "--library", "Steps.lean", "steps.ndjson", "Into.expr", "three.hex", "Moved.lean",
+                "into.pcc", (2,))
+    assert "two with one shape: Steps.Source and Steps.Goal. Declare one type for both" in done.stderr, done.stderr
+    proofs = {name: (work / f"{name}.pcc").read_bytes() for name in PROOFS}
+    # A proof names the constructor of the rule's type, not the one of its author.
+    assert f"\nc {fits}.c0\n".encode() in proofs["Built"] and b"Lib.Fits" not in b"".join(proofs.values())
+    files = {}
+    for name, data in proofs.items():
+        files[name] = work / f"{name}.zlib"
+        files[name].write_bytes(zlib.compress(data, 9))
+
+    # A wallet has a copy of the rule and the blocks of the libraries. Both verdicts, inputs, one library on
+    # another, a type that only the rule declares, two rules with one type, and the other kinds of types.
+    world = World(work, text["plain"])
+    layer = {name: Layer(text[name], world.model) for name in
+             ("lemmas", "bare", "pay", "way", "par", "wood", "pair", "links", "touch", "early", "steps", "strides")}
+    for name, below in (("top", "lemmas"), ("above", "links"), ("later", "early")):
+        layer[name] = Layer(text[name], layer[below])
+    three, two, four = (work / f"{name}.hex" for name in ("three", "two", "four"))
+    # The tools kept the model and the libraries as modules when they checked the proofs, so a wallet imports
+    # them. A wallet without the cache lets the kernel go through the texts. The answers are the same.
+    kept = {path.name for path in HOME.glob(".cache/ethotype-lean/*/layers-*/*") if "." not in path.name}
+    assert {world.model.cid, *(library.cid for library in layer.values())} <= kept, kept
+    first = world.copy(tables["Three"], layer["lemmas"])
+    upper = world.copy(tables["Three"], layer["lemmas"], layer["top"])
+    values = ("--input", "owner=12", "--input", "expected=12")
+    owned = world.copy(tables["Owned"], layer["lemmas"])
+    both = [
+        (first, three, files["Pass"], "PASS"),
+        (first, two, files["Fail"], "FAIL"),
+        (world.copy(tables["Three"], layer["bare"]), three, files["Built"], "PASS"),
+        (upper, three, files["Upper"], "PASS"),
+        (world.copy(tables["Mutual"], layer["par"]), three, files["Paired"], "PASS"),
+        (owned, three, files["Owner"], "PASS", *values),
+        # A proof says nothing about other bytes.
+        (first, two, files["Pass"], "UNKNOWN")]
+
+    def replayed(job):
+        # Without the cache the wallet has no blocks of its own either. It gets them in a folder.
+        check(*job, settings={"ETHOTYPE_NO_CACHE": "1", "ETHOTYPE_BLOCKS": str(job[0] / "cache/ethotype/blocks")})
+
+    together(
+        *((check, *job) for job in both),
+        *((replayed, job) for job in both),
+        (check, world.copy(tables["Four"], layer["lemmas"]), four, files["Fourth"], "PASS"),
+        (check, owned, three, files["Owner"], "FAIL", *values[:3], "expected=13"),
+        (check, world.copy(tables["Data"], layer["pay"]), three, files["Paid"], "PASS"),
+        (check, world.copy(tables["Walk"], layer["way"]), three, files["Walked"], "PASS"),
+        (check, world.copy(tables["Nested"], layer["wood"]), three, files["Grown"], "PASS"),
+        (check, world.copy(tables["Twins"], layer["pair"]), three, files["Twinned"], "PASS"),
+        (check, world.copy(tables["Chain"], layer["links"], layer["above"]), three, files["Linked"], "PASS"),
+        (check, world.copy(tables["Reach"], layer["touch"]), three, files["Touched"], "PASS"),
+        (check, world.copy(tables["Reach"], layer["early"], layer["later"]), three, files["Latest"], "PASS"),
+        (check, world.copy(tables["Moves"], layer["steps"]), three, files["Moved"], "PASS"),
+        (check, world.copy(tables["Into"], layer["strides"]), three, files["Strode"], "PASS"),
+        # A proof says nothing about another rule, and nothing without its library.
+        (check, world.copy(tables["Swapped"], layer["lemmas"]), three, files["Pass"], "UNKNOWN"),
+        (check, world.copy(tables["Three"]), three, files["Pass"], "UNKNOWN"))
+    state = dict(work=work, world=world, tables=tables, rows=rows, layer=layer, proofs=proofs, fits=fits, others=others,
+                 pair=[name for name, _, _ in brought["Mutual"][0][1]])
+    refused = libraries(**state) + preambles(**state) + by_hand(work)
+    projects(work)
+    documented(work / "documented")
+    print(f"{count} hashes compared, {len(tables)} rules with types of their own and {len(proofs)} proofs checked, "
+          f"and {refused} libraries, models and tables refused")
+
+
+def by_hand(work):
+    """Two tables that no tool wrote, on the model that comes with the program. The first one brings a type with
+    one constructor that takes nothing, and its rule says that this type has a member. The name of the type is
+    the hash of the four lines that describe it. A proof of one row names the constructor. The second type has
+    no constructor, so nothing proves its rule: not a constructor that it lacks, and not that of the first type."""
+    code = bytes.fromhex(CODES["three"])
+    one = sha256(b"type-v1 0 1\ns 0\nm 0\n0 0 1\n0\n").hexdigest()
+    none = sha256(b"type-v1 0 1\ns 0\n0 0\n0\n").hexdigest()
+    tables = {"hand": f"predicate-v3\nc ByteArray\ns 0\nc Rule.t{one}\nt 0 {one} 1 2\nl 0 2\n",
+              "void": f"predicate-v3\nc ByteArray\ns 0\nc Rule.t{none}\nt 0 {none} 1\nl 0 2\n"}
+    proofs = {name: f"proof-v2 PASS {len(code)} {sha256(code).hexdigest()}\nc Rule.t{digits}.c0\n".encode()
+              for name, digits in (("hand", one), ("void", none))}
+    for name in tables:
+        (work / f"{name}.expr").write_text(tables[name])
+        (work / f"{name}.pcc").write_bytes(proofs[name])
+        (work / f"{name}.zlib").write_bytes(zlib.compress(proofs[name], 9))
+        save_copy(work / f"copy-{name}", "rule", tables[name].encode())
+
+    def tool(table, proof, said):
+        done = run("lean-check", "verify", f"{table}.expr", "three.hex", f"{proof}.pcc", cwd=work, status=(0, 2))
+        assert (done.stdout, done.returncode) == (("PASS\n", 0) if said == "PASS" else ("", 2)), (table, proof, done)
+        assert said in done.stdout + done.stderr, (said, done.stderr[-600:])
+
+    together(
+        (tool, "hand", "hand", "PASS"),
+        (tool, "void", "void", "kernel rejected proof"),
+        (tool, "void", "hand", "kernel rejected proof"),
+        (check, work / "copy-hand", work / "three.hex", work / "hand.zlib", "PASS"),
+        (check, work / "copy-void", work / "three.hex", work / "void.zlib", "UNKNOWN"),
+        (check, work / "copy-void", work / "three.hex", work / "hand.zlib", "UNKNOWN"))
+    return 2
+
+
+def projects(work):
+    """No project can have a rule that brings a type: its proof needs a library, and so a model in several parts."""
+    def build(name, model, rule, status):
+        folder = work / name
+        folder.mkdir()
+        (folder / "Mine.lean").write_text(model)
+        (folder / "Three.lean").write_text(rule)
+        (folder / "ethotype.toml").write_text(
+            ('model = "Mine.lean"\n' if model else "") + '[properties]\nthree = "Three.lean"\n')
+        done = run("build", cwd=folder, status=(status,))
+        built = (folder / ".ethotype-build.json").exists()
+        assert built == (status == 0), (name, done.stdout, done.stderr[-600:])
+        assert built or "a library needs a model in several parts" in done.stderr, done.stderr[-600:]
+
+    fits = "structure Fits (code : ByteArray) (n : Nat) : Prop where\n  sized : code.size = n\n  small : n < 10\n"
+    rule = "def Three (code : ByteArray) : Prop := Fits code 3\n"
+    sized = "def Mine.sized (code : ByteArray) (n : Nat) : Prop := code.size = n\n"
+    together(
+        (build, "bare-project", "", fits + rule, 2),
+        (build, "own-project", sized, "import Mine\n" + fits.replace("code.size = n", "Mine.sized code n") + rule, 2),
+        # With the type in the model, the rule brings nothing.
+        (build, "type-project", "import Bytecode\n" + fits, "import Mine\n" + rule, 0))
+
+
+def documented(folder):
+    """Do what docs/authoring.md says about rules with types of their own: write each file that its section shows,
+    under the name in the first line, and run the commands. Then ask like a wallet, with the rule on the model
+    that the tools name for it."""
+    text = (ROOT / "docs/authoring.md").read_text().split("\n## Rules with types of their own\n")[1].split("\n## ")[0]
+    folder.mkdir()
+    commands = []
+    for block in text.split("\n```")[1::2]:
+        kind, code = block.split("\n", 1)
+        if kind == "lean":
+            name = code.split("\n", 1)[0].removeprefix("-- ")
+            assert name.endswith(".lean") and "/" not in name, name
+            (folder / name).write_text(code + "\n")
+        else:
+            assert kind == "sh", kind
+            commands.append(code)
+    (folder / "bin").mkdir()
+    (folder / "bin/ethotype").symlink_to(ETHOTYPE)
+    said = run("\n".join(commands), cwd=folder, program=("sh", "-euc"),
+               settings={"PATH": f"{folder}/bin:{os.environ['PATH']}"}).stdout
+    assert said.endswith("PASS\nPASS\n"), said
+    # docs/ipfs.md shows the beginning of this very table, with some rows left out.
+    quoted = (ROOT / "docs/ipfs.md").read_text().split("\n```\npredicate-v3\n")[1].split("\n```")[0]
+    rows = iter((folder / "three.expr").read_text().split("\n"))
+    assert all(line in rows for line in quoted.split("\n") if line != "…"), quoted
+    # An empty file beside the table says that the rule links the author's model. Without that it has another root.
+    model = Layer((folder / "model.ndjson").read_bytes())
+    library = Layer((folder / "lemmas.ndjson").read_bytes(), model)
+    table, proof = (folder / "three.expr").read_bytes(), folder / "proof.zlib"
+    proof.write_bytes(zlib.compress((folder / "proof.pcc").read_bytes(), 9))
+    copy, linked = folder / "copy", (folder / "three.expr.model").exists()
+    save_copy(copy, "rule", table, *([model.blocks] if linked else []))
+    store = folder / "blocks"
+    store.mkdir()
+    for name, data in library.files().items():
+        (store / name).write_bytes(data)
+    check(copy, folder / "runtime.hex", proof, "PASS", settings={"ETHOTYPE_BLOCKS": str(store)})
+
+
+def refuse(work, world, name, reason, library=None, lean=None, table="Three", large="plain", proof=None, tables=None):
+    """What nobody may accept. With lean, the Lean checker gets these texts of libraries and must say the reason.
+    With library, a wallet has these libraries beside its copy of the rule, and its answer must be UNKNOWN."""
+    if lean is not None:
+        texts = [arg for path in lean for arg in ("--library", f"{path}.ndjson")]
+        done = run("lean-check", "--large", f"{large}.ndjson", *texts, "verify", f"{table}.expr", "three.hex",
+                   f"{proof or name}.pcc", cwd=work, status=(2,))
+        assert reason in done.stderr and not done.stdout, (name, reason, done.stdout, done.stderr[-600:])
+    if library is not None:
+        copy = world.copy(tables[table], *library)
+        check(copy, work / "three.hex", work / f"{proof or name}.zlib", "UNKNOWN")
+
+
+# A proof of three rows: a theorem of the library about every contract, applied to the bytes.
+CHEAT = b"proof-v3 PASS 0 - -\nc Rule.cheat\nr\na 0 1\n"
+
+
+def libraries(work, world, tables, rows, layer, proofs, fits, others, pair, **_):
+    """A library cannot give the name of a rule's type to anything but that type."""
+    three, jobs = bytes.fromhex(CODES["three"]), []
+    hexes = fits.split(".")[1]
+
+    def attack(name, reason, text, proof=CHEAT, lean=True, below=()):
+        (work / f"{name}.ndjson").write_bytes(text)
+        library = Layer(text, below[-1] if below else world.model)
+        named(work, name, proof, library, three)
+        names = [*(low for low, _ in zip(("lemmas", "top"), below)), name]
+        jobs.append((refuse, work, world, name, reason, [*below, library], names if lean else None, "Three", "plain",
+                     None, tables))
+
+    # The type of the rule says that the contract has a size. These libraries declare a type under its name that
+    # says less, and prove it for every contract. The proof of three rows would then be a proof of the rule.
+    spelled = {"Bad": "Rule", "Bad.Shape": hexes, "Bad.Shape.mk": "c0"}
+    less = rows["less"].respelled(spelled)
+    assert f'"{hexes}"'.encode() in less and b"Shape" not in less
+    attack("weaker", f"{fits} is not the name of its shape, which is Rule.t", less)
+    attack("wider", f"{fits} is not the name of its shape, which is Rule.t",
+           rows["more"].respelled({**spelled, "Bad.Shape.free": "c1"}))
+    # A type with a universe parameter has no shape at all. A type with a name of its own cannot have a constructor
+    # under the name of the rule's type.
+    attack("wide", f"{fits} is no type without universe parameters", rows["wide"].respelled(spelled))
+    attack("maker", "Bad.Shape is not the name of its shape, which is Rule.t", rows["less"].moved("Bad.Shape.mk", f"{fits}.c0"))
+    # The same type as a rule has it, under the name of another type of a rule.
+    honest = rows["lemmas"]
+    attack("swapped", f"{others['Swapped']} is not the name of its shape, which is {fits}",
+           honest.respelled({fits: others["Swapped"].split(".")[1]}), proofs["Pass"])
+    # The honest library, with constructors that are not called c0, c1, … in their order.
+    attack("ctor", f"{fits}.c1 is not constructor 0 of {fits}", honest.respelled({f"{fits}.c0": "c1"}), proofs["Pass"])
+    attack("made", f"{fits}.mk is not constructor 0 of {fits}", honest.respelled({f"{fits}.c0": "mk"}), proofs["Pass"])
+    # Anything else under the name of such a type: a theorem that is called like a second constructor, a
+    # definition beside the constructors, and the same in a library that does not declare the type.
+    only = "only a library declares such a name, for exactly that type"
+    attack("second", only, honest.again("Lib.fits", f"{fits}.c1"), proofs["Pass"])
+    attack("beside", only, honest.again("Lib.same", f"{fits}.casesOn"), proofs["Pass"])
+    attack("alone", only, rows["bare"].again("Lib.sized", f"{fits}.c0"), proofs["Built"])
+    attack("recursor", only, rows["bare"].again("Lib.sized", f"{fits}.rec"), proofs["Built"])
+    attack("deep", only, rows["bare"].again("Lib.sized", f"{fits}.c0.more"), proofs["Built"])
+    # The same on a library that declares the type, where the kernel has the name already.
+    attack("upper", "is declared below this library already", honest.respelled({}), proofs["Pass"], below=[layer["lemmas"]])
+    attack("above", only, rows["top"].again("Top.three", f"{fits}.c1"), proofs["Upper"], below=[layer["lemmas"]])
+    # A name beside the types is free: only `Rule.t` with 64 hex digits is the name of a shape.
+    free = Layer(rows["bare"].again("Lib.sized", "Rule.t00"), world.model)
+    path = named(work, "free", proofs["Built"], free, three)
+    jobs.append((check, world.copy(tables["Three"], free), work / "three.hex", path, "PASS"))
+    # One of two types that are declared together has the name of its shape, and the other one a free name.
+    even, odd = pair
+    half = Layer(rows["par"].respelled({odd: "Odd"}), world.model)
+    (work / "half.ndjson").write_bytes(half.text)
+    named(work, "half", proofs["Paired"], half, three)
+    jobs.append((refuse, work, world, "half", f"Rule.Odd is not the name of its shape, which is {odd}", [half], ["half"],
+                 "Mutual", "plain", None, tables))
+    # A model declares no such name at all. This library needs nothing of its model, so it could be one.
+    (work / "model.ndjson").write_bytes(rows["way"].text)
+    jobs.append((refuse, work, world, "model", only, None, [], "Walk", "model", "Walked"))
+    together(*jobs)
+    return len(jobs) - 1
+
+
+def preambles(work, world, tables, layer, fits, **_):
+    """A table brings types under the names of their shapes, and nothing else."""
+    head, *rows = tables["Three"].decode().split("\n")
+    brings = next(i for i, row in enumerate(rows) if row.startswith("t "))
+    hexes = fits.removeprefix("Rule.t")
+    other = hexes[:-1] + ("0" if hexes[-1] != "0" else "1")
+    assert f" {hexes} " in rows[brings] and hexes != hexes.upper()
+
+    def changed(at=None, row=None, head=head, swap=None):
+        lines = [row if i == at else line for i, line in enumerate(rows)]
+        text = "\n".join([head, *lines])
+        return (text.replace(*swap) if swap else text).encode()
+
+    zero = "0" * 64
+    shape = "type-v1 0 1\ns 0\nc sorryAx 1\na 1 0\nc Bool.false\na 2 3\nm 0\np 4 5\n0 0 6\n0\n"
+    unsound = sha256(shape.encode()).hexdigest()
+    cases = {
+        # The name of the type is not the hash of its shape, in the row that brings it or everywhere.
+        "unhashed": (f"invalid type of the rule: Rule.t{other} is not the name of its shape, which is {fits}",
+                     changed(swap=(hexes, other))),
+        "renamed": (f"The rule uses {fits}, and it does not bring the type {fits}",
+                    changed(brings, rows[brings].replace(hexes, other))),
+        # The rule names the type, and no row brings it. A library with the type does not help: the rule is
+        # read on its model.
+        "unbrought": (f"The rule uses {fits}, and it does not bring the type {fits}", changed(brings, "s 0")),
+        "under": (f"The rule uses {fits}.c0, and it does not bring the type {fits}",
+                  f"predicate-v3\nc ByteArray\nc {fits}.c0\nl 0 1\n".encode()),
+        # Only a predicate-v3 has rows `t`.
+        "old": ("invalid predicate table", changed(head="predicate-v2")),
+        # A row `t` declares types: the kernel takes it as an inductive type or not at all. Here its type is a
+        # proposition, then a constructor makes something else, and then the number of parameters is wrong.
+        "prop": ("invalid type of the rule: kernel rejected the type",
+                 f"predicate-v3\nc ByteArray\nc True\nt 0 {zero} 1\ns 0\nl 0 3\n".encode()),
+        "maker": ("invalid type of the rule: kernel rejected the type",
+                  f"predicate-v3\nc ByteArray\ns 0\nc True\nt 0 {zero} 1 2\nl 0 1\n".encode()),
+        "params": ("invalid type of the rule: kernel rejected the type", changed(brings, rows[brings].replace("t 2 ", "t 3 "))),
+        # The same type once more. And a type that the rule brings and never uses, with a constructor that takes a
+        # proof out of `sorryAx`, an axiom that no rule may use.
+        "twice": ("invalid type of the rule: kernel rejected the type",
+                  "\n".join([head, *rows[:brings + 1], rows[brings], "c True", f"l 0 {brings + 2}\n"]).encode()),
+        "unsound": ("forbidden axiom sorryAx",
+                    f"predicate-v3\nc ByteArray\ns 0\nc sorryAx 1\na 2 1\nc Bool.false\na 3 4\nc Rule.t{unsound}\np 5 6\n"
+                    f"t 0 {unsound} 1 7\nc True\nl 0 9\n".encode()),
+        # The same rule has one table: a predicate-v3 brings a type, and it brings none for nothing.
+        "typeless": ("A predicate-v3 table brings a type", b"predicate-v3\nc ByteArray\nc True\nl 0 1\n"),
+        "idle": (f"The rule brings the type {fits}, and it does not use it",
+                 "\n".join([head, *rows[:brings + 1], "c True", f"l 0 {brings + 1}\n"]).encode()),
+        # A table has no row that declares anything else: no axiom, no definition and no theorem.
+        "axiom": ("invalid predicate table", changed(brings, f"x {hexes} 4")),
+        "empty": ("invalid predicate table", changed(brings, "t 2")),
+        "nameless": ("invalid predicate table", changed(brings, rows[brings].replace(hexes, hexes[:-1]))),
+        "capital": ("invalid predicate table", changed(swap=(hexes, hexes.upper()))),
+    }
+    jobs = []
+    for name, (reason, table) in cases.items():
+        (work / f"{name}.expr").write_bytes(table)
+        jobs.append((refuse, work, world, name, reason, [layer["lemmas"]], ["lemmas"], name, "plain", "Pass",
+                     {name: table}))
+
+    def shown(name, reason):
+        done = run("lean-check", "--large", "plain.ndjson", "inspect", f"{name}.expr", cwd=work, status=(2,))
+        assert reason in done.stderr and not done.stdout, (name, reason, done.stdout, done.stderr[-600:])
+
+    jobs += [(shown, name, reason) for name, (reason, _) in cases.items()]
+    together(*jobs)
+    return len(cases)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder:
+        HOME = Path(folder).resolve() / "home"
+        for path in (HOME, HOME.parent / "tmp", HOME.parent / "work"):
+            path.mkdir(mode=0o700)
+        main(HOME.parent / "work")

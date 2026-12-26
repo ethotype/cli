@@ -17,15 +17,15 @@ To choose a different directory, use `ethotype fetch winterlock.app/right-to-exi
 
 Run `ethotype list` outside a project, or `ethotype list --all` anywhere. The overview includes a command to reopen each fetched directory. If you move a directory or have a copy from an earlier release, run `ethotype list` inside it once to remember its location. Missing copies disappear from the overview. Ethotype only looks at recorded paths.
 
-Winterlock comes with the CLI. After a successful DNS or ENS catalog lookup, Ethotype remembers the latest list of names and CIDs it saw for that domain. Use `ethotype list DOMAIN` to refresh it. The offline overview is for discovery. A full reference such as `winterlock.app/right-to-exit` still resolves online and checks never fall back to a cached selection. Use `ethotype add` to pin a choice or `ethotype fetch` to keep the rule itself.
+No catalog comes with the CLI. Until you read one, the overview only says how: `ethotype list DOMAIN`, for example `ethotype list winterlock.app`. After a successful DNS or ENS catalog lookup, Ethotype remembers the latest list of names and CIDs it saw for that domain, and the [proof indexes](ipfs.md#proof-indexes) that the catalog names. Use `ethotype list DOMAIN` to refresh it. The offline overview is for discovery. A full reference such as `winterlock.app/right-to-exit` still resolves online and checks never fall back to a cached selection. Use `ethotype add` to pin a choice or `ethotype fetch` to keep the rule itself.
 
 For scripts, `ethotype list --all --json` returns `catalogs` and `fetched`. A single catalog or project listing with `--json` returns its name-to-CID map.
 
-Ethotype stores catalog snapshots and absolute directory paths in `$XDG_CACHE_HOME/ethotype/library`, normally `~/.cache/ethotype/library`. Clearing that directory leaves fetched files and project choices in place. `ETHOTYPE_NO_CACHE=1` skips the browsing history, [downloaded blocks](ipfs.md#reading-through-https) and the Lean module cache.
+Ethotype stores catalog snapshots and absolute directory paths in `$XDG_CACHE_HOME/ethotype/library`, normally `~/.cache/ethotype/library`. Clearing that directory leaves fetched files and project choices in place. `ETHOTYPE_NO_CACHE=1` skips the browsing history, [downloaded blocks](ipfs.md#reading-through-https), the copies of [lists of notices](notices.md#how-old-a-list-can-be) and the Lean module cache.
 
 ## Reopen the copy
 
-Move the whole directory to a machine with the same reviewed Ethotype installation and its pinned Lean toolchain already installed. Inside the copy, these commands work without DNS, IPFS or an Ethereum node.
+Move the whole directory to a machine with the same reviewed Ethotype installation and its pinned Lean toolchain already installed. A rule on a [model in several parts](ipfs.md#models-in-several-parts) needs [another version of Lean](assumptions.md#versions-of-lean), which `ethotype setup --large` installs. Inside the copy, these commands work without DNS, IPFS or an Ethereum node.
 
 ```sh
 ethotype list
@@ -45,6 +45,7 @@ Use the short name here. The full name `winterlock.app/right-to-exit` asks the d
 | `predicate.expr` | The portable Lean expression table, including input declarations. |
 | `definitions.ndjson` | The model's exported declarations in decompressed form. |
 | `model.zlib` | The same declarations as published, if the model isn't part of the installation. |
+| `model.cbor`, `part-00.zlib`, … | The list of the parts and the parts themselves, if the model has [several parts](ipfs.md#models-in-several-parts). |
 
 Ethotype checks that the expression and model produce the recorded CID, compares the descriptor byte for byte and validates the export. It never runs code from the saved directory or trusts the text preview as evidence.
 

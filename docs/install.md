@@ -9,7 +9,9 @@ ethotype --version
 
 The npm package has no third-party npm dependencies and runs no install scripts. It brings one program for your platform, inside the package folder. The first command that needs Lean downloads its official release, compares it with a checksum that is part of Ethotype, and unpacks the part that Ethotype needs in `~/.local/share/ethotype`. Then it compiles the models that every check uses and adds the manual page. This is a download of about 600 MB and takes 1.2 GB on disk, 2 GB while unpacking. To do it at a time that suits you, for example before going offline or while building an image, run `ethotype setup`.
 
-If [Elan](https://github.com/leanprover/elan) already has this Lean version, Ethotype uses that and downloads nothing. Install it with `elan toolchain install leanprover/lean4:v4.36.0` if you want `import Lean` for your own tactics, Lake or an editor. Ethotype's own copy leaves those out. Ethotype never uses another `lean` that is on your `PATH`, because that program would produce the verdicts. To use a Lean 4.36.0 that you built yourself, for example on a system without glibc, link its folder as `~/.elan/toolchains/leanprover--lean4---v4.36.0`.
+That is Lean 4.36.0. Rules on a [model in several parts](ipfs.md#models-in-several-parts) are checked with Lean 4.37.1, because [the model of a rule chooses its Lean](assumptions.md#versions-of-lean). The first check of such a rule installs that version too, beside the first one. It is a download of about 700 MB and takes 1.3 GB on disk, 2 GB while unpacking. `ethotype setup --large` installs both. If you check no such rule, Ethotype never downloads it.
+
+If [Elan](https://github.com/leanprover/elan) already has one of these versions, Ethotype uses that and downloads nothing. Install it with `elan toolchain install leanprover/lean4:v4.36.0` if you want `import Lean` for your own tactics, Lake or an editor. Ethotype's own copy leaves those out. Ethotype never uses another `lean` that is on your `PATH`, because that program would produce the verdicts. To use a Lean 4.36.0 that you built yourself, for example on a system without glibc, link its folder as `~/.elan/toolchains/leanprover--lean4---v4.36.0`.
 
 For the offline reference, run `man ethotype`. For a local proof from an empty directory, run `ethotype help tutorial`.
 
@@ -47,6 +49,8 @@ Ethotype reads public catalogs, properties and certificates through HTTPS gatewa
 
 For a domain name such as `winterlock.app`, Ethotype asks DNS which rules the domain publishes. It asks your own resolver first. Many routers and Ubuntu's default setup drop the DNSSEC signatures it needs, so it then asks 1.1.1.1. The signature is always checked on your machine, by BIND's `delv` if you have a working one and otherwise by [a small validator](../src/dnssec.rs) that is part of Ethotype. The `delv` that comes with macOS cannot check signatures. The public resolver sees which domain you looked up. To avoid that, set `ETHOTYPE_DNS_SERVER` to a DNSSEC-capable resolver you prefer. Ethotype never asks 1.1.1.1 when that is set or when you read through Kubo. You can also use a [fixed catalog](catalogs.md#winterlock-snapshot).
 
+A check also asks DNS for the [notices about models](notices.md) that the domain of the catalog and `winterlock.app` publish, once a day for each. The resolver sees these two names and not what you check. A check does not wait long for them, so 1.1.1.1 is asked here as soon as your own resolver has not answered for a second. Set `ETHOTYPE_NOTICES=none` to ask nobody, or name your own sources there.
+
 For a deployed address or a name such as `johba37.eth`, Ethotype asks a public Ethereum mainnet service and names it in the result. It tries four operators in a fixed order and uses the first that answers. That service sees which address you check, and a wrong answer from it can lead to a wrong verdict. Set `ETH_RPC_URL` to an endpoint you trust, or to one for another chain, and Ethotype uses only that. To check code from your build, give a file with its runtime bytecode instead of an address. That works for rules that need no chain state.
 
 ## Behind a proxy
@@ -54,6 +58,12 @@ For a deployed address or a name such as `johba37.eth`, Ethotype asks a public E
 Ethotype uses the proxy in `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`, in capital or small letters. `NO_PROXY` lists the hosts to reach directly. For an Ethereum node on your own machine, set `NO_PROXY=localhost,127.0.0.1`. DNS queries do not go through the proxy.
 
 Ethotype trusts the certificate authorities that Mozilla trusts, not those of your system. If your network has its own authority, set `SSL_CERT_FILE` to a PEM file with its certificate.
+
+## Checked models and libraries
+
+Ethotype [keeps each model in several parts and each library that the kernel has checked](ipfs.md#checked-once-then-kept) in `~/.cache/ethotype-lean`, beside the compiled Lean files of the checker, which take 6 MB. Later checks then take seconds and not a minute. A kept model or library takes about two thirds of the size of its text. For the proof of a real wallet contract that is 5 MB for the model and 62 MB for the library.
+
+Ethotype removes a kept model or library that no check has used for 30 days. If all of them together take more than 4 GB, it removes those that were used longest ago until they fit, a library before the model that it rests on. A check does this after its answer, and it [removes nothing but the two files of such a model or library and their folder](ipfs.md#checked-once-then-kept). The next check that needs one of them lets the kernel go through its text again. A version of Ethotype with other Lean files starts a new folder. The compiled Lean files of the old version stay, and what the old version kept goes after its 30 days. Delete `~/.cache/ethotype-lean` when you want all of the space back. That is safe at any time: the next check compiles and checks again what it needs. To keep nothing there at all, set `ETHOTYPE_NO_CACHE=1`.
 
 ## Temporary files
 
@@ -65,4 +75,4 @@ You need no IPFS node to read or check anything. Ethotype uses HTTPS gateways an
 
 `ethotype publish` and `ethotype init --index` use your own [Kubo](https://docs.ipfs.tech/install/command-line/) node. Run `ipfs init` once, start `ipfs daemon` and set `IPFS_PATH` to its repository, for example `export IPFS_PATH="$HOME/.ipfs"`. Ethotype then reads through that node too and makes no public gateway requests. Set this before using private content.
 
-[Gateway settings](ipfs.md#reading-through-https) · [Proof indexes and mirrors](ipfs.md#proof-indexes) · [Local proofs](local-proofs.md) · [Examples](examples.md)
+[Gateway settings](ipfs.md#reading-through-https) · [Blocks from a folder, without a network](ipfs.md#blocks-from-a-folder) · [Proof indexes and mirrors](ipfs.md#proof-indexes) · [Local proofs](local-proofs.md) · [Examples](examples.md)

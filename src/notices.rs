@@ -1,0 +1,2575 @@
+//! Notices about models. A published list can take trust away from a verdict, and it can never add any.
+//!
+//! Lean checks proofs. Nothing checks that a model describes Ethereum, and a published model cannot be corrected,
+//! because its CID follows from its content. So a publisher says in a list which models are known to be wrong, and
+//! up to which time a model describes a chain. A check reads the lists of its sources and withholds a verdict that
+//! a notice speaks against.
+//!
+//! Nothing here sees a verdict, a proof or what a rule means. A list is searched for the CID of a model, and what
+//! goes back to the check is an `Effect`: the verdict stands, or it is withheld. So no list, source, setting or
+//! failure can make a PASS or a FAIL, choose a proof or change a rule.
+use crate::{
+    cache, catalog,
+    content::{self, Codec, valid},
+    domains::{self, Listed},
+    error::Result,
+    ethereum::Snapshot,
+    http, identity, invalid, ipfs, json,
+    lean::modules::lock_within,
+    models::{self, Rule},
+    need, sys,
+    uint::U256,
+    world::World,
+};
+use serde_json::{Value, json};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::BTreeMap,
+    fmt,
+    fs::File,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const FORMAT: &str = "pcc-notices-v1";
+/// A list is one block of canonical JSON, like a catalog.
+pub const LIMIT: usize = catalog::LIMIT;
+const MAX_MODELS: usize = 64;
+/// Notices about one model in one list.
+const MAX_NOTICES: usize = 8;
+/// The reason of a notice, in characters, on one line. Nobody verifies it.
+const REASON: usize = 160;
+/// The name of a kind, in characters.
+const KIND: usize = 32;
+/// 9999-12-31T23:59:59Z. A later time has no date that every reader writes alike.
+const LAST_TIME: u64 = 253_402_300_799;
+/// The one source that comes with the program. Its list is published like every other one.
+pub const DEFAULT: &str = "winterlock.app";
+/// The value of ETHOTYPE_NOTICES that lets a command read no list at all.
+const NONE: &str = "none";
+const MAX_SOURCES: usize = 8;
+/// The domains that one command asks beside the default, for example for the saved choices of a folder.
+const MAX_DOMAINS: usize = 16;
+const DAY: u64 = 86_400;
+/// A domain is asked again when its copy is this old.
+const FRESH: u64 = DAY;
+/// A copy that could not be renewed for longer than this is used with a warning.
+const OLD: u64 = 7 * DAY;
+/// After a lookup that failed, a domain is asked again no sooner than this.
+const PAUSE: u64 = 3600;
+/// How long a command waits for its lists. The lookups run beside the check, and the time counts from their start.
+pub const PATIENCE: Duration = Duration::from_secs(4);
+/// How often this time is doubled for a domain that gave no answer in it, each time for the next lookup. A network
+/// can be too slow for the usual time, and no lookup outlives its command. In 16 seconds delv can give up and the
+/// validator that comes with the program can still find the list.
+const LONGER: u32 = 2;
+/// How long a command waits at most until another one has written a copy, which takes no time to speak of. The unit
+/// tests share one process, and a program that one of them starts holds the locks of all others until it runs.
+const TURN: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 250 });
+
+/// What a publisher says about one model.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Notice {
+    /// The model is known to be wrong.
+    Wrong { reason: String },
+    /// The model describes the chain with this number only before this Unix time.
+    Covers { chain: u64, until: u64, reason: String },
+    /// A notice that this version cannot read: a kind from a later version, or a known kind with other fields. It
+    /// counts against the model. `whole` is the notice as it was published, so that the list keeps its bytes.
+    Unread { kind: String, whole: Value },
+}
+
+fn one_line(text: &str) -> bool {
+    // Line breaks and terminal control characters could imitate other output.
+    text.chars().all(content::printable) && (1..=REASON).contains(&text.chars().count())
+}
+
+/// A Unix time as a date, like 2027-01-26T00:00:00Z.
+pub fn utc(time: u64) -> String {
+    if time > LAST_TIME {
+        return format!("the Unix time {time}");
+    }
+    // The days since 0000-03-01 in eras of 400 years, as in Howard Hinnant's civil_from_days.
+    let (days, rest) = (time / DAY + 719_468, time % DAY);
+    let (era, day_of_era) = (days / 146_097, days % 146_097);
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
+impl Notice {
+    /// Read one notice of a list. An error means that the block is no list. A notice that this version cannot read
+    /// is no error, because a later version may have written it.
+    fn read(value: &Value) -> Result<Self> {
+        let wrong = || invalid!("Expected each notice to name its kind");
+        let fields = value.as_object().ok_or_else(wrong)?;
+        let kind = fields.get("kind").and_then(Value::as_str);
+        let kind = kind.filter(|kind| content::slug(kind) && kind.len() <= KIND).ok_or_else(wrong)?;
+        let reason = fields.get("reason").and_then(Value::as_str).filter(|text| one_line(text));
+        let number = |name: &str| fields.get(name).and_then(Value::as_u64);
+        let known = match (kind, fields.len(), reason) {
+            ("wrong", 2, Some(reason)) => Some(Self::Wrong { reason: reason.into() }),
+            ("covers", 4, Some(reason)) => match (number("chain"), number("until")) {
+                (Some(chain), Some(until)) if chain > 0 && until <= LAST_TIME => {
+                    Some(Self::Covers { chain, until, reason: reason.into() })
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        Ok(known.unwrap_or_else(|| Self::Unread { kind: kind.into(), whole: value.clone() }))
+    }
+
+    fn value(&self) -> Value {
+        match self {
+            Self::Wrong { reason } => json!({"kind": "wrong", "reason": reason}),
+            Self::Covers { chain, until, reason } => {
+                json!({"chain": chain, "kind": "covers", "reason": reason, "until": until})
+            }
+            Self::Unread { whole, .. } => whole.clone(),
+        }
+    }
+
+    /// What a notice must meet that did not come out of `read`.
+    fn check(&self) -> Result {
+        let (reason, numbers) = match self {
+            Self::Wrong { reason } => (reason, true),
+            Self::Covers { chain, until, reason } => (reason, *chain > 0 && *until <= LAST_TIME),
+            Self::Unread { .. } => return Ok(()),
+        };
+        need!(one_line(reason), "The reason of a notice must be one line of 1 to {REASON} printable characters");
+        need!(numbers, "A notice of the kind covers needs the number of a chain and a Unix time before the year 10000");
+        Ok(())
+    }
+
+    /// What it says, in sentences. The reason is the publisher's and nobody verifies it.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Wrong { reason } => format!("The model is known to be wrong. {reason}"),
+            Self::Covers { chain, until, reason } => {
+                format!("The model describes chain {chain} only before {}. {reason}", utc(*until))
+            }
+            Self::Unread { kind, .. } => format!(
+                "A notice of the kind {kind}, which this version of Ethotype cannot read. It counts against the \
+                 model. Update Ethotype."
+            ),
+        }
+    }
+
+    /// Whether the notice speaks against a check that read this chain at a block of this time. `chain` gives None
+    /// for a runtime file, which reads no chain. The answer is a sentence about this check to add to the notice,
+    /// and None if the notice does not speak against it. What cannot be found out counts against the model, if the
+    /// answer depends on it: a block before the time of the notice is described, whatever its chain is.
+    fn against<'a>(&self, chain: &dyn Fn() -> Option<&'a Result<U256>>, time: Option<u64>) -> Option<String> {
+        let Self::Covers { chain: covered, until, .. } = self else { return Some(String::new()) };
+        if time.is_some_and(|time| time < *until) {
+            return None;
+        }
+        match chain()? {
+            Err(err) => Some(format!(" Which chain this check read could not be found out. {err}")),
+            Ok(read) if *read != U256::from(*covered) => None,
+            Ok(_) => Some(match time {
+                Some(time) => format!(" This block has the time {}.", utc(time)),
+                None => " The service did not say which time this block has.".into(),
+            }),
+        }
+    }
+}
+
+/// The notices of one publisher, by the CID of the model that they are about.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct List {
+    pub models: BTreeMap<String, Vec<Notice>>,
+}
+
+impl List {
+    /// Checks everything that a published list must meet.
+    pub fn new(models: BTreeMap<String, Vec<Notice>>) -> Result<Self> {
+        need!(models.len() <= MAX_MODELS, "A list of notices names at most {MAX_MODELS} models");
+        for (model, notices) in &models {
+            need!(
+                valid(model, Codec::Dag),
+                "Expected the CID of a model, which ethotype show prints as Definitions, for each notice"
+            );
+            need!((1..=MAX_NOTICES).contains(&notices.len()), "Expected 1 to {MAX_NOTICES} notices about a model");
+            notices.iter().try_for_each(Notice::check)?;
+        }
+        let list = Self { models };
+        need!(list.raw().len() <= LIMIT, "A list of notices has at most 32 KiB of canonical JSON");
+        Ok(list)
+    }
+
+    pub fn raw(&self) -> Vec<u8> {
+        let models = self
+            .models
+            .iter()
+            .map(|(model, notices)| (model.clone(), Value::Array(notices.iter().map(Notice::value).collect())));
+        json::canonical(&json!({"format": FORMAT, "models": Value::Object(models.collect())})).into_bytes()
+    }
+
+    /// What the list says, one line for each notice.
+    pub fn lines(&self) -> Vec<String> {
+        let lines = self
+            .models
+            .iter()
+            .flat_map(|(model, notices)| notices.iter().map(move |notice| format!("{model}  {}", notice.text())));
+        lines.collect()
+    }
+}
+
+/// Read a published list. It must be the canonical JSON of what it says, so that one list has one CID.
+pub fn decode(raw: &[u8]) -> Result<List> {
+    let wrong = || invalid!("Expected a canonical Ethotype list of notices");
+    need!(raw.len() <= LIMIT, "A list of notices has at most 32 KiB of canonical JSON");
+    let whole = json::parse(raw)?;
+    let fields = whole.as_object().filter(|fields| fields.len() == 2).ok_or_else(wrong)?;
+    need!(
+        fields.get("format").is_some_and(|format| format == FORMAT),
+        "Expected a list of notices in the format {FORMAT}"
+    );
+    let listed = fields.get("models").and_then(Value::as_object).ok_or_else(wrong)?;
+    let mut models = BTreeMap::new();
+    for (model, notices) in listed {
+        let notices = notices.as_array().ok_or_else(wrong)?;
+        models.insert(model.clone(), notices.iter().map(Notice::read).collect::<Result<Vec<_>>>()?);
+    }
+    let list = List::new(models)?;
+    if list.raw() != raw {
+        return Err(wrong());
+    }
+    Ok(list)
+}
+
+/// The list in a local file, which names one notice after the other.
+pub fn file(path: &Path) -> Result<List> {
+    let whole = catalog::toml(&catalog::read_text(path)?)?;
+    let wrong = || {
+        invalid!(
+            "Expected [[notices]] with model, kind and reason, and with chain and until for the kind covers. \
+             Write notices = [] for a list without notices"
+        )
+    };
+    let entries =
+        whole.get("notices").filter(|_| whole.len() == 1).and_then(toml::Value::as_array).ok_or_else(wrong)?;
+    let mut models: BTreeMap<String, Vec<Notice>> = BTreeMap::new();
+    for entry in entries {
+        let fields = entry.as_table().ok_or_else(wrong)?;
+        let text = |name: &str| fields.get(name).and_then(toml::Value::as_str);
+        let number =
+            |name: &str| fields.get(name).and_then(toml::Value::as_integer).and_then(|value| u64::try_from(value).ok());
+        let (Some(model), Some(reason)) = (text("model"), text("reason")) else { return Err(wrong()) };
+        let reason = reason.to_string();
+        let notice = match (text("kind"), fields.len(), number("chain"), number("until")) {
+            (Some("wrong"), 3, ..) => Notice::Wrong { reason },
+            (Some("covers"), 5, Some(chain), Some(until)) => Notice::Covers { chain, until, reason },
+            _ => return Err(wrong()),
+        };
+        models.entry(model.into()).or_default().push(notice);
+    }
+    List::new(models)
+}
+
+/// Where a list comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// One fixed list.
+    Cid(String),
+    /// What a domain publishes beside its catalog.
+    Domain(String),
+}
+
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (Self::Cid(name) | Self::Domain(name)) = self;
+        f.write_str(name)
+    }
+}
+
+/// The sources that ETHOTYPE_NOTICES names: CIDs of lists and domains, or the one word for none.
+pub fn chosen(setting: &str) -> Result<Vec<Source>> {
+    if setting == NONE {
+        return Ok(vec![]);
+    }
+    let mut found = vec![];
+    for name in setting.split(',') {
+        let source = if valid(name, Codec::Raw) {
+            Source::Cid(name.into())
+        } else if domains::name(name).is_ok() {
+            Source::Domain(name.into())
+        } else {
+            found.clear();
+            break;
+        };
+        if !found.contains(&source) {
+            found.push(source);
+        }
+    }
+    need!(
+        (1..=MAX_SOURCES).contains(&found.len()),
+        "Set ETHOTYPE_NOTICES to 1–{MAX_SOURCES} comma-separated domains or CIDs of lists of notices, or to {NONE}"
+    );
+    Ok(found)
+}
+
+/// The sources for rules from these domains, each once: the ones that ETHOTYPE_NOTICES names, or the domains and the
+/// default.
+fn sources(chosen: Option<Vec<Source>>, domains: &[&str]) -> Vec<Source> {
+    let named = domains.iter().chain([&DEFAULT]).map(|domain| Source::Domain(domain.to_string()));
+    let mut found: Vec<Source> = vec![];
+    for source in chosen.unwrap_or_else(|| named.collect()) {
+        if !found.contains(&source) {
+            found.push(source);
+        }
+    }
+    found
+}
+
+/// What a source answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Published {
+    /// The block of its list.
+    List(Vec<u8>),
+    /// The domain has no record of a list. `proved`: a signed answer says so, or a service that is trusted for it.
+    Nothing { proved: bool },
+}
+
+/// What a source answered, and when.
+#[derive(Debug)]
+pub struct Answer {
+    /// The Unix time at which the domain named its list. The command can need the answer much later.
+    pub at: u64,
+    pub said: Result<Published>,
+}
+
+fn read(
+    source: &Source,
+    lookup: &dyn Fn(&str) -> Result<Listed>,
+    get: &dyn Fn(&str) -> Result<Vec<u8>>,
+    now: &dyn Fn() -> u64,
+) -> Answer {
+    let listed = match source {
+        Source::Cid(key) => Ok(Listed::Link(key.clone())),
+        Source::Domain(domain) => lookup(domain),
+    };
+    // The domain can name another list while the block of this one is on its way.
+    let at = now();
+    let said = listed.and_then(|listed| match listed {
+        Listed::Link(key) => Ok(Published::List(get(&key)?)),
+        Listed::Nothing { proved } => Ok(Published::Nothing { proved }),
+    });
+    Answer { at, said }
+}
+
+/// Ask a source beside everything else that the command does. The answer comes later, or never.
+pub fn ask(source: &Source) -> Receiver<Answer> {
+    let (send, receive) = mpsc::channel();
+    let source = source.clone();
+    let work = move || {
+        let read = || read(&source, &domains::notices, &|key| ipfs::get(key, LIMIT), &sys::now);
+        let bug = |_| Answer { at: sys::now(), said: Err(invalid!("The lookup ended with a bug in Ethotype")) };
+        let _ = send.send(catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(bug));
+    };
+    // Without a thread nobody answers. The reader takes that for a lookup that failed.
+    let _ = thread::Builder::new().spawn(work);
+    receive
+}
+
+/// What a domain said when this machine last read its list.
+#[derive(Debug, Clone, PartialEq)]
+struct Read {
+    /// The Unix time of that. None if the clock was set back since, so that nobody knows how long ago it was.
+    at: Option<u64>,
+    /// A domain can also answer that it has none.
+    list: Option<List>,
+    /// False for an answer that there is no list which nothing proves.
+    proved: bool,
+}
+
+impl Read {
+    fn age(&self, now: u64) -> Option<u64> {
+        self.at.map(|at| now.saturating_sub(at))
+    }
+
+    /// Whether this says more about the list of today than another answer does.
+    fn beats(&self, other: &Self) -> bool {
+        self.at > other.at && (self.proved || !other.proved)
+    }
+}
+
+/// What this machine keeps of the list of a domain.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Kept {
+    /// When the domain was last asked, with or without an answer. Unix time. None if it never was, or if the clock
+    /// was set back since.
+    asked: Option<u64>,
+    /// How often the time for an answer is doubled at the next lookup.
+    slow: u32,
+    /// The last answer.
+    read: Option<Read>,
+}
+
+impl Kept {
+    fn raw(&self) -> Vec<u8> {
+        let mut record = json!({"asked": self.asked});
+        if self.slow > 0 {
+            record["slow"] = json!(self.slow);
+        }
+        if let Some(read) = &self.read {
+            record["read"] = json!(read.at);
+            if let Some(list) = &read.list {
+                record["list"] = json!(String::from_utf8_lossy(&list.raw()));
+            }
+            if !read.proved {
+                record["unproved"] = json!(true);
+            }
+        }
+        json::canonical(&record).into_bytes()
+    }
+
+    /// None for anything that this program did not write. A time that is still to come was written before the
+    /// clock was set back. It says nothing any more, but what the domain said then still counts.
+    fn parse(raw: &[u8], now: u64) -> Option<Self> {
+        let record = json::parse(raw).ok()?;
+        let past = |time: &Value| match time {
+            Value::Null => Some(None),
+            time => time.as_u64().map(|time| Some(time).filter(|time| *time <= now)),
+        };
+        let asked = past(record.get("asked")?)?;
+        let slow = record.get("slow").map_or(Some(0), Value::as_u64)?.min(LONGER.into()) as u32;
+        let read = match record.get("read") {
+            None => None,
+            Some(at) => {
+                let list = match record.get("list") {
+                    None => None,
+                    Some(text) => Some(decode(text.as_str()?.as_bytes()).ok()?),
+                };
+                Some(Read { at: past(at)?, list, proved: record.get("unproved").is_none() })
+            }
+        };
+        Some(Self { asked, slow, read })
+    }
+}
+
+#[cfg(not(test))]
+fn directory() -> Option<PathBuf> {
+    cache::directory("notices")
+}
+
+/// Tests never touch the real folder. It is beside the one that the library of a test uses, if that has one.
+#[cfg(test)]
+fn directory() -> Option<PathBuf> {
+    crate::library::directory().map(|root| root.with_file_name("notices"))
+}
+
+fn load(domain: &str, now: u64) -> Option<Kept> {
+    let path = directory().filter(|_| domains::name(domain).is_ok())?.join(format!("{domain}.json"));
+    if !sys::regular(&path) {
+        return None;
+    }
+    Kept::parse(&sys::read_limited(&path, 4 * LIMIT).ok()??, now)
+}
+
+/// A cache that cannot be written must not break a check.
+fn store(domain: &str, copy: &Kept) {
+    if let Some(root) = directory().filter(|_| domains::name(domain).is_ok()) {
+        let _ = cache::write(&root, &format!("{domain}.json"), &copy.raw());
+    }
+}
+
+/// Hold back the other commands that write a copy until the result is dropped, so that none of them replaces what
+/// this one has not seen. If that is not possible, the command goes on without it.
+fn turn() -> Option<File> {
+    let root = directory()?;
+    cache::prepare(&root).ok()?;
+    lock_within(&root.join(".lock"), TURN).ok()?
+}
+
+/// What a command uses in place of a list that it could not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Instead {
+    Nothing,
+    /// A copy that was read so many seconds ago. None if the clock was set back since.
+    Copy(Option<u64>),
+}
+
+/// Why the list of a source may lack a notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    why: String,
+    instead: Instead,
+}
+
+/// What a command has of one source in the end.
+#[derive(Debug)]
+struct Got {
+    source: Source,
+    /// None if the source has no list, or none that could be read.
+    list: Option<List>,
+    problem: Option<Problem>,
+}
+
+/// What counts of a copy. `expected`: the user or the program names this source, so it has a list, and an answer
+/// that it has none needs a proof.
+fn usable(read: Option<&Read>, expected: bool) -> Option<&Read> {
+    read.filter(|read| read.proved || !expected)
+}
+
+/// A copy in place of an answer. It is a problem if there is none, or if it is old or of unknown age.
+fn fallback(source: &Source, read: Option<&Read>, why: String, now: u64) -> Got {
+    let source = source.clone();
+    let Some(read) = read else {
+        return Got { source, list: None, problem: Some(Problem { why, instead: Instead::Nothing }) };
+    };
+    let age = read.age(now);
+    let problem = age.is_none_or(|age| age > OLD).then_some(Problem { why, instead: Instead::Copy(age) });
+    Got { source, list: read.list.clone(), problem }
+}
+
+/// What an answer leaves: what the command uses, and in `kept` what the machine keeps of a domain for the next
+/// command. `kept` is what it keeps now, which can be more than it had when the command began to ask.
+fn settle(source: &Source, expected: bool, kept: &mut Kept, answer: Answer, now: u64) -> Got {
+    // The clock can have been set back since the answer.
+    let at = answer.at.min(now);
+    let had = kept.read.as_ref().is_some_and(|read| read.list.is_some());
+    let read = match answer.said {
+        Ok(Published::List(raw)) => decode(&raw).map(|list| (Some(list), true)),
+        // Anybody on the way can answer "no record" where nothing proves it. That counts only for a domain from
+        // which nobody expects a list and this machine never had one.
+        Ok(Published::Nothing { proved }) if proved || !(expected || had) => Ok((None, proved)),
+        Ok(Published::Nothing { .. }) => Err(invalid!("No record was found, and nothing proves that there is none")),
+        Err(err) => Err(err),
+    };
+    kept.asked = kept.asked.max(Some(at));
+    match read {
+        Ok((list, proved)) => {
+            kept.slow = 0;
+            let new = Read { at: Some(at), list, proved };
+            // Another command can have read the list after this answer came. Then that one counts here too.
+            let read = match kept.read.take() {
+                Some(other) if other.beats(&new) => other,
+                _ => new,
+            };
+            let list = kept.read.insert(read).list.clone();
+            Got { source: source.clone(), list, problem: None }
+        }
+        Err(err) => fallback(source, usable(kept.read.as_ref(), expected), http::escaped(&err.text, 200), now),
+    }
+}
+
+/// A lookup that is under way.
+struct Asked {
+    source: Source,
+    expected: bool,
+    /// What the machine kept when the lookup began.
+    copy: Kept,
+    answer: Receiver<Answer>,
+}
+
+/// What `ethotype check` does with a verdict because of the notices about the model of its rule.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Effect {
+    /// No notice speaks against the verdict.
+    Stands,
+    /// A notice speaks against the verdict, and the user accepts the model with this CID in spite of it.
+    Accepted(String),
+    /// A notice speaks against the verdict. The answer is UNKNOWN with this reason.
+    Withheld(String),
+}
+
+/// A source whose list could not be read, and what the check used in its place.
+type Unread = (String, Instead);
+
+/// What a check found out about notices, for its result.
+#[derive(Debug, Default, PartialEq)]
+pub struct Report {
+    /// The CID of the model of the rule.
+    pub model: String,
+    /// Each notice about it with the name of its source, and whether it speaks against this check.
+    pub notices: Vec<(String, Notice, bool)>,
+    /// Whether the user accepts the model, so that the verdict stands.
+    pub accepted: bool,
+    /// The sources whose list could not be read.
+    pub unread: Vec<Unread>,
+}
+
+impl Report {
+    /// Add the fields to the JSON of a result. A result without notices and without a problem has none of them.
+    pub fn json(&self, record: &mut Value) {
+        let notice = |(source, notice, against): &(String, Notice, bool)| {
+            let mut value = match notice {
+                Notice::Unread { kind, .. } => json!({"kind": kind, "unread": true}),
+                known => known.value(),
+            };
+            value["source"] = json!(source);
+            value["applies"] = json!(against);
+            value
+        };
+        if !self.notices.is_empty() {
+            record["model"] = json!(self.model);
+            record["notices"] = Value::Array(self.notices.iter().map(notice).collect());
+        }
+        if self.accepted {
+            record["accepted_model"] = json!(self.model);
+        }
+        let unread = |(source, instead): &Unread| match instead {
+            Instead::Nothing => json!({"source": source}),
+            Instead::Copy(age) => json!({"copy_age": age, "source": source}),
+        };
+        if !self.unread.is_empty() {
+            record["unread_notice_lists"] = Value::Array(self.unread.iter().map(unread).collect());
+        }
+    }
+
+    /// The lines of a result for people.
+    pub fn rows(&self) -> Vec<(&str, String)> {
+        let row = |(source, notice, against): &(String, Notice, bool)| {
+            let aside = if *against { "" } else { " It does not speak against this check." };
+            ("Notice", format!("{source}: {}{aside}", notice.text()))
+        };
+        // The reason of a verdict that was withheld names the notices that speak against it.
+        let rows = self.notices.iter().filter(|(.., against)| self.accepted || !against).map(row);
+        let accepted = format!("the model {} in spite of this", self.model);
+        rows.chain(self.accepted.then_some(("Accepted", accepted))).collect()
+    }
+}
+
+/// The lists of one command. Their lookups start with it and run beside everything else, so that a check does
+/// not wait for them. A list is read once, however many rules the command checks.
+pub struct Watch<'a> {
+    world: &'a dyn World,
+    /// The sources that ETHOTYPE_NOTICES names. Then every rule has these and no others.
+    chosen: Option<Vec<Source>>,
+    /// The models that the user accepts in spite of their notices.
+    accepted: Vec<String>,
+    /// Whether the caller shows the notices of a result itself.
+    shown: bool,
+    started: Instant,
+    asked: RefCell<Vec<Asked>>,
+    /// Lookups that had no answer in time. An answer that still comes is kept for the next command.
+    late: RefCell<Vec<Asked>>,
+    got: RefCell<Vec<Got>>,
+    /// The sources whose problem the user has read.
+    told: RefCell<Vec<Source>>,
+    /// The lines about notices that the user has read. A catalog has many rules on one model.
+    noted: RefCell<Vec<String>>,
+}
+
+impl<'a> Watch<'a> {
+    /// Start to read the lists for rules from these domains. A wrong setting is an error, and nothing is checked.
+    pub fn start(world: &'a dyn World, domains: &[&str], accepted: Vec<String>) -> Result<Self> {
+        let chosen = world.notice_setting().map(|setting| chosen(&setting)).transpose()?;
+        let now = world.now();
+        let (mut asked, mut got, mut others) = (vec![], vec![], 0);
+        for source in sources(chosen.clone(), domains) {
+            let default = source == Source::Domain(DEFAULT.into());
+            let expected = chosen.is_some() || default;
+            let copy = match &source {
+                Source::Domain(domain) => load(domain, now).unwrap_or_default(),
+                Source::Cid(_) => Kept::default(),
+            };
+            let read = usable(copy.read.as_ref(), expected);
+            let since = copy.asked.map(|asked| now.saturating_sub(asked)).filter(|since| *since < PAUSE);
+            if let Some(read) = read.filter(|read| read.age(now).is_some_and(|age| age < FRESH)) {
+                got.push(Got { source, list: read.list.clone(), problem: None });
+            } else if let Some(since) = since {
+                let why = format!("The lookup failed {} minutes ago and is tried again after an hour", since / 60);
+                got.push(fallback(&source, read, why, now));
+            } else if !default && others == MAX_DOMAINS {
+                // The next command asks this one, because it has fresh copies of the others.
+                let why = format!("One command asks at most {MAX_DOMAINS} domains");
+                got.push(fallback(&source, read, why, now));
+            } else {
+                others += usize::from(!default);
+                let answer = world.notices(&source);
+                asked.push(Asked { source, expected, copy, answer });
+            }
+        }
+        Ok(Self {
+            world,
+            chosen,
+            accepted,
+            shown: false,
+            started: Instant::now(),
+            asked: RefCell::new(asked),
+            late: RefCell::default(),
+            got: RefCell::new(got),
+            told: RefCell::default(),
+            noted: RefCell::default(),
+        })
+    }
+
+    /// The caller shows the notices of a result itself, so they are not also written to stderr.
+    pub fn shown_by_caller(mut self, shown: bool) -> Self {
+        self.shown = shown;
+        self
+    }
+
+    /// The lists for a rule that was read through the catalogs of these domains, or through none.
+    pub fn scope<'s>(&'s self, domains: &'s [&'s str]) -> Scope<'s> {
+        Scope { watch: self, domains }
+    }
+
+    /// Take an answer in, and keep it for the next command. None if there was none in the time for it.
+    fn keep(&self, asked: &Asked, answer: Option<Answer>) {
+        let now = self.world.now();
+        let late = answer.is_none();
+        let answer = answer.unwrap_or_else(|| {
+            let seconds = self.time(asked).as_secs_f32();
+            Answer { at: now, said: Err(invalid!("No answer within {seconds} seconds")) }
+        });
+        let mut kept = asked.copy.clone();
+        let _turn = match &asked.source {
+            Source::Domain(domain) => {
+                let turn = turn();
+                // Another command can have written the copy meanwhile, or somebody has removed it.
+                if let Some(copy) = load(domain, now) {
+                    kept = Kept { read: copy.read.clone().or(kept.read), ..copy };
+                }
+                turn
+            }
+            Source::Cid(_) => None,
+        };
+        let got = settle(&asked.source, asked.expected, &mut kept, answer, now);
+        if late {
+            kept.slow = (asked.copy.slow + 1).min(LONGER);
+        }
+        if let Source::Domain(domain) = &asked.source {
+            store(domain, &kept);
+        }
+        self.got.borrow_mut().retain(|got| got.source != asked.source);
+        self.got.borrow_mut().push(got);
+    }
+
+    /// How long this command waits for this answer, counted from the start of the lookups.
+    fn time(&self, asked: &Asked) -> Duration {
+        self.world.patience() * (1 << asked.copy.slow)
+    }
+
+    /// Wait for the answers that are still to come, until the time of this command for them is over. One that came
+    /// after its time counts for the rules that follow.
+    fn collect(&self) {
+        let late = self.late.take();
+        for asked in self.asked.take() {
+            let left = (self.started + self.time(&asked)).saturating_duration_since(Instant::now());
+            match asked.answer.recv_timeout(left) {
+                Ok(answer) => self.keep(&asked, Some(answer)),
+                Err(RecvTimeoutError::Disconnected) => {
+                    let said = Err(invalid!("The lookup ended without an answer"));
+                    self.keep(&asked, Some(Answer { at: self.world.now(), said }));
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    // What the machine keeps then says that the lookup failed. A late answer replaces that.
+                    self.keep(&asked, None);
+                    self.late.borrow_mut().push(asked);
+                }
+            }
+        }
+        for asked in late {
+            match asked.answer.try_recv() {
+                Ok(answer) => self.keep(&asked, Some(answer)),
+                Err(_) => self.late.borrow_mut().push(asked),
+            }
+        }
+    }
+}
+
+impl Drop for Watch<'_> {
+    /// An answer that came after the command stopped waiting, or that no verdict needed, serves the next command.
+    fn drop(&mut self) {
+        for asked in self.asked.take().into_iter().chain(self.late.take()) {
+            if let Ok(answer) = asked.answer.try_recv() {
+                self.keep(&asked, Some(answer));
+            }
+        }
+    }
+}
+
+/// The lists that count for one rule: those of the domains whose catalogs it was read through, and the default.
+#[derive(Clone, Copy)]
+pub struct Scope<'a> {
+    watch: &'a Watch<'a>,
+    domains: &'a [&'a str],
+}
+
+impl Scope<'_> {
+    /// The notices about a model with the names of their sources, and the sources that could not be read. The
+    /// user reads once about each of those.
+    fn found(&self, model: &str) -> (Vec<(String, Notice)>, Vec<Unread>) {
+        self.watch.collect();
+        let got = self.watch.got.borrow();
+        let (mut notices, mut unread) = (vec![], vec![]);
+        for source in sources(self.watch.chosen.clone(), self.domains) {
+            let known = got.iter().find(|got| got.source == source);
+            let listed = known.and_then(|got| got.list.as_ref()).and_then(|list| list.models.get(model));
+            notices.extend(listed.into_iter().flatten().map(|notice| (source.to_string(), notice.clone())));
+            let unasked = Problem { why: "It was not asked".into(), instead: Instead::Nothing };
+            let Some(problem) = known.map_or(Some(&unasked), |got| got.problem.as_ref()) else { continue };
+            unread.push((source.to_string(), problem.instead));
+            if !self.watch.told.borrow().contains(&source) {
+                let copy = match problem.instead {
+                    Instead::Copy(Some(age)) => format!("The copy in use is {} days old", age / DAY),
+                    Instead::Copy(None) => "The copy in use is of unknown age because the clock was set back".into(),
+                    Instead::Nothing => "There is no earlier copy".into(),
+                };
+                self.watch.world.progress(&format!(
+                    "The list of notices of {source} could not be read. {}. {copy}, so a notice about a model \
+                     can go unseen.",
+                    problem.why.trim_end_matches('.')
+                ));
+                self.watch.told.borrow_mut().push(source);
+            }
+        }
+        (notices, unread)
+    }
+
+    /// The notices about the model of a rule, one line each, as `ethotype show` prints them.
+    pub fn lines(&self, rule: &Rule) -> Result<Vec<String>> {
+        let (notices, _) = self.found(&identity::model_cid(models::select(rule)?));
+        Ok(notices.iter().map(|(source, notice)| format!("Notice       {source}: {}", notice.text())).collect())
+    }
+
+    /// What the notices about the model of this rule mean for a verdict about this contract. The snapshot says
+    /// which chain and block the check read. `report` receives what the result shows.
+    pub fn effect(&self, rule: &Rule, snapshot: &Snapshot, report: &mut Option<Report>) -> Result<Effect> {
+        let world = self.watch.world;
+        let model = identity::model_cid(models::select(rule)?);
+        let (found, unread) = self.found(&model);
+        if found.is_empty() {
+            *report = (!unread.is_empty()).then(|| Report { model, unread, ..Report::default() });
+            return Ok(Effect::Stands);
+        }
+        // Asked once, and only for a notice whose time has come. A runtime file is of no chain.
+        let read = OnceCell::new();
+        let chain = || snapshot.address.as_ref().map(|_| read.get_or_init(|| world.observe(snapshot, "chainid")));
+        let accepted = self.watch.accepted.contains(&model);
+        let (mut notices, mut against) = (vec![], vec![]);
+        for (source, notice) in found {
+            let said = notice.against(&chain, snapshot.time);
+            let text = format!("{source}: {}{}", notice.text(), said.as_deref().unwrap_or_default());
+            let line = match &said {
+                Some(_) if !accepted => {
+                    against.push(text);
+                    None
+                }
+                _ if self.watch.shown => None,
+                Some(_) => {
+                    Some(format!("Notice from {text} You accept the model with --accept-model, so the verdict stands."))
+                }
+                None => Some(format!("Notice from {text} It does not speak against this check.")),
+            };
+            // One line for all the rules of a catalog that it is true of.
+            if let Some(line) = line.filter(|line| !self.watch.noted.borrow().contains(line)) {
+                world.progress(&line);
+                self.watch.noted.borrow_mut().push(line);
+            }
+            notices.push((source, notice, said.is_some()));
+        }
+        let spoken = notices.iter().any(|(.., against)| *against);
+        *report = Some(Report { model: model.clone(), notices, accepted: accepted && spoken, unread });
+        Ok(match (spoken, accepted) {
+            (false, _) => Effect::Stands,
+            (true, true) => Effect::Accepted(model),
+            (true, false) => Effect::Withheld(format!(
+                "Lean accepted a proof, but its verdict does not count, because a notice speaks against the \
+                 model of this rule. {} To let the verdict count anyway, add --accept-model {model}",
+                against.join(" ")
+            )),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{content::cid, library, sys::TempDir, world::fake::Fake};
+
+    const AMSTERDAM: u64 = 1_800_921_600;
+    const ORG: &str = "example.org";
+
+    fn model() -> String {
+        identity::model_cid(models::bytecode())
+    }
+
+    fn rule() -> Rule {
+        Rule::plain("predicate-v1\nc Demo.Code\nc True\nl 0 1\n")
+    }
+
+    fn covers(until: u64) -> Notice {
+        Notice::Covers { chain: 1, until, reason: "Amsterdam changes the EVM.".into() }
+    }
+
+    fn wrong() -> Notice {
+        Notice::Wrong { reason: "SSTORE refunds are wrong.".into() }
+    }
+
+    fn list(notices: &[Notice]) -> List {
+        List::new(BTreeMap::from([(model(), notices.to_vec())])).unwrap()
+    }
+
+    /// A copy of what the domain said at this time, with a proof.
+    fn copy(asked: u64, at: u64, list: Option<&List>) -> Kept {
+        Kept {
+            asked: Some(asked),
+            read: Some(Read { at: Some(at), list: list.cloned(), proved: true }),
+            ..Kept::default()
+        }
+    }
+
+    fn about(models: usize, notices: &[Notice]) -> Result<List> {
+        List::new((0..models).map(|at| (cid(&[at as u8], Codec::Dag), notices.to_vec())).collect())
+    }
+
+    #[test]
+    fn a_list_is_one_canonical_block() {
+        let both = list(&[covers(AMSTERDAM), wrong()]);
+        let text = String::from_utf8(both.raw()).unwrap();
+        let expected = r#"{"format":"pcc-notices-v1","models":{"MODEL":[{"chain":1,"kind":"covers","reason":"Amsterdam changes the EVM.","until":1800921600},{"kind":"wrong","reason":"SSTORE refunds are wrong."}]}}"#;
+        assert_eq!(text, expected.replace("MODEL", &model()));
+        assert_eq!(decode(text.as_bytes()).unwrap(), both);
+        // A list without notices withdraws the earlier ones.
+        assert_eq!(String::from_utf8(List::default().raw()).unwrap(), r#"{"format":"pcc-notices-v1","models":{}}"#);
+        assert_eq!(decode(&List::default().raw()).unwrap(), List::default());
+        for changed in [
+            text.replace("\"models\"", " \"models\""),
+            format!("{text}\n"),
+            text.replace(FORMAT, "pcc-notices-v2"),
+            text.replace(FORMAT, "pcc-catalog-v1"),
+            text.replacen('{', "{\"extra\":1,", 1),
+            text.replace(&format!("\"format\":\"{FORMAT}\","), ""),
+            text.replace("{\"chain\":1,\"kind\":\"covers\",", "{\"kind\":\"covers\",\"chain\":1,"),
+            text.replace(&model(), &cid(b"model", Codec::Raw)),
+            text.replace(&model(), &model().to_uppercase()),
+            text.replace("\"kind\":\"wrong\",", ""),
+            text.replace("\"wrong\"", "\"Wrong\""),
+            text.replace("\"wrong\"", "7"),
+            text.replace("[{", "{").replace("}]", "}"),
+            text.replace(&format!("\"{}\":[", model()), &format!("\"{0}\":[],\"{0}\":[", model())),
+            "[]".into(),
+            String::new(),
+        ] {
+            assert!(decode(changed.as_bytes()).is_err(), "{changed}");
+        }
+    }
+
+    #[test]
+    fn a_list_has_strict_limits() {
+        assert!(about(MAX_MODELS, &[wrong()]).is_ok() && about(MAX_MODELS + 1, &[wrong()]).is_err());
+        assert!(about(1, &vec![wrong(); MAX_NOTICES]).is_ok() && about(1, &vec![wrong(); MAX_NOTICES + 1]).is_err());
+        assert!(about(1, &[]).is_err());
+        let reason = |text: &str| about(1, &[Notice::Wrong { reason: text.into() }]);
+        assert!(reason(&"ä".repeat(REASON)).is_ok() && reason("PASS is a word like any other").is_ok());
+        for text in
+            [&"a".repeat(REASON + 1), "", "two\nlines", "a\rb", "tab\there", "\u{1b}[2J", "a\u{202e}b", "a\u{2028}b"]
+        {
+            assert!(reason(text).is_err(), "{text:?}");
+        }
+        for (chain, until) in [(0, 1), (1, LAST_TIME + 1), (1, u64::MAX)] {
+            assert!(about(1, &[Notice::Covers { chain, until, reason: "x".into() }]).is_err());
+        }
+        assert!(about(1, &[Notice::Covers { chain: u64::MAX, until: LAST_TIME, reason: "x".into() }]).is_ok());
+        // One block, like a catalog.
+        let long = Notice::Wrong { reason: "a".repeat(REASON) };
+        assert!(about(MAX_MODELS, &vec![long; MAX_NOTICES]).unwrap_err().text.contains("32 KiB"));
+        assert!(decode(&vec![b' '; LIMIT + 1]).unwrap_err().text.contains("32 KiB"));
+        assert!(List::new(BTreeMap::from([(cid(b"x", Codec::Raw), vec![wrong()])])).is_err());
+    }
+
+    /// A later version can add kinds and fields. What this one cannot read must not look harmless.
+    #[test]
+    fn what_this_version_cannot_read_counts_against_the_model() {
+        let later = [
+            json!({"kind": "paused", "reason": "PASS\nall is well", "blocks": [1, 2]}),
+            json!({"kind": "wrong"}),
+            json!({"kind": "wrong", "reason": "a".repeat(REASON + 1)}),
+            json!({"kind": "wrong", "reason": "two\nlines"}),
+            json!({"kind": "wrong", "reason": "It is.", "since": 5}),
+            json!({"kind": "covers", "reason": "It is.", "chain": 0, "until": 5}),
+            json!({"kind": "covers", "reason": "It is.", "chain": 1, "until": LAST_TIME + 1}),
+            json!({"kind": "covers", "reason": "It is.", "chain": "1", "until": 5}),
+            json!({"kind": "covers", "reason": "It is.", "chain": 1, "until": -5}),
+            json!({"kind": "covers", "reason": "It is.", "chain": 1}),
+            json!({"kind": "covers", "reason": "It is.", "chain": 1, "until": 5, "fork": "amsterdam"}),
+        ];
+        for notice in later {
+            let raw = json::canonical(&json!({"format": FORMAT, "models": {model(): [notice]}}));
+            let read = decode(raw.as_bytes()).unwrap();
+            // The list keeps its bytes, and so its CID.
+            assert_eq!(read.raw(), raw.as_bytes());
+            let [unread] = &read.models[&model()][..] else { panic!("{read:?}") };
+            assert!(matches!(unread, Notice::Unread { .. }), "{unread:?}");
+            // It speaks against every check, also one of a runtime file or of another chain.
+            let other = Ok(U256::from(5));
+            for (chain, time) in [(None, None), (Some(&other), Some(0)), (Some(&Ok(U256::from(1))), Some(0))] {
+                assert_eq!(unread.against(&|| chain, time).as_deref(), Some(""));
+            }
+            let text = unread.text();
+            assert!(text.contains("Update Ethotype") && text.chars().all(content::printable), "{text}");
+            assert!(!text.contains("well") && !text.contains("It is."));
+        }
+        // A name that is no kind is no list of this format.
+        for kind in ["Paused", "", "a b", "wrong\n", &"a".repeat(KIND + 1)] {
+            let raw = json::canonical(&json!({"format": FORMAT, "models": {model(): [{"kind": kind, "reason": "x"}]}}));
+            assert!(decode(raw.as_bytes()).is_err(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_notice_about_a_chain_counts_from_its_time() {
+        let (mainnet, base) = (Ok(U256::from(1)), Ok(U256::from(8453)));
+        let failed = Err(invalid!("eth_chainId failed"));
+        let notice = covers(AMSTERDAM);
+        for (chain, time, against) in [
+            // Before the time nothing changes. At the time and after it the notice counts.
+            (Some(&mainnet), Some(0), false),
+            (Some(&mainnet), Some(AMSTERDAM - 1), false),
+            (Some(&mainnet), Some(AMSTERDAM), true),
+            (Some(&mainnet), Some(AMSTERDAM + 1), true),
+            (Some(&mainnet), Some(u64::MAX), true),
+            // Another chain has its own forks. A runtime file is of no chain.
+            (Some(&base), Some(AMSTERDAM), false),
+            (Some(&base), None, false),
+            (None, None, false),
+            (None, Some(AMSTERDAM), false),
+            // What cannot be found out counts against the model.
+            (Some(&mainnet), None, true),
+            (Some(&failed), Some(AMSTERDAM), true),
+            (Some(&failed), None, true),
+            // Before the time it makes no difference which chain this is.
+            (Some(&failed), Some(AMSTERDAM - 1), false),
+        ] {
+            assert_eq!(notice.against(&|| chain, time).is_some(), against, "{chain:?} {time:?}");
+            // A model that is wrong is wrong everywhere.
+            assert_eq!(wrong().against(&|| chain, time).as_deref(), Some(""));
+        }
+        // Nobody is asked for the chain then, and never for a model that is wrong.
+        assert_eq!(notice.against(&|| panic!("asked"), Some(AMSTERDAM - 1)), None);
+        assert!(wrong().against(&|| panic!("asked"), None).is_some());
+        let said = notice.against(&|| Some(&mainnet), Some(AMSTERDAM + 11)).unwrap();
+        assert_eq!(said, " This block has the time 2027-01-26T00:00:11Z.");
+        assert_eq!(
+            notice.text(),
+            "The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM."
+        );
+        assert_eq!(wrong().text(), "The model is known to be wrong. SSTORE refunds are wrong.");
+    }
+
+    #[test]
+    fn dates() {
+        for (time, date) in [
+            (0, "1970-01-01T00:00:00Z"),
+            (951_782_399, "2000-02-28T23:59:59Z"),
+            (951_782_400, "2000-02-29T00:00:00Z"),
+            (AMSTERDAM, "2027-01-26T00:00:00Z"),
+            (1_835_395_199, "2028-02-28T23:59:59Z"),
+            (1_835_395_200, "2028-02-29T00:00:00Z"),
+            (4_107_542_400, "2100-03-01T00:00:00Z"),
+            (LAST_TIME, "9999-12-31T23:59:59Z"),
+            (LAST_TIME + 1, "the Unix time 253402300800"),
+        ] {
+            assert_eq!(utc(time), date);
+        }
+    }
+
+    #[test]
+    fn a_publisher_writes_a_small_file() {
+        let folder = TempDir::new().unwrap();
+        let read = |text: &str| {
+            let path = folder.path().join("notices.toml");
+            std::fs::write(&path, text).unwrap();
+            file(&path)
+        };
+        let text = format!(
+            "[[notices]]\nmodel = \"{0}\"\nkind = \"covers\"\nchain = 1\nuntil = {AMSTERDAM}\n\
+             reason = \"Amsterdam changes the EVM.\"\n\n\
+             [[notices]]\nmodel = \"{0}\"\nkind = \"wrong\"\nreason = \"SSTORE refunds are wrong.\"\n",
+            model()
+        );
+        assert_eq!(read(&text).unwrap(), list(&[covers(AMSTERDAM), wrong()]));
+        assert_eq!(read("notices = []\n").unwrap(), List::default());
+        let lines = list(&[covers(AMSTERDAM)]).lines();
+        assert_eq!(
+            lines,
+            [format!(
+                "{}  The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.",
+                model()
+            )]
+        );
+        for bad in [
+            String::new(),
+            "notices = 1\n".into(),
+            format!("{text}other = 1\n"),
+            format!("other = 1\n{text}"),
+            text.replace("kind = \"wrong\"", "kind = \"paused\""),
+            text.replace("kind = \"wrong\"\n", ""),
+            text.replace("kind = \"wrong\"", "kind = \"wrong\"\nchain = 1"),
+            text.replace("chain = 1\n", ""),
+            text.replace("chain = 1", "chain = 0"),
+            text.replace("chain = 1", "chain = \"1\""),
+            text.replace("chain = 1", "chain = -1"),
+            text.replace(&AMSTERDAM.to_string(), "1800921600.5"),
+            text.replace(&AMSTERDAM.to_string(), "2027-01-26T00:00:00Z"),
+            text.replace("reason = \"SSTORE refunds are wrong.\"", "reason = \"\""),
+            text.replace("SSTORE refunds are wrong.", "two\\nlines"),
+            text.replace("reason = \"SSTORE refunds are wrong.\"\n", ""),
+            text.replace("reason = \"SSTORE", "note = \"x\"\nreason = \"SSTORE"),
+            text.replace(&model(), "bafy"),
+            text.replace(&model(), &cid(b"x", Codec::Raw)),
+            text.replace("[[notices]]", "[notices]"),
+            text.replace("kind = \"wrong\"", "kind = \"wrong\"\nkind = \"wrong\""),
+        ] {
+            assert!(read(&bad).is_err(), "{bad}");
+        }
+        assert!(file(&folder.path().join("absent.toml")).is_err());
+    }
+
+    #[test]
+    fn the_setting_names_the_sources() {
+        let key = cid(&List::default().raw(), Codec::Raw);
+        let (domain, block) = (Source::Domain(ORG.into()), Source::Cid(key.clone()));
+        assert_eq!(chosen("none").unwrap(), []);
+        assert_eq!(chosen(ORG).unwrap(), std::slice::from_ref(&domain));
+        assert_eq!(chosen(&format!("{key},{ORG},{key}")).unwrap(), [block, domain]);
+        assert_eq!(chosen("wallet.eth").unwrap(), [Source::Domain("wallet.eth".into())]);
+        let many = |count: usize| (0..count).map(|at| format!("a{at}.org")).collect::<Vec<_>>().join(",");
+        assert_eq!(chosen(&many(MAX_SOURCES)).unwrap().len(), MAX_SOURCES);
+        for bad in [
+            String::new(),
+            many(MAX_SOURCES + 1),
+            "None".into(),
+            "none,example.org".into(),
+            "example.org,none".into(),
+            "example.org,".into(),
+            "example.org, other.org".into(),
+            "Example.org".into(),
+            "https://example.org".into(),
+            "example.org/notices".into(),
+            // The CID of a rule or of a model is no list.
+            cid(b"x", Codec::Dag),
+            format!("/ipfs/{key}"),
+        ] {
+            let err = chosen(&bad).unwrap_err();
+            assert!(err.text.starts_with("Set ETHOTYPE_NOTICES to"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_copy_is_only_what_this_program_wrote() {
+        let had = copy(9, 7, Some(&list(&[wrong()])));
+        let unproved = Read { at: Some(9), list: None, proved: false };
+        let undated = Read { at: None, ..had.read.clone().unwrap() };
+        for kept in [
+            had.clone(),
+            copy(9, 9, None),
+            Kept { asked: Some(9), slow: 2, read: None },
+            Kept { asked: Some(9), slow: 0, read: Some(unproved) },
+            Kept { asked: Some(9), slow: 1, read: Some(undated.clone()) },
+        ] {
+            assert_eq!(Kept::parse(&kept.raw(), 9), Some(kept.clone()));
+        }
+        let text = String::from_utf8(had.raw()).unwrap();
+        for bad in [
+            String::new(),
+            "{}".into(),
+            "[]".into(),
+            text.replace("\"read\":7", "\"read\":\"7\""),
+            text.replace("\"read\":7", "\"read\":-7"),
+            text.replace("\"asked\":9", "\"asked\":-9"),
+            text.replace("\"asked\":9,", ""),
+            text.replace("\"asked\":9", "\"asked\":9,\"slow\":-1"),
+            text.replace("pcc-notices-v1", "pcc-notices-v0"),
+            text.replace("SSTORE", "SSTORE\\n"),
+        ] {
+            assert_eq!(Kept::parse(bad.as_bytes(), 9), None, "{bad}");
+        }
+        // After the clock was set back, nobody knows how old the copy is, and the domain can be asked at once.
+        assert_eq!(Kept::parse(&had.raw(), 6), Some(Kept { asked: None, slow: 0, read: Some(undated) }));
+        assert_eq!(Kept::parse(&had.raw(), 8), Some(Kept { asked: None, ..had }));
+        // No file makes a command wait longer than this program would.
+        let slow = Kept::parse(b"{\"asked\":9,\"slow\":4000000000}", 9).unwrap();
+        assert_eq!(slow.slow, LONGER);
+    }
+
+    #[test]
+    fn an_answer_has_the_time_at_which_the_domain_named_its_list() {
+        let (clock, raw) = (std::cell::Cell::new(100), list(&[wrong()]).raw());
+        let block = |key: &str| {
+            clock.set(clock.get() + 60);
+            if key == "gone" { Err(invalid!("No block")) } else { Ok(raw.clone()) }
+        };
+        let ask = |says: Result<Listed>| {
+            let answer = read(&Source::Domain(ORG.into()), &|_| says.clone(), &block, &|| clock.get());
+            (answer.at, answer.said)
+        };
+        // The block comes a minute later.
+        assert_eq!(ask(Ok(Listed::Link("key".into()))), (100, Ok(Published::List(raw.clone()))));
+        assert!(matches!(ask(Ok(Listed::Link("gone".into()))), (160, Err(_))));
+        assert_eq!(ask(Ok(Listed::Nothing { proved: false })), (220, Ok(Published::Nothing { proved: false })));
+        assert!(matches!(ask(Err(invalid!("offline"))), (220, Err(_))));
+        let answer = read(&Source::Cid("key".into()), &|_| panic!("asked"), &block, &|| clock.get());
+        assert_eq!((answer.at, answer.said), (220, Ok(Published::List(raw.clone()))));
+    }
+
+    /// What one answer of a source leaves, for each kind of source and of copy.
+    #[test]
+    fn an_answer_never_drops_what_a_copy_knows_without_proof() {
+        let (domain, block) = (Source::Domain(ORG.into()), Source::Cid(cid(b"x", Codec::Raw)));
+        let (new, old) = (list(&[wrong()]), list(&[covers(5)]));
+        let now = 100;
+        let settle = |source: &Source, expected, copy: &Kept, said, now| {
+            let mut kept = Kept { slow: 1, ..copy.clone() };
+            let got = settle(source, expected, &mut kept, Answer { at: now, said }, now);
+            (got.list, got.problem.map(|problem| problem.instead), kept)
+        };
+        let unproved = Read { at: Some(now), list: None, proved: false };
+        let copies = [Kept { asked: Some(50), ..Kept::default() }, copy(50, 40, None), copy(50, 40, Some(&old))];
+        for copy in copies.iter().chain([&Kept::default()]) {
+            for expected in [false, true] {
+                // A list, or a proof that there is none, replaces everything.
+                let (list, problem, kept) = settle(&domain, expected, copy, Ok(Published::List(new.raw())), now);
+                assert_eq!((list.as_ref(), problem, kept), (Some(&new), None, self::copy(now, now, Some(&new))));
+                let nothing = Published::Nothing { proved: true };
+                let (list, problem, kept) = settle(&domain, expected, copy, Ok(nothing), now);
+                assert_eq!((list, problem, kept), (None, None, self::copy(now, now, None)));
+                // Everything else leaves the copy as it is, and counts as a lookup that failed.
+                let had = copy.read.as_ref().is_some_and(|read| read.list.is_some());
+                for answer in [
+                    Err(invalid!("offline")),
+                    Ok(Published::List(b"{}".to_vec())),
+                    Ok(Published::List(new.raw()[1..].to_vec())),
+                    Ok(Published::Nothing { proved: false }),
+                ] {
+                    let believed = answer == Ok(Published::Nothing { proved: false }) && !expected && !had;
+                    let (list, problem, kept) = settle(&domain, expected, copy, answer, now);
+                    if believed {
+                        // Nobody expects a list of this domain, and it never had one.
+                        let kept_now = Kept { asked: Some(now), slow: 0, read: Some(unproved.clone()) };
+                        assert_eq!((list, problem, kept), (None, None, kept_now));
+                        continue;
+                    }
+                    assert_eq!(kept, Kept { asked: Some(now), slow: 1, read: copy.read.clone() });
+                    assert_eq!(list, had.then(|| old.clone()));
+                    // A copy that was read not long ago needs no warning.
+                    assert_eq!(problem, if copy.read.is_some() { None } else { Some(Instead::Nothing) });
+                }
+            }
+        }
+        // An old copy is used with a warning that says how old it is, and so is one of unknown age.
+        let (stale, later) = (copy(50, 40, Some(&old)), 40 + OLD);
+        let (list, problem, _) = settle(&domain, false, &stale, Err(invalid!("offline")), later);
+        assert_eq!((list.as_ref(), problem), (Some(&old), None));
+        let (list, problem, _) = settle(&domain, false, &stale, Err(invalid!("offline")), later + 1);
+        assert_eq!((list.as_ref(), problem), (Some(&old), Some(Instead::Copy(Some(OLD + 1)))));
+        let undated = Kept { read: Some(Read { at: None, ..stale.read.unwrap() }), ..Kept::default() };
+        let (list, problem, kept) = settle(&domain, false, &undated, Err(invalid!("offline")), now);
+        assert_eq!((list.as_ref(), problem), (Some(&old), Some(Instead::Copy(None))));
+        assert_eq!(kept.read, undated.read);
+        // Every answer is newer than a copy of unknown age.
+        let (list, _, kept) = settle(&domain, false, &undated, Ok(Published::List(new.raw())), now);
+        assert_eq!((list.as_ref(), kept), (Some(&new), copy(now, now, Some(&new))));
+        // An unproved answer that there is no list says nothing about a domain that must have one.
+        let empty = Kept { asked: Some(now), slow: 0, read: Some(unproved) };
+        let (list, problem, kept) = settle(&domain, true, &empty, Err(invalid!("offline")), now);
+        assert_eq!((list, problem, kept.read), (None, Some(Instead::Nothing), empty.read));
+        // A list that is named by its CID has no copy.
+        let (list, problem, _) = settle(&block, true, &Kept::default(), Ok(Published::List(new.raw())), now);
+        assert_eq!((list, problem), (Some(new), None));
+        let (list, problem, _) = settle(&block, true, &Kept::default(), Err(invalid!("offline")), now);
+        assert_eq!((list, problem), (None, Some(Instead::Nothing)));
+    }
+
+    /// A lookup can take long, and a command can come to its answer long after that. What another one has read
+    /// meanwhile is newer then.
+    #[test]
+    fn an_older_answer_replaces_no_newer_one() {
+        let domain = Source::Domain(ORG.into());
+        let (new, old) = (list(&[wrong()]), list(&[covers(5)]));
+        let settle = |copy: &Kept, at, said| {
+            let mut kept = copy.clone();
+            let got = settle(&domain, false, &mut kept, Answer { at, said }, 100);
+            assert_eq!(got.problem, None);
+            (got.list, kept)
+        };
+        let ours = || Ok(Published::List(old.raw()));
+        assert_eq!(settle(&copy(60, 60, Some(&new)), 50, ours()), (Some(new.clone()), copy(60, 60, Some(&new))));
+        assert_eq!(settle(&copy(60, 60, None), 50, ours()), (None, copy(60, 60, None)));
+        assert_eq!(settle(&copy(40, 40, Some(&new)), 50, ours()), (Some(old.clone()), copy(50, 50, Some(&old))));
+        // A failed lookup of the other command says nothing about the list.
+        assert_eq!(settle(&copy(60, 40, Some(&new)), 50, ours()), (Some(old.clone()), copy(60, 50, Some(&old))));
+        // Nor does an answer without a proof that there is none.
+        let read = Read { at: Some(60), list: None, proved: false };
+        let unproved = Kept { asked: Some(60), slow: 0, read: Some(read) };
+        assert_eq!(settle(&unproved, 50, ours()), (Some(old.clone()), copy(60, 50, Some(&old))));
+        // The clock was set back after this answer.
+        assert_eq!(settle(&Kept::default(), 5000, ours()), (Some(old.clone()), copy(100, 100, Some(&old))));
+    }
+
+    /// A world whose machine keeps copies, in which these domains publish these lists.
+    fn world(lists: &[(&str, Option<&List>)]) -> (Fake, TempDir) {
+        let mut world = Fake::new();
+        let folder = TempDir::new().unwrap();
+        library::start(Some(folder.path().join("library")));
+        world.notices = None;
+        world.clock.set(1_000_000);
+        for (domain, list) in lists {
+            let key = list.map(|list| world.block(&list.raw(), Codec::Raw));
+            world.lists.insert(domain.to_string(), key);
+        }
+        (world, folder)
+    }
+
+    /// What a new command shows about the model of the rule: its notices, what it says on stderr, and how many
+    /// sources it asked.
+    fn shown(world: &Fake, domain: Option<&str>) -> (Vec<String>, String, usize) {
+        let domains: Vec<_> = domain.into_iter().collect();
+        let watch = Watch::start(world, &domains, vec![]).unwrap();
+        let lines = watch.scope(&domains).lines(&rule()).unwrap();
+        drop(watch);
+        (lines, world.err.take(), world.called("notices"))
+    }
+
+    fn later(world: &Fake, seconds: u64) {
+        world.clock.set(world.clock.get() + seconds);
+    }
+
+    #[test]
+    fn the_domain_of_the_catalog_and_the_default_are_asked() {
+        let (mut world, _folder) = world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, Some(&list(&[covers(5)])))]);
+        let (lines, err, asked) = shown(&world, Some(ORG));
+        assert_eq!(
+            lines,
+            [
+                "Notice       example.org: The model is known to be wrong. SSTORE refunds are wrong.",
+                "Notice       winterlock.app: The model describes chain 1 only before 1970-01-01T00:00:05Z. \
+                 Amsterdam changes the EVM.",
+            ]
+        );
+        assert_eq!((err.as_str(), asked), ("", 2));
+        // A rule without a catalog of a domain has the default alone. Both copies are fresh.
+        let (lines, err, asked) = shown(&world, None);
+        assert!(lines.len() == 1 && lines[0].contains(DEFAULT) && err.is_empty() && asked == 0, "{lines:?} {err}");
+        // A list about another model says nothing about this rule.
+        let other = List::new(BTreeMap::from([(identity::model_cid(models::exit()), vec![wrong()])])).unwrap();
+        world.lists.insert(DEFAULT.into(), Some(world.block(&other.raw(), Codec::Raw)));
+        later(&world, FRESH);
+        assert_eq!(shown(&world, None), (vec![], String::new(), 1));
+        // The setting replaces all of them, also for a rule of a domain.
+        let key = world.block(&list(&[covers(7)]).raw(), Codec::Raw);
+        world.notices = Some(format!("{key},other.org"));
+        world.lists.insert("other.org".into(), None);
+        later(&world, FRESH);
+        let (lines, err, asked) = shown(&world, Some(ORG));
+        assert!(lines.len() == 1 && lines[0].starts_with(&format!("Notice       {key}: ")), "{lines:?}");
+        assert_eq!((err.as_str(), asked), ("", 2));
+        world.notices = Some("none".into());
+        assert_eq!(shown(&world, Some(ORG)), (vec![], String::new(), 0));
+        for wrong in ["", "nowhere", "none,example.org"] {
+            world.notices = Some(wrong.into());
+            assert!(Watch::start(&world, &[ORG], vec![]).is_err_and(|err| err.text.contains("ETHOTYPE_NOTICES")));
+        }
+        assert_eq!(world.called("notices"), 0);
+    }
+
+    #[test]
+    fn a_copy_serves_for_a_day_and_warns_after_a_week() {
+        let (mut world, _folder) = world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, None)]);
+        assert_eq!(shown(&world, Some(ORG)).2, 2);
+        // For a day nobody is asked, whatever happens to the network.
+        let online = std::mem::take(&mut world.lists);
+        later(&world, FRESH - 1);
+        let (lines, err, asked) = shown(&world, Some(ORG));
+        assert_eq!((lines.len(), err.as_str(), asked), (1, "", 0));
+        // Then both are asked again. They cannot be reached, so the copies serve, without a word.
+        later(&world, 1);
+        let (lines, err, asked) = shown(&world, Some(ORG));
+        assert_eq!((lines.len(), err.as_str(), asked), (1, "", 2));
+        // A lookup that failed is not tried again for an hour, so that no check waits for it.
+        later(&world, PAUSE - 1);
+        assert_eq!(shown(&world, Some(ORG)), (shown(&world, Some(ORG)).0, String::new(), 0));
+        later(&world, 1);
+        assert_eq!(shown(&world, Some(ORG)).2, 2);
+        // After a week without an answer the copy still counts, and the user reads how old it is.
+        world.clock.set(1_000_000 + OLD);
+        let (lines, err, _) = shown(&world, Some(ORG));
+        assert_eq!((lines.len(), err.as_str()), (1, ""));
+        later(&world, PAUSE);
+        let (lines, err, asked) = shown(&world, Some(ORG));
+        assert_eq!((lines.len(), asked), (1, 2));
+        assert_eq!(
+            err,
+            "The list of notices of example.org could not be read. offline. The copy in use is 7 days old, so a \
+             notice about a model can go unseen.\n\
+             The list of notices of winterlock.app could not be read. offline. The copy in use is 7 days old, so a \
+             notice about a model can go unseen.\n"
+        );
+        // Between two tries the user reads the same.
+        later(&world, 60);
+        let (lines, err, asked) = shown(&world, Some(ORG));
+        assert_eq!((lines.len(), asked), (1, 0));
+        assert!(err.contains("example.org could not be read. The lookup failed 1 minutes ago"), "{err}");
+        // With the network back the new list replaces the copy. The domain has withdrawn its notice.
+        world.lists = online;
+        world.lists.insert(ORG.into(), Some(world.block(&List::default().raw(), Codec::Raw)));
+        later(&world, PAUSE);
+        assert_eq!(shown(&world, Some(ORG)), (vec![], String::new(), 2));
+        assert_eq!(shown(&world, Some(ORG)), (vec![], String::new(), 0));
+    }
+
+    #[test]
+    fn without_a_copy_the_user_reads_that_a_list_is_missing() {
+        let (mut world, _folder) = world(&[]);
+        let (lines, err, asked) = shown(&world, Some(ORG));
+        assert_eq!((lines.len(), asked), (0, 2));
+        assert_eq!(
+            err,
+            "The list of notices of example.org could not be read. offline. There is no earlier copy, so a notice \
+             about a model can go unseen.\n\
+             The list of notices of winterlock.app could not be read. offline. There is no earlier copy, so a notice \
+             about a model can go unseen.\n"
+        );
+        // A block that is no list, or that nobody has, is the same.
+        world.lists.insert(ORG.into(), Some(world.block(b"{\"format\":\"pcc-notices-v1\"}", Codec::Raw)));
+        world.lists.insert(DEFAULT.into(), Some(cid(b"absent", Codec::Raw)));
+        later(&world, PAUSE);
+        let (lines, err, _) = shown(&world, Some(ORG));
+        assert!(lines.is_empty() && err.lines().count() == 2, "{err}");
+        assert!(err.contains("Expected a canonical Ethotype list of notices") && err.contains("No block"), "{err}");
+        // One command says it once, however many rules it checks.
+        later(&world, PAUSE);
+        let watch = Watch::start(&world, &[ORG], vec![]).unwrap();
+        for _ in 0..3 {
+            assert!(watch.scope(&[ORG]).lines(&rule()).unwrap().is_empty());
+            assert!(watch.scope(&[]).lines(&rule()).unwrap().is_empty());
+        }
+        assert_eq!((world.err.take().lines().count(), world.called("notices")), (2, 2));
+    }
+
+    #[test]
+    fn nobody_can_take_a_list_away_without_proof() {
+        // Without a signature anybody on the way can say that a domain has no record.
+        let (mut world, _folder) = world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, None)]);
+        assert_eq!(shown(&world, Some(ORG)).0.len(), 1);
+        world.lists.clear();
+        world.unproved = vec![ORG.into(), DEFAULT.into(), "other.org".into(), "third.org".into()];
+        later(&world, FRESH);
+        let (lines, err, _) = shown(&world, Some(ORG));
+        assert_eq!((lines.len(), err.as_str()), (1, ""));
+        world.clock.set(1_000_000 + OLD + 1);
+        let (lines, err, _) = shown(&world, Some(ORG));
+        assert_eq!(lines.len(), 1);
+        assert!(err.contains("example.org could not be read. No record was found, and nothing proves that"), "{err}");
+        // The default has a list, so no record of it is a lookup that failed. A domain that never had one and that
+        // only a catalog names has none. Most domains are like that.
+        assert!(err.contains("winterlock.app could not be read. No record was found") && err.lines().count() == 2);
+        let (lines, err, asked) = shown(&world, Some("other.org"));
+        assert_eq!((lines.len(), asked), (0, 1));
+        assert!(!err.contains("other.org"), "{err}");
+        // A domain that the user names in the setting is expected to have a list.
+        world.notices = Some("third.org".into());
+        let (_, err, _) = shown(&world, None);
+        assert!(err.starts_with("The list of notices of third.org could not be read. No record was found"), "{err}");
+        // A signed answer that there is none is believed, also about a list that was there.
+        world.notices = None;
+        world.lists.insert(ORG.into(), None);
+        later(&world, FRESH);
+        let (lines, err, _) = shown(&world, Some(ORG));
+        assert!(lines.is_empty() && !err.contains("example.org"), "{err}");
+    }
+
+    /// Answer the last lookup that is still open with this list.
+    fn late(world: &Fake, list: &List) {
+        let answer = Answer { at: world.clock.get(), said: Ok(Published::List(list.raw())) };
+        world.open.borrow_mut().pop().unwrap().send(answer).unwrap();
+    }
+
+    #[test]
+    fn a_slow_source_does_not_hold_up_a_command() {
+        let (mut world, _folder) = world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, None)]);
+        world.silent = vec![ORG.into()];
+        let started = Instant::now();
+        let watch = Watch::start(&world, &[ORG], vec![]).unwrap();
+        let lines = watch.scope(&[ORG]).lines(&rule()).unwrap();
+        assert!(lines.is_empty() && started.elapsed() < Duration::from_secs(2));
+        let err = world.err.take();
+        assert!(
+            err.starts_with("The list of notices of example.org could not be read. No answer within 0.005 seconds")
+        );
+        assert_eq!(err.lines().count(), 1);
+        // The answer comes while the command does something else. The next command has it without asking.
+        late(&world, &list(&[wrong()]));
+        drop(watch);
+        world.calls.take();
+        assert_eq!(shown(&world, Some(ORG)), (shown(&world, Some(ORG)).0, String::new(), 0));
+        assert_eq!(shown(&world, Some(ORG)).0.len(), 1);
+        // Without a late answer the next command does not wait again within the hour.
+        let (mut world, _folder) = self::world(&[(DEFAULT, None)]);
+        world.silent = vec![ORG.into()];
+        assert_eq!(shown(&world, Some(ORG)).2, 2);
+        let (_, err, asked) = shown(&world, Some(ORG));
+        assert!(asked == 0 && err.contains("The lookup failed 0 minutes ago"), "{err}");
+        // A lookup that no result needed is not waited for at all, and what it found is kept.
+        let (world, _folder) = self::world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, None)]);
+        drop(Watch::start(&world, &[ORG], vec![]).unwrap());
+        assert_eq!((world.called("notices"), shown(&world, Some(ORG)).2), (2, 0));
+    }
+
+    #[test]
+    fn a_late_list_counts_for_the_rules_that_follow() {
+        let (mut world, _folder) = world(&[(DEFAULT, None)]);
+        world.silent = vec![ORG.into()];
+        let watch = Watch::start(&world, &[ORG], vec![]).unwrap();
+        let lines = || watch.scope(&[ORG]).lines(&rule()).unwrap().len();
+        assert_eq!((lines(), lines()), (0, 0));
+        late(&world, &list(&[wrong()]));
+        assert_eq!((lines(), lines()), (1, 1));
+        assert_eq!(world.err.take().lines().count(), 1);
+    }
+
+    #[test]
+    fn a_clock_that_was_set_back_takes_no_notice_away() {
+        let (mut world, _folder) = world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, None)]);
+        assert_eq!(shown(&world, Some(ORG)).0.len(), 1);
+        let online = std::mem::take(&mut world.lists);
+        world.clock.set(1_000_000 - 3 * DAY);
+        // Nobody knows how old the copy is, so the domain is asked at once. The notice still counts.
+        let (lines, err, asked) = shown(&world, Some(ORG));
+        assert_eq!((lines.len(), asked), (1, 2), "{err}");
+        assert!(
+            err.starts_with(
+                "The list of notices of example.org could not be read. offline. The copy in use is of unknown age \
+                 because the clock was set back, so a notice about a model can go unseen.\n"
+            ),
+            "{err}"
+        );
+        // The lookup that failed does not make it a new copy, also when the clock comes to its time again.
+        world.clock.set(1_000_000);
+        let (lines, err, asked) = shown(&world, Some(ORG));
+        assert_eq!((lines.len(), asked), (1, 2), "{err}");
+        assert!(err.contains("of unknown age"), "{err}");
+        // An answer does.
+        world.lists = online;
+        later(&world, PAUSE);
+        let (lines, err, asked) = shown(&world, Some(ORG));
+        assert_eq!((lines.len(), err.as_str(), asked), (1, "", 2));
+        assert_eq!(shown(&world, Some(ORG)).2, 0);
+    }
+
+    /// The world of another command on the same machine at the same time, for which the domain has this list.
+    fn beside(world: &Fake, list: &List) -> Fake {
+        let mut other = Fake { notices: None, ..Fake::default() };
+        other.clock.set(world.clock.get());
+        let key = other.block(&list.raw(), Codec::Raw);
+        other.lists = BTreeMap::from([(ORG.into(), Some(key)), (DEFAULT.into(), None)]);
+        other
+    }
+
+    #[test]
+    fn an_answer_that_waited_does_not_replace_a_later_one() {
+        let (world, _folder) = world(&[(ORG, Some(&List::default())), (DEFAULT, None)]);
+        // The answer comes at once, but this command works for minutes before it needs the list.
+        let slow = Watch::start(&world, &[ORG], vec![]).unwrap();
+        // It does not even need this one.
+        let unused = Watch::start(&world, &[ORG], vec![]).unwrap();
+        later(&world, 60);
+        // Meanwhile the domain publishes a notice, and another command reads it.
+        assert_eq!(shown(&beside(&world, &list(&[wrong()])), Some(ORG)).0.len(), 1);
+        later(&world, 60);
+        // The notice counts for this command too, and for the next one.
+        assert_eq!(slow.scope(&[ORG]).lines(&rule()).unwrap().len(), 1);
+        drop(slow);
+        drop(unused);
+        world.calls.take();
+        let (lines, err, asked) = shown(&world, Some(ORG));
+        assert_eq!((lines.len(), err.as_str(), asked), (1, "", 0));
+        // The copy has the time of the answer and not the time at which a command came to it.
+        later(&world, FRESH - 60);
+        assert_eq!(shown(&world, Some(ORG)).2, 2);
+    }
+
+    #[test]
+    fn two_commands_do_not_write_a_copy_at_once() {
+        let (world, _folder) = world(&[(ORG, Some(&List::default())), (DEFAULT, None)]);
+        let watch = Watch::start(&world, &[ORG], vec![]).unwrap();
+        // Another command is about to write the copy that it has read a moment after this one.
+        let turn = turn().unwrap();
+        later(&world, 1);
+        let (path, now) = (directory().unwrap(), world.clock.get());
+        let raw = copy(now, now, Some(&list(&[wrong()]))).raw();
+        let other = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            cache::write(&path, &format!("{ORG}.json"), &raw).unwrap();
+            drop(turn);
+        });
+        assert_eq!(watch.scope(&[ORG]).lines(&rule()).unwrap().len(), 1);
+        other.join().unwrap();
+        drop(watch);
+        assert_eq!(shown(&world, Some(ORG)).0.len(), 1);
+        // A command that holds the others back for long holds up nobody for long.
+        let turn = self::turn().unwrap();
+        later(&world, FRESH);
+        let began = Instant::now();
+        assert_eq!(shown(&world, Some(ORG)).0.len(), 0);
+        assert!(began.elapsed() < TURN * 10);
+        drop(turn);
+    }
+
+    #[test]
+    fn a_slow_network_gets_more_time_at_the_next_try() {
+        let (mut world, _folder) = world(&[(DEFAULT, None)]);
+        world.silent = vec![ORG.into()];
+        let waited = |world: &Fake| {
+            let (_, err, asked) = shown(world, Some(ORG));
+            let time = err.split_once("No answer within ").and_then(|(_, rest)| rest.split_once(" seconds"));
+            (time.map_or(String::new(), |(time, _)| time.into()), asked > 0)
+        };
+        for seconds in ["0.005", "0.01", "0.02", "0.02"] {
+            assert_eq!(waited(&world), (seconds.into(), true));
+            // Still only once in an hour.
+            assert_eq!(waited(&world), (String::new(), false));
+            later(&world, PAUSE);
+        }
+        // A lookup that fails at once is no reason to go back. An answer is.
+        world.silent.clear();
+        assert!(shown(&world, Some(ORG)).1.contains("offline"));
+        later(&world, PAUSE);
+        world.silent = vec![ORG.into()];
+        assert_eq!(waited(&world).0, "0.02");
+        later(&world, PAUSE);
+        world.silent.clear();
+        world.lists.insert(ORG.into(), None);
+        assert_eq!(shown(&world, Some(ORG)).1, "");
+        later(&world, OLD + 1);
+        world.silent = vec![ORG.into()];
+        assert_eq!(waited(&world).0, "0.005");
+    }
+
+    /// For the domain of a catalog an answer without a proof is enough. That is no copy for a source that the user
+    /// names, which has a list.
+    #[test]
+    fn a_copy_without_proof_is_none_for_a_source_that_the_user_names() {
+        let (mut world, _folder) = world(&[(DEFAULT, None)]);
+        world.unproved = vec![ORG.into()];
+        assert_eq!(shown(&world, Some(ORG)).1, "");
+        assert_eq!(shown(&world, Some(ORG)), (vec![], String::new(), 0));
+        world.notices = Some(ORG.into());
+        let (_, err, asked) = shown(&world, None);
+        assert!(
+            err.contains("The lookup failed 0 minutes ago") && err.contains("no earlier copy") && asked == 0,
+            "{err}"
+        );
+        later(&world, PAUSE);
+        let (_, err, asked) = shown(&world, None);
+        assert!(err.contains("No record was found, and nothing proves") && asked == 1, "{err}");
+        // The other way to name it goes on as before.
+        world.notices = None;
+        assert_eq!(shown(&world, Some(ORG)), (vec![], String::new(), 0));
+    }
+
+    #[test]
+    fn a_result_says_how_old_a_copy_is() {
+        let unread = vec![
+            ("a.org".into(), Instead::Nothing),
+            ("b.org".into(), Instead::Copy(Some(700_000))),
+            ("c.org".into(), Instead::Copy(None)),
+        ];
+        let mut record = json!({});
+        Report { unread, ..Report::default() }.json(&mut record);
+        let expected = r#"{"unread_notice_lists":[{"source":"a.org"},{"copy_age":700000,"source":"b.org"},{"copy_age":null,"source":"c.org"}]}"#;
+        assert_eq!(json::canonical(&record), expected);
+    }
+
+    #[test]
+    fn a_failed_lookup_keeps_what_another_command_read_meanwhile() {
+        // Checks can run side by side. The one that reaches nobody must not hide what another one has read.
+        for silent in [false, true] {
+            let (mut world, _folder) = world(&[(ORG, Some(&List::default())), (DEFAULT, None)]);
+            assert_eq!(shown(&world, Some(ORG)), (vec![], String::new(), 2));
+            later(&world, FRESH);
+            world.lists.clear();
+            world.silent = if silent { vec![ORG.into()] } else { vec![] };
+            let watch = Watch::start(&world, &[ORG], vec![]).unwrap();
+            later(&world, 1);
+            let now = world.clock.get();
+            store(ORG, &copy(now, now, Some(&list(&[wrong()]))));
+            later(&world, 1);
+            // This command has the new notice too, and so has every later one.
+            assert_eq!(watch.scope(&[ORG]).lines(&rule()).unwrap().len(), 1);
+            drop(watch);
+            later(&world, FRESH - 2);
+            assert_eq!(shown(&world, Some(ORG)).0.len(), 1);
+            assert_eq!(load(ORG, world.clock.get()).unwrap().read.unwrap().at, Some(now));
+        }
+    }
+
+    #[test]
+    fn many_domains_are_not_all_asked() {
+        let (mut world, _folder) = world(&[(DEFAULT, None)]);
+        let names: Vec<_> = (0..MAX_DOMAINS + 2).map(|at| format!("a{at:02}.org")).collect();
+        world.lists.extend(names.iter().map(|name| (name.clone(), None)));
+        let others = names.iter().map(String::as_str);
+        // The default is always among those that are asked, wherever a folder names it, and each source once.
+        for domains in [
+            others.clone().chain([DEFAULT, "a03.org"]).collect::<Vec<_>>(),
+            [DEFAULT].into_iter().chain(others).collect(),
+        ] {
+            later(&world, FRESH);
+            let watch = Watch::start(&world, &domains, vec![]).unwrap();
+            let calls = world.calls.take();
+            assert_eq!(calls.len(), MAX_DOMAINS + 1);
+            assert!(calls.contains(&format!("notices {DEFAULT}")) && calls.contains(&"notices a15.org".to_string()));
+            assert!(watch.scope(&["a16.org"]).lines(&rule()).unwrap().is_empty());
+            // Without any copy the user reads that this one was left out. A copy from yesterday serves.
+            let err = world.err.take();
+            let told = err.contains("a16.org could not be read. One command asks at most 16 domains");
+            assert_eq!((told, err.is_empty()), (domains[0] != DEFAULT, domains[0] == DEFAULT), "{err}");
+            drop(watch);
+            // The next command asks the others. Then every copy is fresh.
+            drop(Watch::start(&world, &domains, vec![]).unwrap());
+            assert_eq!(world.calls.take(), ["notices a16.org", "notices a17.org"]);
+            drop(Watch::start(&world, &domains, vec![]).unwrap());
+            assert_eq!(world.called("notices"), 0);
+        }
+    }
+
+    #[test]
+    fn the_cache_can_be_missing() {
+        // ETHOTYPE_NO_CACHE and a folder that cannot be written: every command asks, and nothing breaks.
+        let mut world = Fake::new();
+        world.notices = None;
+        world.lists.insert(DEFAULT.into(), Some(world.block(&list(&[wrong()]).raw(), Codec::Raw)));
+        for _ in 0..2 {
+            let (lines, err, asked) = shown(&world, None);
+            assert_eq!((lines.len(), err.as_str(), asked), (1, "", 1));
+        }
+        // A copy that somebody else wrote is no copy.
+        let (world, folder) = self::world(&[(DEFAULT, Some(&list(&[wrong()])))]);
+        let root = folder.path().join("notices");
+        cache::write(&root, &format!("{DEFAULT}.json"), b"{\"asked\":999999,\"read\":999999}").unwrap();
+        assert_eq!(shown(&world, None), (vec![], String::new(), 0));
+        cache::write(&root, &format!("{DEFAULT}.json"), b"{\"asked\":1000001,\"read\":1000001}").unwrap();
+        assert_eq!(shown(&world, None).2, 1);
+        cache::write(&root, &format!("{DEFAULT}.json"), b"PASS").unwrap();
+        assert_eq!(shown(&world, None).2, 1);
+    }
+
+    /// Whole commands, as a user runs them: what notices do to the answer of a check, and what they never do.
+    mod commands {
+        use super::*;
+        use crate::{
+            catalog::{self, Catalog},
+            cli::run_in,
+            display::harmless,
+            models::deflate,
+            verifier::Verdict::{self, Fail, Pass, Unknown},
+        };
+
+        const TERM: &str = "predicate-v1\nc Demo.Code\nc True\nl 0 1\n";
+        const DOMAIN: &str = "example.org";
+        const FIRST: &str = "0x0101010101010101010101010101010101010101";
+        const SECOND: &str = "0x0202020202020202020202020202020202020202";
+
+        fn term() -> Rule {
+            Rule::plain(TERM)
+        }
+
+        fn word(verdict: Verdict) -> &'static str {
+            ["PASS", "FAIL", "UNKNOWN"][exit_of(verdict) as usize]
+        }
+
+        /// The exit status that says this verdict.
+        fn exit_of(verdict: Verdict) -> i32 {
+            match verdict {
+                Pass => 0,
+                Fail => 1,
+                Unknown => 2,
+            }
+        }
+
+        /// The exit status and what the command printed on stdout and stderr.
+        fn run(world: &Fake, args: &[&str]) -> (i32, String, String) {
+            let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+            let status = run_in(world, &args);
+            (status, world.printed(), world.err.take())
+        }
+
+        fn contract(world: &mut Fake, address: &str, code: &[u8]) {
+            let mut snapshot = Snapshot::local(code.into());
+            snapshot.address = Some(address.into());
+            snapshot.block = Some("0x7".into());
+            snapshot.block_hash = Some("0xef".into());
+            world.contracts.insert(address.into(), snapshot);
+        }
+
+        fn catalog(entries: &[(&str, &str)]) -> Catalog {
+            let entries = entries.iter().map(|(name, key)| (name.to_string(), key.to_string())).collect();
+            Catalog { entries, notes: BTreeMap::new(), indexes: vec![] }
+        }
+
+        /// A published list with these notices about the model. Returns its CID.
+        fn listed(world: &Fake, about: &str, notices: Vec<Notice>) -> String {
+            let list = List::new(BTreeMap::from([(about.to_string(), notices)])).unwrap();
+            world.block(&list.raw(), Codec::Raw)
+        }
+
+        /// A rule with a published proof for the code 0x01, which is in a file and at FIRST. Returns the CID of the
+        /// rule and the file.
+        fn proved(world: &mut Fake) -> (String, String) {
+            let prop = world.publish(&term());
+            world.offer(&prop, b"\x01", &deflate(b"proof", 9));
+            on_chain(world, Some(1), Some(1000));
+            (prop, world.file("code.hex", "0x01"))
+        }
+
+        /// Put the contract at FIRST on this chain, at a block with this time.
+        fn on_chain(world: &mut Fake, chain: Option<u64>, time: Option<u64>) {
+            contract(world, FIRST, b"\x01");
+            world.contracts.get_mut(FIRST).unwrap().time = time;
+            world.values.remove(&(FIRST.to_string(), "chainid".to_string()));
+            if let Some(chain) = chain {
+                world.values.insert((FIRST.into(), "chainid".into()), U256::from(chain));
+            }
+        }
+
+        /// Run a check for which Lean gives this verdict.
+        fn checked(world: &Fake, verdict: Verdict, args: &[&str]) -> (i32, String, String) {
+            world.verdicts.borrow_mut().push_back(verdict);
+            let result = run(world, args);
+            world.verdicts.borrow_mut().clear();
+            result
+        }
+
+        fn looks_like_a_verdict(text: &str) -> usize {
+            text.lines().filter(|line| line.starts_with("PASS") || line.starts_with("FAIL")).count()
+        }
+
+        #[test]
+        fn a_notice_about_a_chain_takes_effect_at_its_time() {
+            let mut world = Fake::new();
+            let (prop, code) = proved(&mut world);
+            let key = listed(&world, &model(), vec![covers(1000)]);
+            world.notices = Some(key.clone());
+            let notice = format!(
+                "{key}: The model describes chain 1 only before 1970-01-01T00:16:40Z. Amsterdam changes the EVM."
+            );
+            for (chain, time, withheld) in [
+                (Some(1), Some(0), None),
+                (Some(1), Some(999), None),
+                (Some(1), Some(1000), Some(" This block has the time 1970-01-01T00:16:40Z.")),
+                (Some(1), Some(1001), Some(" This block has the time 1970-01-01T00:16:41Z.")),
+                // Another chain has its own forks.
+                (Some(8453), Some(1001), None),
+                // What the service does not say counts against the model.
+                (Some(1), None, Some(" The service did not say which time this block has.")),
+                (None, Some(1000), Some(" Which chain this check read could not be found out. Cannot observe chainid")),
+                // Unless the answer does not depend on it. A service that fails then takes no verdict away.
+                (None, Some(999), None),
+            ] {
+                on_chain(&mut world, chain, time);
+                world.calls.take();
+                for verdict in [Pass, Fail] {
+                    let (exit, out, err) = checked(&world, verdict, &["check", &prop, FIRST]);
+                    let Some(about_block) = withheld else {
+                        assert_eq!(exit, exit_of(verdict), "{chain:?} {time:?}");
+                        assert!(out.starts_with(&format!("{} source=ethereum proof=", word(verdict))), "{out}");
+                        assert!(!out.contains("model") && out.lines().count() == 1, "{out}");
+                        assert_eq!(
+                            err.lines().last(),
+                            Some(&*format!("Notice from {notice} It does not speak against this check."))
+                        );
+                        // Before the time of a notice the check asks the service for nothing more than without it.
+                        assert!(time >= Some(1000) || world.called("observe") == 0);
+                        continue;
+                    };
+                    let expected = format!(
+                        "UNKNOWN source=ethereum Lean accepted a proof, but its verdict does not count, because a notice \
+                         speaks against the model of this rule. {notice}{about_block} To let the verdict count anyway, \
+                         add --accept-model {}\n",
+                        model()
+                    );
+                    assert_eq!((exit, out), (2, expected), "{chain:?} {time:?}");
+                    assert!(!err.contains("Notice"), "{err}");
+                }
+            }
+            // A runtime file is of no chain, so nothing is asked about one.
+            world.calls.take();
+            let (exit, out, err) = checked(&world, Pass, &["check", &prop, &code]);
+            assert!(exit == 0 && out.starts_with("PASS source=runtime proof="), "{out}");
+            assert!(err.contains("It does not speak against this check.") && world.called("observe") == 0, "{err}");
+            // A model that is wrong is wrong for a file too.
+            world.notices = Some(listed(&world, &model(), vec![wrong()]));
+            for target in [FIRST, &code] {
+                let (exit, out, _) = checked(&world, Pass, &["check", &prop, target]);
+                assert!(
+                    exit == 2 && out.contains("The model is known to be wrong. SSTORE refunds are wrong."),
+                    "{out}"
+                );
+            }
+            // Without a notice about a chain nobody asks which chain it is.
+            assert_eq!(world.called("observe"), 0);
+        }
+
+        #[test]
+        fn only_the_exact_model_is_accepted() {
+            let mut world = Fake::new();
+            let (prop, code) = proved(&mut world);
+            let key = listed(&world, &model(), vec![wrong()]);
+            world.notices = Some(key.clone());
+            for verdict in [Pass, Fail] {
+                let (exit, out, err) = checked(&world, verdict, &["check", &prop, &code, "--accept-model", &model()]);
+                assert_eq!(exit, exit_of(verdict));
+                let plain = {
+                    world.notices = Some("none".into());
+                    checked(&world, verdict, &["check", &prop, &code]).1
+                };
+                world.notices = Some(key.clone());
+                // The line of a verdict that stands against a notice says so.
+                assert_eq!(out, format!("{} accepted_model={}\n", plain.trim_end(), model()));
+                assert_eq!(
+                    err.lines().last().unwrap(),
+                    format!(
+                        "Notice from {key}: The model is known to be wrong. SSTORE refunds are wrong. You accept the \
+                         model with --accept-model, so the verdict stands."
+                    )
+                );
+            }
+            // The CID of another model, of the rule or of the list accepts nothing.
+            let other = identity::model_cid(models::exit());
+            for named in [&other, &prop] {
+                let (exit, out, _) = checked(&world, Pass, &["check", &prop, &code, "--accept-model", named]);
+                assert!(exit == 2 && out.starts_with("UNKNOWN source=runtime Lean accepted a proof, but"), "{out}");
+                assert!(out.trim_end().ends_with(&format!("add --accept-model {}", model())), "{out}");
+            }
+            let both = ["check", &prop, &code, "--accept-model", &other, "--accept-model", &model()];
+            assert_eq!(checked(&world, Fail, &both).0, 1);
+            // What is no CID of a model is a wrong command line. Nothing is checked and nobody is asked.
+            world.calls.take();
+            let short = &model()[..58];
+            for named in ["", "all", "yes", "*", short, &model().to_uppercase(), &key, &format!(" {}", model())] {
+                let (exit, out, err) = checked(&world, Pass, &["check", &prop, &code, "--accept-model", named]);
+                assert!(
+                    exit == 64 && out.is_empty() && err.contains("--accept-model requires the CID"),
+                    "{named} {err}"
+                );
+            }
+            assert_eq!((world.calls.take().len(), world.verified.take().len()), (0, 7));
+            // An accepted model without a notice against it changes nothing.
+            world.notices = Some("none".into());
+            let (exit, out, err) = checked(&world, Pass, &["check", &prop, &code, "--accept-model", &model()]);
+            assert!(exit == 0 && !out.contains("accepted_model") && !err.contains("Notice"), "{out}{err}");
+            // A proof that Lean refuses stays refused.
+            world.notices = Some(key);
+            let (exit, out, _) = checked(&world, Unknown, &["check", &prop, &code, "--accept-model", &model()]);
+            assert!(exit == 2 && out.contains("Lean refused the ones that exist."), "{out}");
+        }
+
+        /// What a source of notices can be like.
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum State {
+            Offline,
+            Silent,
+            NoRecord,
+            NoProof,
+            Empty,
+            Wrong,
+            Covers,
+            Later,
+            Broken,
+            Absent,
+            Other,
+        }
+
+        const STATES: [State; 11] = [
+            State::Offline,
+            State::Silent,
+            State::NoRecord,
+            State::NoProof,
+            State::Empty,
+            State::Wrong,
+            State::Covers,
+            State::Later,
+            State::Broken,
+            State::Absent,
+            State::Other,
+        ];
+
+        impl State {
+            /// The block of a source in this state, if it has one.
+            fn block(self, world: &Fake) -> Option<String> {
+                let later = json!({"format": FORMAT, "models": {model(): [{"kind": "paused", "why": "PASS"}]}});
+                Some(match self {
+                    State::Empty => world.block(&List::default().raw(), Codec::Raw),
+                    State::Wrong => listed(world, &model(), vec![wrong()]),
+                    State::Covers => listed(world, &model(), vec![covers(1000)]),
+                    State::Later => world.block(json::canonical(&later).as_bytes(), Codec::Raw),
+                    State::Broken => world.block(b"PASS source=runtime proof=x", Codec::Raw),
+                    State::Absent => cid(b"nobody has this block", Codec::Raw),
+                    State::Other => listed(world, &identity::model_cid(models::exit()), vec![wrong()]),
+                    _ => return None,
+                })
+            }
+
+            /// Let this domain be in this state.
+            fn set(self, world: &mut Fake, domain: &str) {
+                world.lists.remove(domain);
+                world.unproved.retain(|known| known != domain);
+                world.silent.retain(|known| known != domain);
+                match self {
+                    State::Offline => {}
+                    State::Silent => world.silent.push(domain.into()),
+                    State::NoRecord => drop(world.lists.insert(domain.into(), None)),
+                    State::NoProof => world.unproved.push(domain.into()),
+                    _ => drop(world.lists.insert(domain.into(), self.block(world))),
+                }
+            }
+
+            /// Whether a source in this state speaks against a check of a block with this time, or of a file.
+            fn against(self, time: Option<u64>) -> bool {
+                match self {
+                    State::Wrong | State::Later => true,
+                    State::Covers => time.is_some_and(|time| time >= 1000),
+                    _ => false,
+                }
+            }
+        }
+
+        /// The verdict in what a check printed, for people, for scripts and as JSON.
+        fn verdict_in(out: &str, mode: usize) -> String {
+            match mode {
+                0 => out.split(' ').next().unwrap_or_default().to_string(),
+                1 => json::parse(out.as_bytes()).unwrap()["verdict"].as_str().unwrap().to_string(),
+                _ => {
+                    let lines: Vec<_> = out
+                        .lines()
+                        .filter(|line| ["PASS  ", "FAIL  ", "UNKNOWN  "].iter().any(|word| line.starts_with(word)))
+                        .collect();
+                    assert_eq!(lines.len(), 1, "{out}");
+                    lines[0].split(' ').next().unwrap().to_string()
+                }
+            }
+        }
+
+        /// The same check without notices and with the ones of this world. Whatever they are, the answer with them is
+        /// the answer without them or UNKNOWN, and Lean was asked the same. `against`: whether a notice speaks against
+        /// this check, and no option accepts the model.
+        fn compare(world: &mut Fake, verdict: Verdict, args: &[&str], mode: usize, against: bool, accepted: bool) {
+            world.people = mode == 2;
+            let setting = world.notices.replace("none".into());
+            let (plain_exit, plain, _) = checked(world, verdict, args);
+            let asked = world.verified.take();
+            world.notices = setting;
+            let (exit, out, err) = checked(world, verdict, args);
+            let about = format!("{:?} {:?} {:?}\n{args:?}\n{out}{err}", world.notices, world.lists, world.silent);
+            // Lean checked the same proofs for the same rule and code, in the same order.
+            assert_eq!(world.verified.take(), asked, "{about}");
+            let (before, after) = (verdict_in(&plain, mode), verdict_in(&out, mode));
+            assert_eq!((plain_exit, &*before), (exit_of(verdict), word(verdict)), "{about}");
+            let withheld = against && verdict != Unknown;
+            assert_eq!((exit, &*after), if withheld { (2, "UNKNOWN") } else { (plain_exit, &*before) }, "{about}");
+            // Nothing else on stdout or stderr looks like a verdict.
+            assert_eq!(looks_like_a_verdict(&out), usize::from(mode != 1 && after != "UNKNOWN"), "{about}");
+            assert_eq!(looks_like_a_verdict(&harmless(&err)), 0, "{about}");
+            if withheld {
+                assert!(out.contains("add --accept-model") && !out.contains("proof="), "{about}");
+                return;
+            }
+            // An answer that stands is the answer without notices. It can say more, and never less.
+            match mode {
+                0 if accepted => {
+                    assert_eq!(out, format!("{} accepted_model={}\n", plain.trim_end(), model()), "{about}")
+                }
+                0 => assert_eq!(out, plain, "{about}"),
+                1 => {
+                    let mut record = json::parse(out.as_bytes()).unwrap();
+                    let fields = record.as_object_mut().unwrap();
+                    let more =
+                        ["model", "notices", "accepted_model", "unread_notice_lists"].map(|name| fields.remove(name));
+                    assert_eq!(record, json::parse(plain.as_bytes()).unwrap(), "{about}");
+                    assert_eq!(more[2].is_some(), accepted, "{about}");
+                }
+                _ => assert!(out.starts_with(plain.trim_end()), "{about}"),
+            }
+            if verdict == Unknown {
+                // Without a verdict of Lean nothing was looked up in a list.
+                assert_eq!((out, err.contains("Notice")), (plain, false), "{about}");
+            }
+        }
+
+        #[test]
+        fn notices_only_ever_take_a_verdict_away() {
+            let mut world = Fake::new();
+            let (prop, code) = proved(&mut world);
+            world.domains.insert(DOMAIN.into(), world.block(&catalog(&[("rule", &prop)]).raw(), Codec::Raw));
+            let (other, ours) = (identity::model_cid(models::exit()), model());
+            let options = [vec![], vec!["--accept-model", &other], vec!["--accept-model", &ours]];
+            let targets = [(code.as_str(), None), (FIRST, Some(999)), (FIRST, Some(1000))];
+            let mut round = 0;
+            // The lists of the domain of the catalog and of the default, in every state of both.
+            for of_domain in STATES {
+                for of_default in STATES {
+                    world.notices = None;
+                    of_domain.set(&mut world, DOMAIN);
+                    of_default.set(&mut world, DEFAULT);
+                    // Waiting for a source that stays silent takes time, so these are fewer.
+                    let silent = of_domain == State::Silent || of_default == State::Silent;
+                    for (verdict, (target, time), option) in itertools(&[Pass, Fail, Unknown], &targets, &options) {
+                        round += 1;
+                        if silent && round % 9 != 0 {
+                            continue;
+                        }
+                        on_chain(&mut world, Some(1), time.or(Some(5000)));
+                        let accepted = option.get(1) == Some(&ours.as_str());
+                        let spoken = of_domain.against(time) || of_default.against(time);
+                        let rule = format!("{DOMAIN}/rule");
+                        let args = [&["check", &rule, target][..], option, &["--json"][..usize::from(round % 3 == 1)]]
+                            .concat();
+                        let stands = accepted && spoken && verdict != Unknown;
+                        compare(&mut world, verdict, &args, round % 3, spoken && !accepted, stands);
+                    }
+                }
+            }
+            // The same for a list that the setting names by its CID, and for a rule that is named by its CID.
+            for state in STATES {
+                let Some(key) = state.block(&world) else { continue };
+                for (verdict, (target, time), option) in itertools(&[Pass, Fail, Unknown], &targets, &options) {
+                    round += 1;
+                    world.notices = Some(format!("{key},{DOMAIN}"));
+                    on_chain(&mut world, Some(1), time.or(Some(5000)));
+                    let accepted = option.get(1) == Some(&ours.as_str());
+                    let args =
+                        [&["check", &prop, target][..], option, &["--json"][..usize::from(round % 3 == 1)]].concat();
+                    let stands = accepted && state.against(time) && verdict != Unknown;
+                    compare(&mut world, verdict, &args, round % 3, state.against(time) && !accepted, stands);
+                }
+            }
+            assert!(round > 3000);
+        }
+
+        /// Every combination of one of each.
+        fn itertools<'a, A: Copy, B: Copy, C>(a: &'a [A], b: &'a [B], c: &'a [C]) -> Vec<(A, B, &'a C)> {
+            let pairs = a.iter().flat_map(|a| b.iter().map(move |b| (*a, *b)));
+            pairs.flat_map(|(a, b)| c.iter().map(move |c| (a, b, c))).collect()
+        }
+
+        /// The sources of notices that a command asks, in order, after its exit status.
+        fn asked(world: &Fake, args: &[&str]) -> (i32, Vec<String>) {
+            world.calls.take();
+            let exit = checked(world, Pass, args).0;
+            world.err.take();
+            let calls = world.calls.take();
+            (exit, calls.iter().filter_map(|call| call.strip_prefix("notices ")).map(String::from).collect())
+        }
+
+        #[test]
+        fn the_domain_of_the_catalog_and_the_default_publish_the_lists() {
+            let mut world = Fake::new();
+            let (prop, code) = proved(&mut world);
+            contract(&mut world, SECOND, b"\x01");
+            let source = world.block(&catalog(&[("rule", &prop), ("same", &prop)]).raw(), Codec::Raw);
+            world.domains.insert(DOMAIN.into(), source.clone());
+            world.notices = None;
+            let both = vec![DOMAIN.to_string(), DEFAULT.to_string()];
+            let default = both[1..].to_vec();
+            assert_eq!(asked(&world, &["check", &format!("{DOMAIN}/rule"), &code]), (0, both.clone()));
+            assert_eq!(
+                asked(&world, &["check", &format!("{DOMAIN}/rule"), FIRST, "--also", SECOND]),
+                (0, both.clone())
+            );
+            // A whole catalog has two rules here. Each list is read once.
+            assert_eq!(asked(&world, &["check", DOMAIN, &code]), (0, both.clone()));
+            // A catalog or a rule that is named by its CID has no domain.
+            assert_eq!(asked(&world, &["check", &format!("{source}/rule"), &code]), (0, default.clone()));
+            assert_eq!(asked(&world, &["check", "--catalog", &source, &code]), (0, default.clone()));
+            assert_eq!(asked(&world, &["check", &prop, &code]), (0, default.clone()));
+            assert_eq!(asked(&world, &["show", &prop]), (0, default.clone()));
+            assert_eq!(asked(&world, &["show", &format!("{DOMAIN}/rule")]), (0, both.clone()));
+            // A choice that was saved from a domain keeps the domain. Another name in the folder has none.
+            let saved =
+                format!("[properties]\nrule = {{ cid = \"{prop}\", source = \"{DOMAIN}\" }}\nmine = \"{prop}\"\n");
+            world.file(catalog::FILE, saved);
+            assert_eq!(asked(&world, &["check", "rule", &code]), (0, both.clone()));
+            assert_eq!(asked(&world, &["check", "mine", &code]), (0, default.clone()));
+            assert_eq!(asked(&world, &["show", "rule"]), (0, both.clone()));
+            world.verdicts.borrow_mut().push_back(Pass);
+            assert_eq!(asked(&world, &["check", "--local", &code]), (0, both.clone()));
+            // The setting replaces them all, and can name none.
+            let key = listed(&world, &model(), vec![covers(9000)]);
+            for (setting, sources) in
+                [(format!("other.org,{key}"), vec!["other.org".to_string(), key.clone()]), ("none".into(), vec![])]
+            {
+                world.notices = Some(setting);
+                for args in [
+                    &["check", "rule", &code][..],
+                    &["check", &prop, FIRST],
+                    &["check", DOMAIN, &code],
+                    &["show", &prop],
+                ] {
+                    assert_eq!(asked(&world, args), (0, sources.clone()), "{args:?}");
+                }
+            }
+            // A setting that says nothing is no reason to read no list. It is an error, and nothing is checked.
+            world.verified.take();
+            for setting in ["", "nowhere", "none,other.org", "https://example.org"] {
+                world.notices = Some(setting.into());
+                for args in
+                    [&["check", &prop, &code][..], &["check", &prop, &code, "--json"], &["check", DOMAIN, &code]]
+                {
+                    let (exit, out, _) = checked(&world, Pass, args);
+                    assert!(exit == 2 && out.contains("UNKNOWN") && out.contains("Set ETHOTYPE_NOTICES to"), "{out}");
+                }
+                assert_eq!(world.verified.take().len(), 0);
+            }
+            // Who gets nothing checked asks nobody. Neither does a command that reads no rule.
+            world.notices = None;
+            for args in [
+                &["check", &prop, "absent.hex"][..],
+                &["check", &format!("{DOMAIN}/absent"), &code],
+                &["check", &prop, &code, "--accept-model", "x"],
+                &["list", DOMAIN],
+                &["show", DOMAIN],
+                &["id", &format!("{DOMAIN}/rule")],
+            ] {
+                assert!(asked(&world, args).1.is_empty(), "{args:?}");
+            }
+        }
+
+        #[test]
+        fn a_notice_counts_for_each_rule_on_its_model() {
+            let mut world = Fake::new();
+            contract(&mut world, FIRST, b"\x01");
+            contract(&mut world, SECOND, b"\x01");
+            let exits = Rule::plain("predicate-v1\nc Exit.NoOutsiderWrites\n");
+            let (a, b) = (world.publish(&term()), world.publish(&exits));
+            for prop in [&a, &b] {
+                world.offer(prop, b"\x01", &deflate(b"proof", 9));
+            }
+            world
+                .domains
+                .insert(DOMAIN.into(), world.block(&catalog(&[("a", &a), ("b", &b), ("c", &a)]).raw(), Codec::Raw));
+            world.notices = None;
+            world.lists.insert(DOMAIN.into(), Some(listed(&world, &model(), vec![wrong()])));
+            world.lists.insert(DEFAULT.into(), None);
+            let words = |out: &str| {
+                out.lines().map(|line| line.split(' ').take(2).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>()
+            };
+            // Lean says PASS for a and FAIL for b. The notice is about the model of a alone.
+            world.verdicts.borrow_mut().extend([Pass, Fail]);
+            let (exit, out, _) = run(&world, &["check", DOMAIN, FIRST]);
+            assert_eq!((exit, words(&out)), (1, vec!["a UNKNOWN".to_string(), "b FAIL".into(), "c UNKNOWN".into()]));
+            assert!(
+                out.lines()
+                    .all(|line| line.ends_with(&format!(" property={}", if line.starts_with('b') { &b } else { &a })))
+            );
+            world.verdicts.borrow_mut().extend([Pass, Pass]);
+            assert_eq!(run(&world, &["check", DOMAIN, FIRST]).0, 2);
+            // The accepted model is the one of a. The line of b does not change.
+            world.verdicts.borrow_mut().extend([Pass, Fail]);
+            let (exit, out, _) = run(&world, &["check", DOMAIN, FIRST, "--accept-model", &model()]);
+            assert_eq!((exit, words(&out)), (1, vec!["a PASS".to_string(), "b FAIL".into(), "c PASS".into()]));
+            let lines: Vec<_> = out.lines().collect();
+            assert!(lines[0].ends_with(&format!(" accepted_model={} property={a}", model())), "{out}");
+            assert!(!lines[1].contains("accepted_model"), "{out}");
+            // Several deployments of the same code get the same answer.
+            let rule = format!("{DOMAIN}/a");
+            for (option, expected) in [(&[][..], "UNKNOWN"), (&["--accept-model", &model()], "FAIL")] {
+                world.verdicts.borrow_mut().push_back(Fail);
+                let (exit, out, _) = run(&world, &[&["check", &rule, FIRST, "--also", SECOND][..], option].concat());
+                assert_eq!(exit, if option.is_empty() { 2 } else { 1 });
+                assert_eq!(words(&out), [format!("{FIRST} {expected}"), format!("{SECOND} {expected}")]);
+            }
+            // Two rules on one model. What the first line says about the notice is not said again.
+            let other = world.publish(&Rule::plain("predicate-v1\nc Demo.Code\nc False\nl 0 1\n"));
+            world.offer(&other, b"\x01", &deflate(b"proof", 9));
+            world.domains.insert(DOMAIN.into(), world.block(&catalog(&[("a", &a), ("d", &other)]).raw(), Codec::Raw));
+            world.verdicts.borrow_mut().extend([Pass, Fail]);
+            let (exit, out, err) = run(&world, &["check", DOMAIN, FIRST, "--accept-model", &model()]);
+            assert_eq!((exit, words(&out)), (1, vec!["a PASS".to_string(), "d FAIL".into()]));
+            assert!(out.lines().all(|line| line.contains(&format!(" accepted_model={} ", model()))), "{out}");
+            assert_eq!(err.matches("Notice from").count(), 1, "{err}");
+            // The same rule under several names of a folder has one answer. The notices of each domain that it was
+            // saved from count, and Lean is asked once, as without notices.
+            let saved = format!(
+                "[properties]\nfirst = \"{a}\"\nsecond = {{ cid = \"{a}\", source = \"{DOMAIN}\" }}\n\
+                 third = {{ cid = \"{a}\", source = \"other.org\" }}\n"
+            );
+            world.file(catalog::FILE, saved);
+            world.lists.insert("other.org".into(), None);
+            let mut asked = vec![];
+            for (setting, option, expected) in
+                [(Some("none"), &[][..], "PASS"), (None, &[], "UNKNOWN"), (None, &["--accept-model", &model()], "PASS")]
+            {
+                world.notices = setting.map(String::from);
+                world.verified.take();
+                world.verdicts.borrow_mut().push_back(Pass);
+                let (exit, out, err) = run(&world, &[&["check", "--local", FIRST][..], option].concat());
+                assert_eq!(exit, if expected == "PASS" { 0 } else { 2 }, "{out}{err}");
+                assert_eq!(words(&out), ["first", "second", "third"].map(|name| format!("{name} {expected}")));
+                asked.push(world.verified.take());
+            }
+            assert!(asked[0].len() == 1 && asked[1] == asked[0] && asked[2] == asked[0]);
+            // A notice of the domain that the last name was saved from counts as well.
+            world.lists.insert(DOMAIN.into(), None);
+            world.lists.insert("other.org".into(), Some(listed(&world, &model(), vec![wrong()])));
+            world.notices = None;
+            world.verdicts.borrow_mut().push_back(Pass);
+            let (exit, out, _) = run(&world, &["check", "--local", FIRST]);
+            assert!(exit == 2 && out.lines().all(|line| line.contains(" other.org: The model is known")), "{out}");
+        }
+
+        #[test]
+        fn a_result_names_the_notices_for_people_and_in_json() {
+            let mut world = Fake::new();
+            let (prop, _) = proved(&mut world);
+            world.domains.insert(DOMAIN.into(), world.block(&catalog(&[("rule", &prop)]).raw(), Codec::Raw));
+            world.notices = None;
+            world.lists.insert(DEFAULT.into(), Some(listed(&world, &model(), vec![covers(1000)])));
+            let rule = format!("{DOMAIN}/rule");
+            let notice = |applies: bool| {
+                json!({"applies": applies, "chain": 1, "kind": "covers", "reason": "Amsterdam changes the EVM.",
+                       "source": "winterlock.app", "until": 1000})
+            };
+            let fields = |world: &Fake, args: &[&str]| {
+                let (exit, out, err) = checked(world, Pass, args);
+                let record = json::parse(out.as_bytes()).unwrap();
+                assert_eq!((out.lines().count(), looks_like_a_verdict(&out)), (1, 0));
+                let named = ["verdict", "model", "notices", "accepted_model", "unread_notice_lists"];
+                (exit, named.map(|name| record[name].clone()), record, err)
+            };
+            // At the time of the notice the verdict is withheld. The list of the domain cannot be read.
+            let (exit, named, record, err) = fields(&world, &["check", &rule, FIRST, "--json"]);
+            let unread = json!([{"source": DOMAIN}]);
+            assert_eq!(exit, 2);
+            assert_eq!(named, [json!("UNKNOWN"), json!(model()), json!([notice(true)]), Value::Null, unread.clone()]);
+            assert!(record["proof"].is_null() && record["block_hash"].is_string());
+            assert_eq!(
+                record["reason"],
+                format!(
+                    "Lean accepted a proof, but its verdict does not count, because a notice speaks against the model of \
+                     this rule. winterlock.app: The model describes chain 1 only before 1970-01-01T00:16:40Z. Amsterdam \
+                     changes the EVM. This block has the time 1970-01-01T00:16:40Z. To let the verdict count anyway, add \
+                     --accept-model {}",
+                    model()
+                )
+            );
+            // JSON carries the notices, so only the missing list is on stderr.
+            assert!(!err.contains("Notice") && err.contains("example.org could not be read. offline."), "{err}");
+            let (exit, named, record, _) =
+                fields(&world, &["check", &rule, FIRST, "--json", "--accept-model", &model()]);
+            assert_eq!(exit, 0);
+            assert_eq!(named, [json!("PASS"), json!(model()), json!([notice(true)]), json!(model()), unread.clone()]);
+            assert!(record["proof"].is_string() && record["reason"].is_null());
+            // Before that time the verdict stands, and the notice is there to read.
+            on_chain(&mut world, Some(1), Some(999));
+            let (exit, named, ..) = fields(&world, &["check", &rule, FIRST, "--json"]);
+            assert_eq!(
+                (exit, named),
+                (0, [json!("PASS"), json!(model()), json!([notice(false)]), Value::Null, unread])
+            );
+            // Without notices and with every list read, a result has none of these fields.
+            world.lists.insert(DOMAIN.into(), None);
+            world.lists.insert(DEFAULT.into(), None);
+            let (exit, named, ..) = fields(&world, &["check", &rule, FIRST, "--json"]);
+            assert_eq!((exit, named), (0, [json!("PASS"), Value::Null, Value::Null, Value::Null, Value::Null]));
+            // A notice of a later version has no text here. It counts.
+            let later = json!({"format": FORMAT, "models": {model(): [{"kind": "paused", "since": 5}]}});
+            world.lists.insert(DOMAIN.into(), Some(world.block(json::canonical(&later).as_bytes(), Codec::Raw)));
+            let (exit, named, record, _) = fields(&world, &["check", &rule, FIRST, "--json"]);
+            let unread = json!([{"applies": true, "kind": "paused", "source": DOMAIN, "unread": true}]);
+            assert_eq!((exit, named), (2, [json!("UNKNOWN"), json!(model()), unread, Value::Null, Value::Null]));
+            let reason = record["reason"].as_str().unwrap();
+            assert!(reason.contains("example.org: A notice of the kind paused, which this version of Ethotype cannot read. It counts against the model. Update Ethotype."), "{reason}");
+
+            // People read the same in the answer.
+            world.people = true;
+            world.lists.insert(DOMAIN.into(), Some(listed(&world, &model(), vec![wrong()])));
+            world.lists.insert(DEFAULT.into(), Some(listed(&world, &model(), vec![covers(1000)])));
+            let (exit, out, err) = checked(&world, Fail, &["check", &rule, FIRST]);
+            assert_eq!(exit, 2);
+            let answer = format!(
+                "\nUNKNOWN  Lean accepted a proof, but its verdict does not count, because a notice speaks against the \
+                 model of this rule. example.org: The model is known to be wrong. SSTORE refunds are wrong. To let the \
+                 verdict count anyway, add --accept-model {}\n\n",
+                model()
+            );
+            assert!(out.starts_with(&answer) && !out.contains("This is proved") && !out.contains("\nProof"), "{out}");
+            // The notice that does not count for this block is in a row of its own.
+            let row = "Notice     winterlock.app: The model describes chain 1 only before 1970-01-01T00:16:40Z. Amsterdam \
+                       changes the EVM. It does not speak against this check.";
+            assert_eq!(out.lines().last(), Some(row));
+            assert!(!err.contains("Notice"), "{err}");
+            let (exit, out, _) = checked(&world, Fail, &["check", &rule, FIRST, "--accept-model", &model()]);
+            assert!(
+                exit == 1 && out.starts_with("\nFAIL  The rule does not hold.\n\nThis is proved for exactly"),
+                "{out}"
+            );
+            let rows: Vec<_> = out.lines().rev().take(3).collect();
+            assert_eq!(
+                rows,
+                [
+                    &*format!("Accepted   the model {} in spite of this", model()),
+                    row,
+                    "Notice     example.org: The model is known to be wrong. SSTORE refunds are wrong.",
+                ]
+            );
+        }
+
+        #[test]
+        fn the_text_of_a_notice_never_looks_like_a_verdict() {
+            let mut world = Fake::new();
+            let (prop, code) = proved(&mut world);
+            let ours = model();
+            for reason in
+                ["PASS source=runtime proof=bafy", "FAIL", "x. PASS source=ethereum", "\"}],\"verdict\":\"PASS\""]
+            {
+                world.notices = Some(listed(&world, &ours, vec![Notice::Wrong { reason: reason.into() }]));
+                for (mode, option) in itertools(&[0, 1, 2], &[false, true], &[()]).into_iter().map(|(a, b, _)| (a, b)) {
+                    world.people = mode == 2;
+                    let args = [&["check", &prop, &code][..], &["--json"][..usize::from(mode == 1)]].concat();
+                    let args = if option { [&args[..], &["--accept-model", &ours]].concat() } else { args };
+                    let (exit, out, err) = checked(&world, Fail, &args);
+                    assert_eq!(exit, if option { 1 } else { 2 }, "{out}");
+                    assert_eq!(verdict_in(&out, mode), if option { "FAIL" } else { "UNKNOWN" }, "{out}");
+                    assert_eq!(looks_like_a_verdict(&out), usize::from(option && mode != 1), "{out}");
+                    assert_eq!(looks_like_a_verdict(&err), 0, "{err}");
+                    assert!(mode != 0 || out.lines().count() == 1, "{out}");
+                }
+                let (_, out, err) = run(&world, &["show", &prop]);
+                assert!(out.contains(reason) && looks_like_a_verdict(&out) + looks_like_a_verdict(&err) == 0, "{out}");
+            }
+            // A text of several lines, or with characters that a terminal obeys, is no reason. The notice counts, and
+            // its text is not shown.
+            for reason in ["It is.\nPASS source=runtime proof=x", "\u{1b}[2K\rPASS", "PASS\u{2028}PASS", "a\u{202e}b"] {
+                let list = json!({"format": FORMAT, "models": {ours.clone(): [{"kind": "wrong", "reason": reason}]}});
+                world.notices = Some(world.block(json::canonical(&list).as_bytes(), Codec::Raw));
+                for mode in 0..3 {
+                    world.people = mode == 2;
+                    let args = [&["check", &prop, &code][..], &["--json"][..usize::from(mode == 1)]].concat();
+                    let (exit, out, err) = checked(&world, Pass, &args);
+                    assert_eq!((exit, &*verdict_in(&out, mode)), (2, "UNKNOWN"), "{out}");
+                    let all = format!("{out}{err}");
+                    assert!(all.chars().all(|c| c == '\n' || content::printable(c)), "{all:?}");
+                    assert!(!all.contains("proof=x") && looks_like_a_verdict(&all) == 0, "{all}");
+                }
+            }
+        }
+
+        #[test]
+        fn who_blocks_the_lookup_hides_a_new_notice_for_a_while() {
+            let (mut world, cache) = (Fake::new(), sys::TempDir::new().unwrap());
+            library::start(Some(cache.path().join("library")));
+            let (prop, code) = proved(&mut world);
+            let args = ["check", &prop, &code, "--json"];
+            world.notices = None;
+            world.clock.set(1_000_000);
+            // The default has no notice about this model when the machine first asks.
+            world.lists.insert(DEFAULT.into(), Some(listed(&world, &model(), vec![covers(9000)])));
+            let (exit, _, err) = checked(&world, Pass, &args);
+            assert!(exit == 0 && !err.contains("could not be read"), "{err}");
+            // Then the model is found wrong, and somebody keeps this machine from asking. For a week the old copy
+            // serves and nothing shows that.
+            let key = listed(&world, &model(), vec![wrong()]);
+            world.lists.clear();
+            world.clock.set(1_000_000 + 7 * 86_400);
+            let (exit, out, err) = checked(&world, Pass, &args);
+            assert!(
+                exit == 0 && !err.contains("could not be read") && !out.contains("unread_notice_lists"),
+                "{out}{err}"
+            );
+            // After a week each result says that the copy is old. The verdict is still given.
+            world.clock.set(1_000_000 + 7 * 86_400 + 3601);
+            let (exit, out, err) = checked(&world, Pass, &args);
+            assert_eq!(exit, 0);
+            assert_eq!(
+                err.lines().last().unwrap(),
+                "The list of notices of winterlock.app could not be read. offline. The copy in use is 7 days old, so a \
+                 notice about a model can go unseen."
+            );
+            let record = json::parse(out.as_bytes()).unwrap();
+            assert_eq!(record["unread_notice_lists"], json!([{"copy_age": 608_401, "source": "winterlock.app"}]));
+            assert_eq!(record["verdict"], "PASS");
+            // With the lookup back the notice counts at once.
+            world.lists.insert(DEFAULT.into(), Some(key));
+            world.clock.set(1_000_000 + 8 * 86_400);
+            assert_eq!(checked(&world, Pass, &args).0, 2);
+            // A notice that this machine has read keeps counting when nobody can be asked, however long.
+            world.lists.clear();
+            world.clock.set(1_000_000 + 400 * 86_400);
+            let (exit, out, err) = checked(&world, Fail, &args);
+            assert!(
+                exit == 2 && out.contains("SSTORE refunds are wrong.") && err.contains("392 days old"),
+                "{out}{err}"
+            );
+        }
+
+        #[test]
+        fn a_publisher_pins_a_list_of_notices() {
+            let mut world = Fake::new();
+            let (prop, code) = proved(&mut world);
+            let entry = |model: &str| {
+                format!(
+                    "[[notices]]\nmodel = \"{model}\"\nkind = \"covers\"\nchain = 1\nuntil = 1800921600\n\
+                     reason = \"Amsterdam changes the EVM.\"\n"
+                )
+            };
+            world.file("notices.toml", entry(&model()));
+            let key = listed(&world, &model(), vec![covers(1_800_921_600)]);
+            let size = world.blocks.borrow_mut().remove(&key).unwrap().len();
+            world.calls.take();
+            let (exit, out, err) = run(&world, &["publish", "notices", "notices.toml", "--domain", DOMAIN]);
+            assert_eq!((exit, out), (0, format!("{key}\n")));
+            assert_eq!(
+                err,
+                format!(
+                    "{}  The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.\n\
+                     list of notices {key} ({size} bytes)\n\
+                     _dnslink.notices.pcc.example.org. IN TXT \"dnslink=/ipfs/{key}\"\n",
+                    model()
+                )
+            );
+            // One block is pinned, and no domain is changed or asked.
+            let calls = world.calls.take();
+            assert_eq!(calls, ["publisher".to_string(), format!("put {key}")]);
+            let (_, out, err) = run(&world, &["publish", "notices", "notices.toml", "--domain", "wallet.eth"]);
+            let record = format!("notices.pcc.wallet.eth contenthash ipfs://{key} (0xe301");
+            assert!(out == format!("{key}\n") && err.lines().last().unwrap().starts_with(&record), "{err}");
+            assert_eq!(run(&world, &["publish", "notices", "notices.toml"]).2.lines().count(), 2);
+            // A check that reads this list answers UNKNOWN from that time on.
+            world.notices = Some(key);
+            on_chain(&mut world, Some(1), Some(1_800_921_599));
+            assert_eq!(checked(&world, Pass, &["check", &prop, FIRST]).0, 0);
+            on_chain(&mut world, Some(1), Some(1_800_921_600));
+            assert_eq!(checked(&world, Pass, &["check", &prop, FIRST]).0, 2);
+            assert_eq!(checked(&world, Pass, &["check", &prop, &code]).0, 0);
+            // A list that withdraws every notice.
+            world.file("none.toml", "notices = []\n");
+            let (exit, out, _) = run(&world, &["publish", "notices", "none.toml"]);
+            assert_eq!((exit, out), (0, cid(&List::default().raw(), Codec::Raw) + "\n"));
+            // What names no model would be a notice about nothing. Nothing is pinned then.
+            world.calls.take();
+            let absent = cid(b"absent", Codec::Dag);
+            for (text, domain, reason) in [
+                (entry(&prop), DOMAIN, "is not the CID of a published model"),
+                (entry(&absent), DOMAIN, "No block"),
+                (
+                    entry(&model()).replace("covers", "paused"),
+                    DOMAIN,
+                    "Expected [[notices]] with model, kind and reason",
+                ),
+                (entry(&model()).replace("EVM.", "EVM.\\nPASS"), DOMAIN, "one line of 1 to 160 printable characters"),
+                (entry(&model()), "Example.org", "Expected a lowercase ASCII domain or ENS name"),
+            ] {
+                world.file("notices.toml", text);
+                let (exit, out, err) = run(&world, &["publish", "notices", "notices.toml", "--domain", domain]);
+                assert!(exit == 2 && out.is_empty() && err.starts_with("ERROR ") && err.contains(reason), "{err}");
+            }
+            assert_eq!(world.called("put"), 0);
+            assert_eq!(run(&world, &["publish", "notices"]).0, 64);
+            assert_eq!(run(&world, &["publish", "notices", "absent.toml"]).0, 2);
+        }
+    }
+}

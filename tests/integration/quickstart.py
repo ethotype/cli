@@ -24,7 +24,8 @@ def run(work):
     copy = work / "right-to-exit"
     if save_copy(copy, "right-to-exit", (EXAMPLE / "RightToExit.expr").read_bytes()) != PROPERTY:
         sys.exit("The rule in RightToExit.expr has another CID.")
-    env = dict(os.environ, XDG_CACHE_HOME=str(work / "cache"))  # Do not list this copy in ethotype list later.
+    # Do not list this copy in ethotype list later, and ask no domain for notices about the model.
+    env = dict(os.environ, XDG_CACHE_HOME=str(work / "cache"), ETHOTYPE_NOTICES="none")
     for name, expected, explanation in CASES:
         runtime, proof = ROOT / f"tests/contracts/runtime/{name}.hex", EXAMPLE / f"{name}.zlib"
         print(f"Checking {name} with Lean...", flush=True)

@@ -223,12 +223,21 @@ fn compile(here: &Path, sources: &Sources, own: Option<&Path>, quiet: bool) -> R
         }
         None => None,
     };
-    let model = own.as_ref().map(|source| Own { source, definitions: &definitions });
+    let export = models::Export { path: &definitions, encoding: models::Encoding::V0 };
+    let model = own.as_ref().map(|source| Own { source, definitions: export, libraries: &[] });
     let mut terms = Terms::new();
     for (name, source) in sources.iter().filter(|(name, _)| !name.contains('.')) {
         let [filename, _, names @ ..] = &source[..] else { continue };
         let path = std::path::absolute(here.join(filename))?;
         let found = compiled(filename, quiet, |log, limit| export::author(&path, names, model, log, limit))?;
+        // Nobody could prove such a rule from here. The proof names a library, for the types as its author has them,
+        // and a library rests on a model in several parts.
+        need!(
+            !inputs::typed(&found.table),
+            "{filename} declares a type that the rule brings with it. A proof of such a rule needs a library, and a \
+             library needs a model in several parts, which ethotype.toml cannot name yet. Declare the type in the \
+             file of your model, or write the rule with ethotype lean-export --author on a model in several parts"
+        );
         let rule = match &block {
             Some(block) if found.own => models::pin(found.table, vec![block.clone()])?,
             _ => Rule::plain(found.table),
@@ -345,7 +354,7 @@ fn restore(raw: &[u8], sources: &Sources, own: Option<&Path>) -> Result<(String,
 pub fn current() -> Result<Terms> {
     match read() {
         Err(err) if err.kind == Kind::Outdated => {
-            toolchain::require()?;
+            toolchain::FIRST.require()?;
             progress("Building the rules in ethotype.toml…");
             build(true)?;
             read()

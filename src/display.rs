@@ -8,6 +8,8 @@ use crate::{
     inputs, json, lean_source,
     library::Overview,
     models::Rule,
+    notices::Report,
+    toolchain::{FIRST, LARGE},
     uint::U256,
     world::World,
 };
@@ -16,15 +18,16 @@ use std::{fmt::Write, path::Path};
 
 /// ethotype --version. The digest covers every file that decides about a verdict.
 pub fn version() -> String {
-    let pin = lean_source!("lean-toolchain");
-    let files: [&[u8]; 13] = [
+    let pins = [FIRST.pin(), LARGE.pin()];
+    let files: [&[u8]; 14] = [
         include_bytes!("verifier.rs"),
         include_bytes!("lean/check.rs"),
         include_bytes!("models.rs"),
         include_bytes!("identity.rs"),
         include_bytes!("composition.rs"),
         include_bytes!("inputs.rs"),
-        pin,
+        pins[0].as_bytes(),
+        pins[1].as_bytes(),
         lean_source!("Bytecode.lean"),
         lean_source!("ExitModel.lean"),
         lean_source!("Verify.lean"),
@@ -33,7 +36,7 @@ pub fn version() -> String {
         lean_source!("Predicate.lean"),
     ];
     let digest = hex(&sha256(&files.map(sha256).concat()));
-    format!("Ethotype {VERSION} (checker {}, {})", &digest[..12], String::from_utf8_lossy(pin).trim())
+    format!("Ethotype {VERSION} (checker {}, {}, {} for models in several parts)", &digest[..12], pins[0], pins[1])
 }
 
 /// Text from a catalog, a file or a service must never look like a verdict. Move such a line by a space.
@@ -131,6 +134,8 @@ pub struct Record {
     pub components: Vec<String>,
     pub codes: Vec<String>,
     pub observed: Option<Observations>,
+    /// The notices about the model of the rule, and the lists of notices that could not be read.
+    pub notices: Option<Report>,
 }
 
 #[derive(Debug)]
@@ -182,6 +187,9 @@ impl Record {
             record["components"] = json!(self.components);
             record["codes"] = json!(self.codes);
         }
+        if let Some(report) = &self.notices {
+            report.json(&mut record);
+        }
         json::canonical(&record)
     }
 
@@ -212,6 +220,7 @@ impl Record {
             rows.push(("Code", format!("sha256 {}", observed.runtime)));
         }
         rows.extend(self.proof.iter().map(|proof| ("Proof", proof.clone())));
+        rows.extend(self.notices.iter().flat_map(Report::rows));
         let rows: Vec<_> = rows.iter().map(|(name, value)| format!("{name:<9}  {}", harmless(value))).collect();
         out + &rows.join("\n")
     }
@@ -247,10 +256,17 @@ pub fn library_overview(data: &Overview) -> String {
         }
         lines.push(String::new());
     }
+    if data.catalogs.is_empty() {
+        // No catalog comes with the program. The domain is only an example.
+        lines.push(
+            "No known catalogs. Read one with ethotype list DOMAIN, for example ethotype list winterlock.app.".into(),
+        );
+        return lines.join("\n");
+    }
     lines.push("Known catalogs  ·  offline view".into());
-    for (domain, known) in &data.catalogs {
-        lines.push(format!("  {domain}  ({})", known.source));
-        lines.extend(known.properties.keys().map(|label| format!("    {domain}/{label}")));
+    for (domain, properties) in &data.catalogs {
+        lines.push(format!("  {domain}  (cached)"));
+        lines.extend(properties.keys().map(|label| format!("    {domain}/{label}")));
     }
     lines.push("\nRefresh a catalog with ethotype list DOMAIN. Read a rule with ethotype show DOMAIN/NAME.".into());
     lines.join("\n")
@@ -371,6 +387,12 @@ mod tests {
             listing(&known, None, false)
                 .ends_with("\n\nUse ethotype list --all for known catalogs and fetched copies.")
         );
+        let data = Overview { catalogs: BTreeMap::from([("a.b".to_string(), known.entries)]), fetched: vec![] };
+        let text = library_overview(&data);
+        assert!(
+            text.starts_with("Known catalogs  ·  offline view\n  a.b  (cached)\n    a.b/a\n    a.b/long\n\n"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -378,6 +400,10 @@ mod tests {
         let text = version();
         let digest = text.split_once("(checker ").unwrap().1.split(',').next().unwrap();
         assert!(digest.len() == 12 && digest.bytes().all(|c| c.is_ascii_hexdigit()), "{text}");
-        assert!(text.starts_with(&format!("Ethotype {VERSION} (")) && text.ends_with(')') && text.contains("lean4"));
+        assert!(text.starts_with(&format!("Ethotype {VERSION} (")) && text.ends_with(')'));
+        assert!(
+            text.contains(", leanprover/lean4:v4.36.0, ") && text.contains(", leanprover/lean4:v4.37.1 for "),
+            "{text}"
+        );
     }
 }

@@ -12,7 +12,7 @@ You need [Node.js](https://nodejs.org/) 18 or later, on Linux or macOS. On Windo
 npm install -g ethotype
 ```
 
-The first check also installs the pinned version of Lean, once. That is a download of about 600 MB, and 1.2 GB on disk. [More about installation](docs/install.md)
+The first check also installs the pinned version of Lean, once. That is a download of about 600 MB, and 1.2 GB on disk. Rules on a large model need a second version, which the first check of such a rule installs. [More about installation](docs/install.md)
 
 ## Check a contract
 
@@ -31,11 +31,11 @@ For a contract that is not on a chain, give a file with its runtime bytecode as 
 |---|---|---|
 | PASS | The rule holds. This is proved. | 0 |
 | FAIL | The rule does not hold. This is proved too. | 1 |
-| UNKNOWN | No valid proof either way. Never treat this as a pass. | 2 |
+| UNKNOWN | No valid proof either way, or a [notice](docs/notices.md) against the model of the rule. Never treat this as a pass. | 2 |
 
 If the command line is wrong, nothing is checked. A check of a file that does not exist, for example, says so and ends with 64. Only 0 means that the rule holds.
 
-A PASS covers that rule, for those bytes, in the rule's own model of the EVM. [What you still have to trust](docs/assumptions.md)
+A PASS covers that rule, for those bytes, in the rule's own model of the EVM. If the publisher of the catalog or winterlock.app says that this model is wrong, or that the chain has moved past it, the answer is UNKNOWN. [What you still have to trust](docs/assumptions.md)
 
 ## Prove your own contract
 

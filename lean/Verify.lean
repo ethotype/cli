@@ -11,8 +11,14 @@ elab "keepImports%" : term => do
   imported.set (← getEnv).importEnv?
   return mkConst ``Unit.unit
 
-private def codeTerm (code : Demo.Code) :=
+private def codeTerm (code : Runtime) :=
   mkApp2 (mkConst `Demo.Code.mk) (mkRawNatLit code.size) (mkRawNatLit code.bytes)
+
+-- `PrettyPrinter.ppExprLegacy` of Lean 4.36.0 for a closed term. Lean 4.37.1 has it no more.
+private def printed (env : Environment) (opts : Options) (e : Expr) : IO Format :=
+  Prod.fst <$> ((withOptions (fun _ => opts) <| PrettyPrinter.ppExpr e).run' {} {}).toIO
+    { fileName := "<PrettyPrinter>", fileMap := default }
+    { env := env }
 
 private structure Evidence where
   sign : String
@@ -20,17 +26,31 @@ private structure Evidence where
   terms : Array Expr
   proof : Expr
 
-private def readEvidence (path : String) (code : Demo.Code) (digest : String)
-    (linked := false) : IO Evidence := do
+-- `subject` is what the row `r` of the table stands for, if it is not the bytes as one number.
+-- `library` is the CID of the uppermost library that was loaded for this proof. A proof-v3 names it after the
+-- contract, and only such a proof is checked with a library.
+private def readEvidence (path : String) (code : Runtime) (digest : String)
+    (linked := false) (subject : Option Expr := none) (library : Option String := none) : IO Evidence := do
   let (header, rows) ← readTable path proofBytes
-  -- Each of up to eight references adds a selector and a predicate CID.
-  unless header.utf8ByteSize ≤ (if linked then 714 else 90) do
+  -- Each of up to eight references adds a selector and a predicate CID. The CID of a library has 59 characters.
+  unless header.utf8ByteSize ≤ (if linked then 714 else if header.startsWith "proof-v3 " then 150 else 90) do
     throw <| IO.userError "invalid proof header"
-  let "proof-v2" :: sign :: size :: hash :: extra := header.splitOn " "
+  let version :: sign :: size :: hash :: rest := header.splitOn " "
     | throw <| IO.userError "invalid proof header"
+  let extra ← match version, rest, library with
+    | "proof-v2", extra, none => pure extra
+    | "proof-v2", _, some _ => throw <| IO.userError "A proof-v2 names no library, so none is loaded for it"
+    | "proof-v3", named :: extra, some loaded =>
+      unless named == loaded do throw <| IO.userError s!"The proof names the library {named}, and {loaded} was loaded"
+      pure extra
+    | "proof-v3", _, _ =>
+      throw <| IO.userError <| if linked then "A proof-v3 cannot be a linked proof or a part of one yet"
+        else "A proof-v3 names a library, and none was loaded"
+    | _, _, _ => throw <| IO.userError "invalid proof header"
   unless size == toString code.size && hash == digest do
     throw <| IO.userError "invalid proof header"
-  let some terms := decode rows (some code.bytes) proofRows | throw <| IO.userError "invalid expression table"
+  let some terms := decode rows (some (subject.getD (mkRawNatLit code.bytes))) proofRows
+    | throw <| IO.userError "invalid expression table"
   let some proof := terms.back? | throw <| IO.userError "missing proof"
   return ⟨sign, extra, terms, proof⟩
 
@@ -66,15 +86,57 @@ private def evaluateInputs (base : Kernel.Environment) (evaluator : Expr) (count
       return label
   throw <| IO.userError "evaluator did not reduce to a Boolean"
 
-private def verify (base : Kernel.Environment) (args : List String) : IO Unit := do
+/- What a proof has to prove about this contract, apart from an evaluator that it brings along: the rule, applied
+   to the contract. The kernel checks it on the model alone, with the types that the rule brings, before any
+   library is read. A library declares only names that are new, so it gives no name of the model a meaning. A type
+   that the rule brings can be in a library too, and only as the same type, see `meet`. So no library gives a name
+   in the statement a meaning. The few names that the checker writes around the statement are in the model or
+   its base as well. -/
+private def fixStatement (model : Kernel.Environment) (policy : Expr) (count : Nat) : IO Unit := do
+  let decl := Declaration.defnDecl {
+    name := `_pcc.statement, levelParams := [], type := bindInputs count (mkSort .zero),
+    value := policy, hints := .abbrev, safety := .safe }
+  -- On a thread of its own, so that the proof has the budget that it has without a library.
+  let checking ← IO.asTask (prio := .dedicated) do
+    return (model.addDeclCore 5000000 8192 decl none).toOption.isSome
+  unless (← IO.ofExcept (← IO.wait checking)) do
+    throw <| IO.userError "kernel rejected the statement about this contract"
+  for n in [`Not, `Iff, `Eq, `Eq.refl, `Bool, `Bool.true, `Bool.false, `Nat] do
+    unless (model.find? n).isSome do throw <| IO.userError s!"The model and its base lack {n}"
+
+/-- The libraries of a proof-v3, from the lowest one upwards, the model in several parts that they are loaded on,
+    and the checker's own environment. -/
+private structure Shelf where
+  libraries : List Model.Library := []
+  model : Option Model.Stack := none
+  ours : Kernel.Environment
+
+/-- The model with the libraries on it. The kernel replays each one on a thread of its own, unless an earlier
+    check kept it as a module, see `Model.Stack.shelve`. -/
+private def Shelf.load (shelf : Shelf) : IO Kernel.Environment := do
+  let some model := shelf.model | throw <| IO.userError "A library needs a model in several parts"
+  return (← shelf.libraries.foldlM (init := model) (Model.Stack.shelve shelf.ours)).env
+
+private def verify (base : Kernel.Environment) (shelf : Shelf) (args : List String) : IO Unit := do
   let action :: predicate :: runtime :: digest :: path :: values := args
     | throw <| IO.userError "expected predicate, runtime, digest, proof and inputs"
   unless action == "verify" || action == "validate" || action == "prepare" do throw <| IO.userError "invalid operation"
-  let (rule, inputs) ← readPredicate base predicate
+  let read ← readRule base predicate
+  let (rule, inputs) := (read.term, read.inputs)
   if inputs.codes > 0 then throw <| IO.userError "code:SLOT requires link verification"
-  let code ← readRuntime runtime
-  let data ← readEvidence path code digest
-  let policy := mkApp rule (codeTerm code)
+  let code ← readRuntime runtime (empty := inputs.bytes)
+  -- A rule about plain bytes gets them as one closed term, and its proof names that term with `r`.
+  let subject := if inputs.bytes then some (bytesTerm code) else none
+  let data ← readEvidence path code digest (subject := subject) (library := shelf.libraries.getLast?.map (·.cid))
+  let policy := mkApp rule (subject.getD (codeTerm code))
+  -- The rule and the statement are fixed on the model and the types that the rule brings. Only now the libraries
+  -- are read, on the model alone, and the types of the rule meet those of the libraries. The proof is checked
+  -- with all of that. A proof-v2 has no library and is checked on what the rule was read on, as before.
+  let model := read.env
+  let base ← if shelf.libraries.isEmpty then pure model else do
+    if action == "prepare" then throw <| IO.userError "A proof-v3 cannot be prepared yet"
+    fixStatement model policy inputs.count
+    meet (← shelf.load) read
   if inputs.count == 0 then
     unless action != "prepare" && data.extra.isEmpty && values.isEmpty && (data.sign == "PASS" || data.sign == "FAIL") do
       throw <| IO.userError "unexpected inputs or proof type"
@@ -111,7 +173,7 @@ private def linkInfo (base : Kernel.Environment) (inputs : Inputs) (data : Evide
 
 -- Publishing checks only the general theorem. No observed subject is required.
 private def validateLink (base : Kernel.Environment) (file : String → String) : IO Unit := do
-  let (rule, inputs) ← readPredicate base (file "predicate.expr")
+  let (rule, inputs) ← readLinked base (file "predicate.expr")
   let code ← readRuntime (file "runtime.hex")
   let data ← readEvidence (file "evidence.pcc") code (← readDigest (file "digest")) true
   let (evaluator, refs) ← linkInfo base inputs data
@@ -144,7 +206,7 @@ private def readGraph (path : String) : IO (List Node) := do
   return nodes
 
 private structure Subject where
-  code : Demo.Code
+  code : Runtime
   digest : String
   term : Expr
 
@@ -187,7 +249,7 @@ private def checkGraph (base : Kernel.Environment) (file : String → String) : 
   let mut derived := base
   let mut result := none
   for node in nodes, i in [0:nodes.length] do
-    let (rule, inputs) ← readPredicate base (file s!"n{i}.expr")
+    let (rule, inputs) ← readLinked base (file s!"n{i}.expr")
     unless node.subjects.length == inputs.codes + 1 do
       throw <| IO.userError "wrong number of subject codes"
     if i + 1 < nodes.length && inputs.count > 0 then
@@ -222,7 +284,8 @@ private def verifyLink (base : Kernel.Environment) (dir : String) (validate : Bo
   if validate then validateLink base file else checkGraph base file
 
 -- Whether an installed model or the rule's own one defines this name.
--- Definitions that a rule brings along are the only ones without a module.
+-- Definitions that a rule brings along are the only ones without a module, or they are in the module that an
+-- earlier check kept of them, which is then one of `models`.
 private def belongs (env : Environment) (name : Name) (models : List Name) : Bool :=
   match env.getModuleIdxFor? name with
   | some i => env.header.moduleNames[i]?.any models.contains
@@ -236,16 +299,16 @@ private def invisible (c : Char) : Bool :=
 
 -- Display only. Expand one application of a definition supplied by the
 -- installed model, without unfolding arbitrary Lean library internals.
-private def expandModel? (env : Environment) (model : Name) (rule : Expr) : Option Expr := do
+private def expandModel? (env : Environment) (models : List Name) (rule : Expr) : Option Expr := do
   let .lam binder type body info := rule | none
   let .const name [] := body.getAppFn | none
-  guard (belongs env name [model])
+  guard (belongs env name models)
   let some (.defnInfo decl) := env.find? name | none
   return Expr.lam binder type (decl.value.beta body.getAppArgs) info
 
 -- Look up a declaration directly. Never parse the supplied name as Lean code.
-private def modelDefinition? (env : Environment) (name : Name) : Option DefinitionVal := do
-  guard (belongs env name [`Bytecode, `ExitModel])
+private def modelDefinition? (env : Environment) (name : Name) (kept : List Name) : Option DefinitionVal := do
+  guard (belongs env name ([`Bytecode, `ExitModel] ++ kept))
   let some (.defnInfo decl) := env.find? name | none
   return decl
 
@@ -286,25 +349,32 @@ where
     | .app f x => plain f && (plain x || f.getAppFn.constName?.any usual.contains && (x matches .lit _ | .bvar _))
     | _ => false
 
-private def inspectPredicate (env : Environment) (model : Name) (path : String)
+-- `kept` are the modules of a model that came as data, if it has any.
+private def inspectPredicate (env : Environment) (model : Name) (kept : List Name) (path : String)
     (requested : Option Name) : IO Unit := do
-  let (predicate, _) ← readPredicate env.toKernelEnv path
-  let rule := match predicate with
+  let read ← readRule env.toKernelEnv path
+  -- The types that the rule brings are shown with it, so the printer knows them too.
+  let env := if read.brought.isEmpty then env else Environment.ofKernelEnv read.env
+  let rule := match read.term with
     | .lam _ type body info => Expr.lam `code type body info
     | e => e
   let opts := (default : Options).setBool `pp.funBinderTypes true |>.setBool `pp.privateNames true
     |>.setBool `pp.deepTerms true |>.setBool `pp.proofs true |>.set `pp.maxSteps 1000000
   let explicit := opts.setBool `pp.explicit true |>.setBool `pp.notation false |>.setBool `pp.fieldNotation false
   let render := fun (e : Expr) => do
-    let text := (← PrettyPrinter.ppExprLegacy env {} {} opts e).pretty 90
+    let text := (← printed env opts e).pretty 90
     unless hides env e do return text
     return text ++ "\n\n-- The same with everything that the notation above leaves out\n"
-      ++ (← PrettyPrinter.ppExprLegacy env {} {} explicit e).pretty 90
+      ++ (← printed env explicit e).pretty 90
   let mut text ← render rule
-  if let some expanded := expandModel? env model rule then
+  for (types, _) in read.brought do
+    for type in types.types do
+      text := text ++ s!"\n\n-- A type that the rule brings, with {types.params} parameters\n{type.name} : {← render type.type}"
+      for ctor in type.ctors do text := text ++ s!"\n{ctor.name} : {← render ctor.type}"
+  if let some expanded := expandModel? env (model :: kept) rule then
     text := text ++ "\n\n-- Unfolding the model definition\n" ++ (← render expanded)
   if let some name := requested then
-    let some decl := modelDefinition? env name
+    let some decl := modelDefinition? env name kept
       | throw <| IO.userError "expected an installed model definition"
     let type ← render decl.type
     let body ← render decl.value
@@ -315,9 +385,7 @@ private def inspectPredicate (env : Environment) (model : Name) (path : String)
   IO.println text
 
 def main (args : List String) : IO Unit := do
-  let (definitions, args) := match args with
-    | "--model" :: path :: rest => (some path, rest)
-    | _ => (none, args)
+  let (definitions, args) ← Model.Source.take args
   let label :: rest := args | throw <| IO.userError "missing model"
   let model ← match label with
     | "Bytecode" => pure `Bytecode
@@ -327,18 +395,35 @@ def main (args : List String) : IO Unit := do
   -- `audit` relies on this. Only the verifier itself may add anything to the model.
   unless env.header.moduleNames.toList.dropWhile (· != model) == model :: verifierModules do
     throw <| IO.userError "unexpected modules beside the model"
-  let env ← match definitions with
-    | some path =>
-      let (loaded, declared) ← Model.load env.toKernelEnv path
+  let ours := env.toKernelEnv
+  let (env, stack) ← match definitions with
+    | some source =>
       let some predicate := rest[1]? | throw <| IO.userError "missing predicate"
-      Model.covers declared predicate
-      pure <| Environment.ofKernelEnv loaded
-    | none => pure env
+      if source.large.isSome then
+        -- The kernel gets the base and the model, and nothing of what this program has imported.
+        let (stack, declared, base) ← Model.Stack.model ours source
+        Model.covers declared predicate (some base)
+        pure (Environment.ofKernelEnv stack.env, some stack)
+      else
+        let (loaded, declared) ← Model.load env.toKernelEnv source.path
+        Model.covers declared predicate
+        -- The checker itself writes the bytes of a contract for such a rule. The model declares that too.
+        if (← inputShape (← readTable predicate).1).bytes then
+          if let some n := bytesNames.find? (!declared.contains ·) then
+            throw <| IO.userError <| s!"The rule takes plain bytes, but its model does not declare {n}. " ++
+              "Use ByteArray in a definition of the model file too"
+        pure (Environment.ofKernelEnv loaded, none)
+    | none => pure (env, none)
   let base := env.toKernelEnv
+  -- A library belongs to a proof. A rule is read, checked and shown without one.
+  let shelf : Shelf := { libraries := (definitions.map (·.libraries)).getD [], model := stack, ours }
+  if !shelf.libraries.isEmpty && rest.head? == some "inspect" then
+    throw <| IO.userError "A rule is shown without a library"
+  let kept := ((stack.bind (·.modules)).getD #[]).toList
   match rest with
-  | ["inspect", path] => inspectPredicate env model path none
-  | ["inspect", path, name] => inspectPredicate env model path (some name.toName)
+  | ["inspect", path] => inspectPredicate env model kept path none
+  | ["inspect", path, name] => inspectPredicate env model kept path (some name.toName)
   | ["link-validate", dir] | ["link-check", dir] =>
     unless model == `Bytecode && definitions.isNone do throw <| IO.userError "link requires Bytecode model"
     verifyLink base dir (rest.head? == some "link-validate")
-  | _ => verify base rest
+  | _ => verify base shelf rest

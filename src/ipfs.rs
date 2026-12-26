@@ -93,18 +93,25 @@ fn put_with(data: &[u8], codec: Codec, kubo: Kubo) -> Result<String> {
 /// Read one raw or DAG-CBOR block and check it against its CID.
 pub fn get(key: &str, limit: usize) -> Result<Vec<u8>> {
     let gateway = |codec, limit| Ok(gateway::read(key, Some(codec), limit)?.0);
-    get_with(key, limit, if use_kubo() { None } else { Some(&gateway) }, &kubo).map_err(ours)
+    let folder = |codec, limit| gateway::given(key, codec, limit);
+    get_with(key, limit, &folder, if use_kubo() { None } else { Some(&gateway) }, &kubo).map_err(ours)
 }
 
-/// Asks the public gateways for one block of this codec and size.
+/// Asks the folder of ETHOTYPE_BLOCKS and then the public gateways for one block of this codec and size.
 type Gateway<'a> = &'a dyn Fn(Codec, usize) -> Result<Vec<u8>>;
+/// Looks for such a block in that folder alone.
+type Folder<'a> = &'a dyn Fn(Codec, usize) -> Result<Option<Vec<u8>>>;
 
-fn get_with(key: &str, limit: usize, gateway: Option<Gateway>, kubo: Kubo) -> Result<Vec<u8>> {
+fn get_with(key: &str, limit: usize, folder: Folder, gateway: Option<Gateway>, kubo: Kubo) -> Result<Vec<u8>> {
     let codec = if valid(key, Codec::Dag) { Codec::Dag } else { Codec::Raw };
     need!(valid(key, codec), "Expected a raw or DAG-CBOR CIDv1 with a SHA-256 digest");
     let limit = limit.min(MAX_BLOCK);
     if let Some(gateway) = gateway {
         return gateway(codec, limit);
+    }
+    // A node is asked after the folder too.
+    if let Some(data) = folder(codec, limit)? {
+        return Ok(data);
     }
     // Read a single Bitswap block. Never traverse a caller-supplied UnixFS tree.
     let data = kubo(&["block", "get", key], b"", 75)?;
@@ -241,8 +248,9 @@ fn lock(folder: &Path, name: &str) -> Result<std::fs::File> {
     open().map_err(|err| Error::file(&path, err))
 }
 
-/// The user's choice, then the catalog in use. Other known catalogs only help without a choice.
-fn indexes(chosen: Option<String>, named: &[String], known: &[String]) -> Result<Vec<String>> {
+/// The indexes that a search asks, in this order. The user's choice, then the catalog in use. Other known catalogs
+/// only help without a choice.
+pub fn indexes(chosen: Option<String>, named: &[String], known: &[String]) -> Result<Vec<String>> {
     let (first, rest, limit) = match &chosen {
         None => (named.to_vec(), known, MAX_INDEXES),
         Some(chosen) => (chosen.split(',').map(String::from).collect(), named, usize::MAX),
@@ -272,6 +280,11 @@ fn lookup(source: &str, key: &str, kubo: Kubo) -> Result<Option<String>> {
     Ok(path.strip_prefix("/ipfs/").filter(|proof| valid(proof, Codec::Raw)).map(String::from))
 }
 
+/// The indexes that discover asks. No index comes with the program, so without one it finds nothing.
+pub fn sources(named: &[String], known: &[String]) -> Result<Vec<String>> {
+    indexes(sys::setting("INDEXES"), named, known).map_err(ours)
+}
+
 /// Proof CIDs from the indexes, one after the other, until visit returns false. Only the verifier accepts a proof.
 /// named: indexes of the catalog in use. known: those of other known catalogs.
 pub fn discover(
@@ -282,7 +295,7 @@ pub fn discover(
     visit: &mut dyn FnMut(String) -> Result<bool>,
 ) -> Result {
     let key = marker(property_cid, runtime_sha256).map_err(ours)?;
-    let sources = indexes(sys::setting("INDEXES"), named, known).map_err(ours)?;
+    let sources = sources(named, known)?;
     if use_kubo() {
         return each(&sources, &|source| lookup(source, &key, &kubo), true, visit);
     }
@@ -369,9 +382,10 @@ mod tests {
     fn one_block() {
         let key = cid(b"helloworld", Codec::Raw);
         assert_eq!(key, "bafkreietnimfzkvcm25zzpuyd2pals3yzvzswczsqdvzirasxnxy7dyhv4");
+        let nothing = |_, _| Ok(None);
         let get = |answer: &str, key: &str, limit| {
             let kubo = Fake::new(&[answer]);
-            (get_with(key, limit, None, &|a, b, c| kubo.answer(a, b, c)).is_ok(), kubo.commands())
+            (get_with(key, limit, &nothing, None, &|a, b, c| kubo.answer(a, b, c)).is_ok(), kubo.commands())
         };
         assert_eq!(get("helloworld", &key, 10), (true, vec![format!("75s block get {key}")]));
         for (answer, limit) in [("other", 10), ("helloworld", 9), ("helloworldx", 99)] {
@@ -382,9 +396,22 @@ mod tests {
         }
         // Without a node only the gateways are asked, with the smaller limit.
         let gateway = |codec, limit| Ok(format!("{codec:?} {limit}").into_bytes());
-        let ask = |key: &str, limit| get_with(key, limit, Some(&gateway), &|_, _, _| panic!("Kubo was asked")).unwrap();
+        fn unasked(_: &[&str], _: &[u8], _: u64) -> Result<Vec<u8>> {
+            panic!("Kubo was asked")
+        }
+        let ask = |key: &str, limit| get_with(key, limit, &|_, _| panic!("twice"), Some(&gateway), &unasked).unwrap();
         assert_eq!(ask(&key, 7), b"Raw 7");
         assert_eq!(ask(&rule(), usize::MAX), b"Dag 1048576");
+        // A folder of blocks comes before the node, with the same limit. The node gets what the folder lacks.
+        let folder = |codec, limit| Ok((limit >= 10).then(|| format!("{codec:?} {limit}").into_bytes()));
+        assert_eq!(get_with(&key, 10, &folder, None, &unasked).unwrap(), b"Raw 10");
+        assert_eq!(get_with(&rule(), usize::MAX, &folder, None, &unasked).unwrap(), b"Dag 1048576");
+        let kubo = Fake::new(&["helloworld"]);
+        assert!(get_with(&key, 9, &folder, None, &|a, b, c| kubo.answer(a, b, c)).is_err());
+        assert_eq!(kubo.commands(), [format!("75s block get {key}")]);
+        // A setting that names no folder ends the read.
+        let wrong = |_, _| Err(invalid!("ETHOTYPE_BLOCKS must name a folder"));
+        assert!(get_with(&key, 10, &wrong, None, &unasked).unwrap_err().text.starts_with("ETHOTYPE_BLOCKS"));
     }
 
     #[test]

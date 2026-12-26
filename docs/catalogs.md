@@ -20,7 +20,7 @@ catalog=bafkreifpo3nhnatix5tr2fu377wr3qdxdg7hx7xvtjnevkisxb6vo5nodu
 ethotype list "$catalog"
 ```
 
-This snapshot is a plain list of names. Its successor also carries descriptions and the proof index. With Kubo running and `IPFS_PATH` set, this command publishes it and prints the DNSLink record.
+This snapshot is a plain list of names. Its successor also carries descriptions and the proof index. So a check through this snapshot finds a proof only after you have read the current catalog, or with [the index](ipfs.md#mirror-the-winterlock-examples) in `ETHOTYPE_INDEXES`. With Kubo running and `IPFS_PATH` set, this command publishes it and prints the DNSLink record.
 
 ```sh
 ethotype publish catalog catalogs/winterlock.app.toml --domain winterlock.app
@@ -69,11 +69,21 @@ details = "What the rule covers, what it assumes and what it leaves out."
 
 In an author project, write `file = "RightToExit.lean"` instead of `cid`. Phrase the summary as a question that PASS answers with yes. A FAIL prints the text in `fail`. It must be true for every contract that breaks the rule, including bytecode that your definitions don't cover. `ethotype list` and `ethotype show` print these texts with the name of the catalog they came from. They are the publisher's words. Nobody proves that they match the rule, so read the Lean definition before you rely on it. [johba37.eth.toml](../catalogs/johba37.eth.toml) is a complete example.
 
+## Warn about a model
+
+A rule keeps its model for good. If you find the model wrong, or the chain moves past the forks that it describes, publish a [list of notices](notices.md#publish-a-list) beside the catalog. Every check of a rule from your catalog then answers UNKNOWN where a notice speaks against the model.
+
+```sh
+ethotype publish notices notices.toml --domain example.org
+```
+
+The record is the DNSLink at `_dnslink.notices.pcc.example.org.`, or the contenthash on `notices.pcc.wallet.eth`.
+
 ## Use a short name
 
 Use the full name printed by `ethotype list winterlock.app` from any directory. To [save the property](saving.md) for offline inspection, run `ethotype fetch winterlock.app/right-to-exit`. This creates a new directory. Inside it, use `ethotype show right-to-exit`.
 
-To use a short name, save the property CID in the current directory’s `ethotype.toml`. This keeps the same rule even if the publisher changes the catalog.
+To use a short name, save the property CID in the current directory’s `ethotype.toml`. This keeps the same rule even if the publisher changes the catalog. A check that finds no proof with the proof indexes it knows reads that catalog once more, only to learn where the proofs are.
 
 ```sh
 ethotype add winterlock.app/right-to-exit
@@ -100,7 +110,7 @@ ethotype show account-exit
 ethotype outdated
 ```
 
-Updates require the new property CID you reviewed. Run `ethotype update example.org/account-exit --expect "$reviewed_cid"`. A removed listing leaves the saved choice intact. Commit the file with the wallet. Saving a CID fixes the choice of rule. Availability still depends on IPFS.
+Updates require the new property CID you reviewed. Run `ethotype update example.org/account-exit --expect "$reviewed_cid"`. A removed listing leaves the saved choice intact. Commit the file with the wallet. Saving a CID fixes the choice of rule. Availability still depends on IPFS. The file does not say where the proofs are. Ethotype remembers that from the catalog, on the machine that read it. On another machine, a check that finds no proof asks the catalog that the entry names as its `source`, also when `ETHOTYPE_INDEXES` is set or another index cannot be read. For an entry that is only a CID, run `ethotype list example.org` once or set `ETHOTYPE_INDEXES`.
 
 ## Use the same proof across catalogs
 
@@ -128,6 +138,7 @@ A whole-catalog check reads deployed code once and uses the same block hash for 
 - The local file for saved choices is [TOML](https://toml.io/) and allows 256 KiB including comments and tracking metadata. Use a separate directory for an author project. Each value in `[properties]` is a CID string or a tracked entry like `account-exit = { cid = "<CID>", source = "example.org" }`. The source stays local. Names, CIDs, descriptions and indexes are published. Publication and adoption currently support the installed [Lean bytecode model](assumptions.md).
 - DNS uses BIND [delv](https://bind9.readthedocs.io/en/latest/manpages.html#delv-dns-lookup-and-validation-utility), or [a built-in validator](../src/dnssec.rs) where delv is missing or gives no verified answer, as on macOS, with one direct TXT DNSLink. The built-in validator follows signatures from the root keys. It supports RSA with SHA-256 or SHA-512 and ECDSA with P-256 or P-384, and refuses wildcards and everything else. It cannot prove that a domain is unsigned, so browsing unsigned records needs delv. Unsigned records are available for `list`, `show` and `fetch` with a warning. Checking, publishing proofs by name and tracking require DNSSEC. If the system resolver gives no verifiable answer, Ethotype asks 1.1.1.1 once and validates that answer locally too. Set `ETHOTYPE_DNS_SERVER` to use only a resolver of your choice. If nothing validates, resolution stops.
 - ENS uses the [Universal Resolver](https://docs.ens.domains/resolvers/universal/) on Ethereum mainnet, through `ENS_RPC_URL`, else `ETH_RPC_URL` if that is mainnet, else a [public service](install.md#online-checks). The service is trusted for the answer. This client handles onchain responses for lowercase ASCII names. It does not follow offchain gateway requests.
+- A domain can also publish a [list of notices](notices.md) about models, which takes verdicts away and never gives one. The list of a domain counts for the rules that are read through its catalog, and for the choices that were saved from it.
 - A domain can change the catalog. For wallet releases use reviewed local pins or a known snapshot. A name alone gives no proof of compliance. The verifier still checks the exact property and runtime using Lean.
 
 ## Run it locally

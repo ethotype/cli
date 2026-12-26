@@ -311,7 +311,8 @@ def trial(image=None):
             for name, status, verdict in (("ImmediateExit", 0, "PASS"), ("VendorVeto", 1, "FAIL"), ("Backdoor", 2, "UNKNOWN")):
                 run(status, f"\n{verdict} ", "ethotype", "check", "winterlock.app/right-to-exit",
                     str(ROOT / f"tests/contracts/runtime/{name}.hex"))
-            run(0, "Ethotype is ready", "ethotype", "setup")
+            # This also installs the Lean for models in several parts. The tests that follow in GitHub's run need it.
+            run(0, "Ethotype is ready", "ethotype", "setup", "--large")
             run(0, "Created ethotype.toml", "ethotype", "init")
             for name, code, status, verdict in (("short", "0x00", 0, "PASS"), ("long", "5b" * 600, 1, "FAIL")):
                 (home / f"work/{name}.hex").write_text(code)
