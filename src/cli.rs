@@ -21,7 +21,7 @@ use crate::{
     property_dag, proving,
     resolver::{self, Observed, Proof},
     sys, toolchain,
-    verifier::{Claim, MAX_BATCH, Verdict},
+    verifier::{Claim, MAX_BATCH, UNCOVERED, Verdict},
     world::{Real, World},
 };
 use std::{
@@ -318,13 +318,16 @@ impl<'a> Question<'a> {
             "Local proof files support one runtime. Linked proofs need IPFS discovery"
         );
         let provenance = world.provenance(first);
-        let (mut attempted, mut results) = (false, vec![]);
-        let unread = self.candidates(&codes, &mut |claims| {
+        let (mut attempted, mut uncovered, mut results) = (false, false, vec![]);
+        let searched = self.candidates(&codes, &mut |claims| {
             attempted = true;
             world.require()?;
-            let verdicts = world.verify(self.prop, &codes, &rows, &claims)?;
+            let answer = world.verify(self.prop, &codes, &rows, &claims)?;
+            let verdicts = answer.verdicts;
             need!(verdicts.len() == rows.len(), "Expected one verdict per target");
             if verdicts.contains(&Verdict::Unknown) {
+                // Another proof can still cover these values.
+                uncovered |= answer.uncovered;
                 return Ok(true);
             }
             let mut cids: Vec<_> = claims.iter().map(|claim| cid(&claim.proof, Codec::Raw)).collect();
@@ -346,13 +349,21 @@ impl<'a> Question<'a> {
                 (record.components, record.codes) = (cids, addresses[0].clone());
             }
             Ok(false)
+        });
+        let some = format!("The proof for this contract and rule {UNCOVERED}");
+        let unread = searched.map_err(|err| {
+            let text = format!("{some} The search for another one failed. {err}");
+            if uncovered { Error::new(err.kind, text) } else { err }
         })?;
         if !results.is_empty() {
             return self.noticed(first, record, results);
         }
         let unread = unread.map(|domain| format!(" The catalog of {domain} could not be read."));
         let reason = if self.given.proof.is_some() {
-            "The supplied proof is not valid for this contract and rule.".into()
+            let refused = "is not valid for this contract and rule.";
+            format!("The supplied proof {}", if uncovered { UNCOVERED } else { refused })
+        } else if uncovered {
+            format!("{some}{}", unread.unwrap_or_default())
         } else if attempted {
             let refused = "No valid proof found for this contract and rule. Lean refused the ones that exist.";
             format!("{refused}{}", unread.unwrap_or_default())
@@ -1202,6 +1213,93 @@ mod tests {
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         assert!(status == 2 && out.starts_with(&format!("UNKNOWN source=runtime {NOWHERE}")), "{out}");
         assert!(out.ends_with(&format!(" {hint}\n")), "{out}");
+    }
+
+    /// A proof of a rule with inputs for the contract with this code, with something that makes it another one.
+    fn with_inputs(sign: &str, code: &[u8], note: &str) -> Vec<u8> {
+        deflate(format!("{} 0\n{note}\n", crate::composition::header(code, sign)).as_bytes(), 9)
+    }
+
+    #[test]
+    fn a_proof_that_does_not_cover_the_inputs_leaves_the_others_their_turn() {
+        let (mut world, code, _) = project();
+        let rule = Rule::plain(TERM.replacen("v1", "v1 wallet:a", 1));
+        world.terms = Some(Terms::from([("rule".into(), rule.clone())]));
+        let one_way = |note: &str| with_inputs("IF", b"\0", note);
+        let file = world.file("one-way.pcc", one_way("saved"));
+        let args = ["check", "rule", &code, "--input", "a=1"];
+        let supplied = format!("The supplied proof {UNCOVERED}");
+        // One proof that the user names. For people, for scripts and as JSON.
+        for people in [false, true] {
+            world.people = people;
+            let (status, out, _) = run(&world, &[&args[..], &["--proof", &file]].concat());
+            let start = if people { "UNKNOWN  " } else { "UNKNOWN source=runtime " };
+            assert!(status == 2 && out.contains(&format!("{start}{supplied}\n")), "{out}");
+            assert!(!out.contains("PASS") && !out.contains("FAIL"), "{out}");
+            let (status, out, _) = run(&world, &[&args[..], &["--proof", &file, "--json"]].concat());
+            let result: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!((status, &result["verdict"], &result["reason"]), (2, &json!("UNKNOWN"), &json!(supplied)));
+            assert!(result.get("proof").is_none(), "{out}");
+        }
+        world.people = false;
+        world.verdicts.borrow_mut().push_back(Pass);
+        assert_eq!(run(&world, &[&args[..], &["--proof", &file]].concat()).0, 0);
+        // A saved one and the first published one do not cover the inputs. The next one answers.
+        world.saved = vec![("a.rule.pcc".into(), one_way("saved"))];
+        world.offer(&key(&rule), b"\0", &one_way("first"));
+        let last = world.offer(&key(&rule), b"\0", &with_inputs("EVAL", b"\0", ""));
+        for (verdict, expected) in [(Pass, 0), (Fail, 1)] {
+            world.verified.take();
+            world.verdicts.borrow_mut().extend([Unknown, Unknown, verdict]);
+            let (status, out, _) = run(&world, &args);
+            assert_eq!((status, world.verified.take().len()), (expected, 3));
+            assert!(out.starts_with(&format!("{} source=runtime proof={last} ", word(verdict))), "{out}");
+        }
+        // None answers. That Lean accepted two of them says more than that it refused the last one.
+        let open = format!("The proof for this contract and rule {UNCOVERED}");
+        assert_eq!(run(&world, &args).1, format!("UNKNOWN source=runtime {open}\n"));
+        world.saved = vec![];
+        world.proofs.values_mut().for_each(|keys| *keys = vec![last.clone()]);
+        assert!(run(&world, &args).1.contains("Lean refused the ones that exist."));
+        // The search for another proof fails. The answer still says what is known about the first one.
+        (world.saved, world.proofs) = (vec![("a.rule.pcc".into(), one_way("saved"))], BTreeMap::new());
+        let gone = cid(b"gone", Codec::Dag);
+        (world.chosen, world.broken) = (Some(gone.clone()), vec![gone]);
+        let (status, out, _) = run(&world, &args);
+        let start = format!("UNKNOWN {open} The search for another one failed. IPFS proof discovery failed.");
+        assert!(status == 2 && out.starts_with(&start), "{out}");
+        world.saved = vec![("a.rule.pcc".into(), b"refused".into())];
+        assert!(run(&world, &args).1.starts_with("UNKNOWN IPFS proof discovery failed."));
+    }
+
+    #[test]
+    fn a_batch_and_a_catalog_with_a_proof_that_does_not_cover_the_inputs() {
+        let mut world = Fake::new();
+        contract(&mut world, FIRST, b"\x01");
+        contract(&mut world, SECOND, b"\x01");
+        for (address, value) in [(FIRST, 1), (SECOND, 2)] {
+            world.values.insert((address.into(), "storage:0".into()), value.into());
+        }
+        let scalar = world.publish(&Rule::plain(TERM.replacen("v1", "v1 storage:0", 1)));
+        let plain = world.publish(&term());
+        world.offer(&scalar, b"\x01", &with_inputs("IF", b"\x01", ""));
+        world.offer(&plain, b"\x01", &deflate(b"proof", 9));
+        // Only a linked proof answers for several addresses. No address has a verdict here.
+        let (status, out, _) = run(&world, &["check", &scalar, FIRST, "--also", SECOND]);
+        assert_eq!((status, out.lines().count()), (2, 2));
+        for (line, address) in out.lines().zip([FIRST, SECOND]) {
+            assert!(line.starts_with(&format!("{address} UNKNOWN ")) && !line.contains(UNCOVERED), "{line}");
+        }
+        // Another rule of a catalog keeps its answer.
+        let source = world.block(&catalog(&[("a", &scalar), ("b", &plain)]).raw(), Codec::Raw);
+        for (verdict, expected) in [(Pass, 2), (Fail, 1)] {
+            world.verdicts.borrow_mut().extend([Unknown, verdict]);
+            let (status, out, _) = run(&world, &["check", "--catalog", &source, FIRST]);
+            assert_eq!(status, expected);
+            let lines: Vec<_> = out.lines().map(|line| line.split(' ').take(2).collect::<Vec<_>>()).collect();
+            assert_eq!(lines, [["a", "UNKNOWN"], ["b", word(verdict)]]);
+            assert!(out.lines().next().unwrap().contains(UNCOVERED), "{out}");
+        }
     }
 
     #[test]

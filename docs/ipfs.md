@@ -63,6 +63,24 @@ The wallet asks its trusted RPC for the latest block hash and uses that hash wit
 
 A public service has many machines. One of them names the latest block, and the next one may not have it yet. It then answers `hash is not currently canonical` or that the block is not found. Ethotype asks the same read again, up to three times with a quarter of a second between them. If the block stays unknown, a check of one rule or of one batch reads everything again at the block that is latest then, and does that once. So an answer never has values of two blocks, and the result names the block that it is about. The rules of a catalog check stay at their block. All these waits end three seconds after the first such answer. Then the answer is UNKNOWN, as it is for every other error of the RPC.
 
+### Two kinds of proof for a rule with inputs
+
+Such a proof brings a test of the inputs, `evaluate`, and proves a statement about all inputs. The checker writes the statement itself. The sign in the first line of the proof says which one it is, and the last number there is the row of `evaluate`.
+
+```
+proof-v2 EVAL 117 21f1…c9bc 7
+proof-v2 IF 117 21f1…c9bc 7
+```
+
+| Sign | Statement for all inputs | `evaluate` is true | `evaluate` is false |
+| --- | --- | --- | --- |
+| `EVAL` | `rule code x1 … xn ↔ evaluate x1 … xn = true` | PASS | FAIL |
+| `IF` | `evaluate x1 … xn = true → rule code x1 … xn` | PASS | UNKNOWN |
+
+`IF` is a [one-way proof](authoring.md#prove-a-rule-for-some-inputs-only). Where its test is false it proves nothing, so the answer is UNKNOWN, and the message says that the proof covers only some inputs, and not these. A check then goes on to the next proof, if there is one. If the kernel cannot reduce the test to true or false, the answer is UNKNOWN for both kinds.
+
+A proof with the sign `IF` is refused for a rule without inputs, as a linked proof, as a premise and by `ethotype prepare`. Version 0.2.2 and older ones do not know the sign and answer UNKNOWN.
+
 ## Discover a proof graph
 
 Run [the proxy example](../examples/composition/) with `./tools/examples composition` or [the shared proof example](../examples/graph/) with `./tools/examples graph`. The wallet starts with the property CID, target address and any named inputs. It reads all code paths declared by that property at one block hash.
@@ -217,7 +235,7 @@ A proof about a real contract in a model of the whole EVM needs many theorems th
 
 In bytes that is `a3`, `64 "base"`, a link of 41 bytes, `65 "parts"`, `81` to `90` for one to sixteen links, `68 "encoding"` and `72 "pcc-ndjson-zlib-v1"`: 82 bytes and 41 for each part. Only this spelling is a library. `base` links what the library rests on, which is the index of a model in several parts or of another library. So a library belongs to one model. A proof can need up to four libraries, one on the other, and the lowest one rests on the model of the rule. The parts are cut, compressed and limited like those of such a model: sixteen blocks of at most 1 MiB, which unpack to at most 96 MiB.
 
-A proof with a library begins with `proof-v3`. Its first line has the CID of the uppermost library after the size and the SHA-256 of the contract, and everything else is as in a `proof-v2`: `PASS` or `FAIL` for a claim without inputs, `EVAL` and the row of the evaluator for one with inputs, and the same rows.
+A proof with a library begins with `proof-v3`. Its first line has the CID of the uppermost library after the size and the SHA-256 of the contract, and everything else is as in a `proof-v2`: `PASS` or `FAIL` for a claim without inputs, `EVAL` or `IF` and the row of the evaluator for [one with inputs](#two-kinds-of-proof-for-a-rule-with-inputs), and the same rows.
 
 ```
 proof-v3 PASS 117 21f1…c9bc bafyrei…
@@ -374,7 +392,7 @@ The [private harness](../tests/integration/local.py) starts ordinary Kubo nodes.
 
 ## What the result means
 
-**PASS (0)** proves the selected property in its model. **FAIL (1)** proves its negation. **UNKNOWN (2)** means the check could not establish either result. Missing, invalid or unavailable evidence must never count as approval.
+**PASS (0)** proves the selected property in its model, for this contract and these inputs. **FAIL (1)** proves its negation. **UNKNOWN (2)** means the check could not establish either result. Missing, invalid or unavailable evidence must never count as approval. A [one-way proof](#two-kinds-of-proof-for-a-rule-with-inputs) can prove PASS and never FAIL. For inputs that it does not cover, the answer is UNKNOWN.
 
 A proof says nothing about whether the model is right. The domain of the catalog and `winterlock.app` can publish a [notice](notices.md) that a model is wrong, or that it describes a chain only before some time. A check that reads such a notice answers UNKNOWN in place of PASS or FAIL, and names the notice. A notice never turns anything into PASS or FAIL.
 

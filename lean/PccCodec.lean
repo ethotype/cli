@@ -156,6 +156,18 @@ def evaluationGoal (policy evaluator : Expr) (count : Nat) : Expr :=
     (mkAppN evaluator args) (mkConst `Bool.true)
   bindInputs count (mkApp2 (mkConst `Iff) (mkAppN (policy.liftLooseBVars 0 count) args) result)
 
+/-- What a one-way proof proves, for ALL values too: if the evaluator is true, the rule holds. It says nothing
+    about values for which the evaluator is false.
+
+    The rule is the end of an arrow here, and the arrow binds one more variable, the proof of the test. So each
+    input has an index one higher in the rule than in the test, and so has every free variable of the rule. -/
+def oneWayGoal (policy evaluator : Expr) (count : Nat) : Expr :=
+  let args := fun (above : Nat) => ((List.range count).reverse.map fun i => mkBVar (i + above)).toArray
+  let test := mkApp3 (mkConst `Eq [.succ .zero]) (mkConst `Bool)
+    (mkAppN evaluator (args 0)) (mkConst `Bool.true)
+  bindInputs count <|
+    mkForall .anonymous .default test (mkAppN (policy.liftLooseBVars 0 (count + 1)) (args 1))
+
 /-- What a check has too little of, if the kernel stopped for that and did not find the declaration wrong. A larger
     limit could change such an answer, so nobody should read it as a verdict about the proof. -/
 def unfinished? : Kernel.Exception → Option String

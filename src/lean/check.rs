@@ -47,6 +47,9 @@ pub enum Question<'a> {
     Link { action: &'a str, folder: &'a Path },
 }
 
+/// Lean accepted a one-way proof, and its evaluator is false for these values. So the proof says nothing about them.
+pub const UNCOVERED: &str = "UNCOVERED";
+
 /// The answer of Lean without its line break. Everything else is an error, never a verdict.
 /// A rule brings its own model along. definitions names the export of one for a rule that does not.
 pub fn ask(question: Question, definitions: Option<Export>, log: &mut Log, limit: Limit) -> Result<String> {
@@ -184,7 +187,7 @@ fn answer(action: &str, output: &[u8]) -> Option<String> {
     let expected = match action {
         "inspect" => !text.trim().is_empty(),
         "prepare" => text.strip_prefix("PROGRAM ").is_some_and(|program| !program.is_empty()),
-        "verify" => matches!(text, "PASS" | "FAIL"),
+        "verify" => matches!(text, "PASS" | "FAIL" | UNCOVERED),
         "validate" => matches!(text, "PASS" | "FAIL" | "CHECKED"),
         "link-validate" => text == "CHECKED",
         "link-check" => text.split('\n').all(|line| matches!(line, "PASS" | "FAIL")),
@@ -260,6 +263,7 @@ mod tests {
             ("prepare", "PROGRAM 01="),
             ("verify", "PASS"),
             ("verify", "FAIL"),
+            ("verify", "UNCOVERED"),
             ("validate", "PASS"),
             ("validate", "FAIL"),
             ("validate", "CHECKED"),
@@ -281,10 +285,16 @@ mod tests {
             ("verify", " PASS"),
             ("verify", "PASS\r"),
             ("verify", "warning\nPASS"),
+            ("verify", "UNCOVERED\nPASS"),
+            ("verify", "UNKNOWN"),
             ("validate", "PROGRAM 0"),
+            ("validate", "UNCOVERED"),
+            ("prepare", "UNCOVERED"),
             ("link-validate", "PASS"),
             ("link-check", ""),
             ("link-check", "PASS\nUNKNOWN"),
+            ("link-check", "UNCOVERED"),
+            ("link-check", "PASS\nUNCOVERED"),
             ("link-check", "PASS\n\nFAIL"),
             ("anything", "PASS"),
         ] {

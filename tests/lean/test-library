@@ -3,7 +3,7 @@
 
 A proof-v3 has the CID of its library after the contract, and a library can rest on up to three others. Check
 such proofs the way a wallet does, from a saved copy of the rule and the blocks of the libraries, for both
-verdicts and with inputs. Then try what must never be a PASS: a library that uses another axiom, that gives a
+verdicts and with inputs, also where a proof covers only some of them. Then try what must never be a PASS: a library that uses another axiom, that gives a
 name of the rule, the model, Lean or the checker a meaning, that belongs to another model or is listed in
 another way, a proof-v2 that names a library, and a library that costs the kernel too much. Every refusal is
 UNKNOWN with status 2.
@@ -22,7 +22,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
 from formats import (DAG, LEAN, Link, cid, dag_cbor, large_blocks, large_model_block, library_block,  # noqa: E402
-                     model_block, model_blocks, property_block, save_copy, unpack)
+                     model_block, model_blocks, proof_head, property_block, save_copy, unpack)
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
 # What the program allows: libraries for one proof, and steps of the kernel for one library.
@@ -101,6 +101,13 @@ PROOFS = {
              "theorem certificate (owner expected : Nat) :\n"
              "    Target.property Target.runtime owner expected ↔ evaluate owner expected = true :=\n"
              "  Lib.owned _ (by decide) owner expected\n",
+    # A one-way proof, for owners below 100.
+    "Some": "import Target\nimport Lemmas\n"
+            "def evaluate (owner expected : Nat) : Bool := Lib.same owner expected && decide (owner < 100)\n"
+            "theorem certificate (owner expected : Nat) :\n"
+            "    evaluate owner expected = true → Target.property Target.runtime owner expected := by\n"
+            "  intro h\n  rw [evaluate, Bool.and_eq_true] at h\n"
+            "  exact (Lib.owned _ (by decide) owner expected).mpr h.1\n",
     "Good": "import Target\nimport Sorry\ntheorem certificate : Target.property Target.runtime := Lib.good _ (by decide)\n",
     # Without a library: what a proof-v2 says.
     "Alone": "import Target\ntheorem certificate : Target.property Target.runtime := (by decide : Target.runtime.size = 3)\n",
@@ -226,6 +233,12 @@ def check(folder, code, proof, verdict, *more, reason="", settings=None):
     assert done.stdout.startswith(verdict) and reason in said, (verdict, reason, done.stdout, done.stderr[-800:])
 
 
+def open_for(folder, code, proof, *values):
+    """A one-way proof that does not cover these values. Nothing is known about the rule then."""
+    check(folder, code, proof, "UNKNOWN", *(word for value in values for word in ("--input", value)),
+          reason="The supplied proof covers only some inputs, and not these. So nothing is known about the rule here.")
+
+
 def named(work, name, proof, library, code=None, sign=None, version="proof-v3"):
     """The rows of a proof for another library, contract or claim, as NAME.pcc. Returns the block as a file."""
     head, *rows = proof.decode().split("\n")
@@ -269,6 +282,7 @@ def main(work):
         (tool, "lean-export", *lemmas, "three.expr", "two.hex", "Fail.lean", "fail.pcc"),
         (tool, "lean-export", *lemmas, "owned.expr", "three.hex", "Owner.lean", "owner.pcc"),
         (tool, "lean-export", *model, *proof, "Alone.lean", "alone.pcc"),
+        (tool, "lean-export", *lemmas, "owned.expr", "three.hex", "Some.lean", "some.pcc"),
         (tool, *library, "Sorry.lean", "sorry.ndjson", "Lib.sized"),
         (tool, *library, "Sorry.lean", "mixed.ndjson", "Lib.good", "Lib.cheat", "Lib.small"),
         (tool, *library, "Slow.lean", "slow.ndjson", "Slow.slow", "Slow.sized"),
@@ -276,7 +290,8 @@ def main(work):
         # What the tools refuse: a library that would declare nothing, and one with an axiom of its own.
         (tool, "lean-export", *lemmas, "--define-library", "Top.lean", "none.ndjson", "Lib.sized", (2,)),
         (tool, *library, "Native.lean", "native.ndjson", "Lib.native", (2,)))
-    assert [done.stdout for done in answers[1:5]] == ["PASS\n", "FAIL\n", "CHECKED\n", "PASS\n"], answers
+    assert [done.stdout for done in answers[1:6]] == ["PASS\n", "FAIL\n", "CHECKED\n", "PASS\n", "CHECKED\n"], answers
+    assert "This is a one-way proof. Wallets get PASS" in answers[5].stderr, answers[5].stderr
     assert "These names need nothing that the layers below do not declare" in answers[-2].stderr, answers[-2].stderr
     assert "is an axiom. A library cannot add one" in answers[-1].stderr, answers[-1].stderr
     answers = together(
@@ -305,12 +320,13 @@ def main(work):
 
     # The first line of a proof has the uppermost library after the contract.
     proofs = {name: (work / f"{name}.pcc").read_bytes()
-              for name in ("pass", "single", "fail", "owner", "alone", "good")}
+              for name in ("pass", "single", "fail", "owner", "alone", "good", "some")}
     start = f"proof-v3 PASS 3 {sha256(bytes.fromhex(CODES['three'])).hexdigest()} "
     assert proofs["pass"].startswith(f"{start}{top.cid}\n".encode())
     assert proofs["single"].startswith(f"{start}{low.cid}\n".encode())
     first = proofs["owner"].split(b"\n")[0].split(b" ")
     assert first[:2] + first[4:5] == [b"proof-v3", b"EVAL", low.cid.encode()] and len(first) == 6, first
+    assert proofs["some"].startswith(f"{proof_head(bytes.fromhex(CODES['three']), 'IF', library=low.cid)} ".encode())
     assert b"\nc Top.three\n" in proofs["pass"] and b"\nc Lib.sized\n" in proofs["single"]
     assert b"\nc Lib.same\n" in proofs["owner"] and proofs["alone"].startswith(b"proof-v2 PASS 3 ")
     files = {}
@@ -329,6 +345,11 @@ def main(work):
         (check, one, two, files["fail"], "FAIL"),
         (check, inputs, three, files["owner"], "PASS", *values),
         (check, inputs, three, files["owner"], "FAIL", *values[:3], "expected=13"),
+        # The one-way proof covers the first values, not the second ones, for which the rule holds too, and not
+        # the third ones, for which it does not. So it never says FAIL.
+        (check, inputs, three, files["some"], "PASS", *values),
+        (open_for, inputs, three, files["some"], "owner=200", "expected=200"),
+        (open_for, inputs, three, files["some"], "owner=12", "expected=13"),
         # A proof says nothing about other bytes, and nothing without its library.
         (check, one, two, files["single"], "UNKNOWN"),
         (check, one, three, files["fail"], "UNKNOWN"),
@@ -635,10 +656,21 @@ def chains(work, world, table, text, low, top, proofs, files, **_):
     # A claim that only a linked proof can make, and what a wallet cannot do with a library yet.
     named(work, "link", proofs["single"], low.cid, sign="LINK")
     jobs.append((refuse, work, world, "link", "unexpected inputs or proof type", low, ["lemmas"]))
+    # A proof of one kind is none of the other kind, also with a library.
+    owned = (work / "owned.expr").read_bytes()
+    values = [word for name in ("owner", "expected") for word in ("--input", f"{name}=12")]
+    for name, proof, sign in (("some-both", "some", "EVAL"), ("owner-some", "owner", "IF")):
+        path = named(work, name, proofs[proof], low.cid, sign=sign)
+        jobs.append((lambda path=path: check(world.copy(owned, low), three, path, "UNKNOWN", *values,
+                                             reason="The supplied proof is not valid for this contract and rule."),))
+    named(work, "static-some", proofs["single"], low.cid, sign="IF")
+    jobs.append((refuse, work, world, "static-some", "A one-way proof is for a rule with inputs, and this rule has none",
+                 low, ["lemmas"]))
     together(*jobs)
-    done = run("prepare", "rule", work / "three.hex", "--proof", files["owner"], "--out", "guard.json",
-               cwd=world.copy((work / "owned.expr").read_bytes(), low), status=(2,))
-    assert "A proof that names a library cannot be prepared yet" in done.stdout + done.stderr, done
+    for name in ("owner", "some"):
+        done = run("prepare", "rule", work / "three.hex", "--proof", files[name], "--out", "guard.json",
+                   cwd=world.copy(owned, low), status=(2,))
+        assert "A proof that names a library cannot be prepared yet" in done.stdout + done.stderr, done
     # The tools: a rule is written and shown without a library, and a library needs a model in several parts.
     plain = ("--large", "plain.ndjson", "--library", "lemmas.ndjson")
     for args, reason in (
@@ -655,7 +687,7 @@ def chains(work, world, table, text, low, top, proofs, files, **_):
              "A library needs a model in several parts")):
         done = run(*args, cwd=work, status=(2,))
         assert reason in done.stderr and not done.stdout, (args, done)
-    return len(jobs) + 6
+    return len(jobs) + 7
 
 
 def budget(work, world, table, text, proofs, **_):

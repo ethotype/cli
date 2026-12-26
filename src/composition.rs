@@ -17,7 +17,7 @@ pub fn unpack(data: &[u8]) -> Result<Vec<u8>> {
     models::inflate(data, MAX_PROOF).ok_or_else(|| invalid!("Invalid or oversized proof stream"))
 }
 
-/// The start of a proof's first line. kind is PASS, FAIL or LINK.
+/// The start of a proof's first line. kind is PASS, FAIL or LINK, or for a rule with inputs EVAL or IF.
 pub fn header(code: &[u8], kind: &str) -> String {
     format!("proof-v2 {kind} {} {}", code.len(), hex(&sha256(code)))
 }
@@ -32,6 +32,12 @@ pub fn library(raw: &[u8]) -> Result<Option<String>> {
     let named = raw[..end].split(|&c| c == b' ').nth(4).and_then(|key| std::str::from_utf8(key).ok());
     let named = named.filter(|key| valid(key, Codec::Dag));
     Ok(Some(named.ok_or_else(|| invalid!("A proof-v3 names a library by its CID after the contract"))?.to_string()))
+}
+
+/// Whether this is a one-way proof. Its sign is IF: the rule holds for the inputs that its test accepts, and nothing
+/// is said about the others. So it can give PASS and never FAIL.
+pub fn one_way(raw: &[u8]) -> bool {
+    raw.starts_with(b"proof-v2 IF ") || raw.starts_with(b"proof-v3 IF ")
 }
 
 /// Resolve the premise's relative paths within the parent's declared subjects.

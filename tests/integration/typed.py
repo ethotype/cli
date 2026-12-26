@@ -422,6 +422,12 @@ PROOFS = {
                         "theorem certificate (owner expected : Nat) :\n"
                         "    Target.property Target.runtime owner expected ↔ evaluate owner expected = true :=\n"
                         "  Lib.held _ (by decide) owner expected\n"),
+    # A one-way proof, for owners below 100.
+    "Some": ("Lemmas", "def evaluate (owner expected : Nat) : Bool := Lib.same owner expected && decide (owner < 100)\n"
+                       "theorem certificate (owner expected : Nat) :\n"
+                       "    evaluate owner expected = true → Target.property Target.runtime owner expected := by\n"
+                       "  intro h\n  rw [evaluate, Bool.and_eq_true] at h\n"
+                       "  exact (Lib.held _ (by decide) owner expected).mpr h.1\n"),
     "Paid": ("Pay", "theorem certificate : Target.property Target.runtime := Pay.fair _\n"),
     "Walked": ("Way", "theorem certificate : Target.property Target.runtime := Way.walk _\n"),
     "Paired": ("Par", "theorem certificate : Target.property Target.runtime := Par.three _ (by decide)\n"),
@@ -470,7 +476,8 @@ LIBRARIES = {
 PROVED = {
     "Pass": ("Three", "three", "lemmas"), "Fail": ("Three", "two", "lemmas"), "Built": ("Three", "three", "bare"),
     "Upper": ("Three", "three", "top"), "Fourth": ("Four", "four", "lemmas"), "Owner": ("Owned", "three", "lemmas"),
-    "Paid": ("Data", "three", "pay"), "Walked": ("Walk", "three", "way"), "Paired": ("Mutual", "three", "par"),
+    "Some": ("Owned", "three", "lemmas"), "Paid": ("Data", "three", "pay"), "Walked": ("Walk", "three", "way"),
+    "Paired": ("Mutual", "three", "par"),
     "Grown": ("Nested", "three", "wood"), "Twinned": ("Twins", "three", "pair"), "Linked": ("Chain", "three", "above"),
     "Touched": ("Reach", "three", "touch"), "Latest": ("Reach", "three", "later"), "Moved": ("Moves", "three", "steps"),
     "Strode": ("Into", "three", "strides"),

@@ -39,6 +39,8 @@ VECTORS = {
         "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1",
     b"a" * 1000000: "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
 }
+# What a wallet reads if a one-way proof does not cover its values.
+OPEN = "The supplied proof covers only some inputs, and not these. So nothing is known about the rule here."
 
 
 def hashes(work):
@@ -147,7 +149,7 @@ def main(work):
     assert set(rows["steps"].types) == set(rows["strides"].types) == {name for _, [[name, *_]] in brought["Moves"]}
 
     answers = together(*((prove, work, name) for name in PROVED))
-    assert [done.stdout for done in answers] == ["PASS\n", "FAIL\n", "PASS\n", "PASS\n", "PASS\n", "CHECKED\n",
+    assert [done.stdout for done in answers] == ["PASS\n", "FAIL\n", "PASS\n", "PASS\n", "PASS\n", "CHECKED\n", "CHECKED\n",
                                                  *["PASS\n"] * 10], answers
     # A rule that goes on into two fields has one name for their types. No single type of an author with two fits both.
     done = tool("lean-export", *MODEL, "--library", "Steps.lean", "steps.ndjson", "Into.expr", "three.hex", "Moved.lean",
@@ -172,6 +174,8 @@ def main(work):
     first = world.copy(tables["Three"], layer["lemmas"])
     upper = world.copy(tables["Three"], layer["lemmas"], layer["top"])
     values = ("--input", "owner=12", "--input", "expected=12")
+    # Neither of these is covered by the one-way proof. The rule holds for the first ones and not for the second.
+    larger, broken = (("--input", f"owner={a}", "--input", f"expected={b}") for a, b in ((200, 200), (12, 13)))
     owned = world.copy(tables["Owned"], layer["lemmas"])
     both = [
         (first, three, files["Pass"], "PASS"),
@@ -192,6 +196,9 @@ def main(work):
         *((replayed, job) for job in both),
         (check, world.copy(tables["Four"], layer["lemmas"]), four, files["Fourth"], "PASS"),
         (check, owned, three, files["Owner"], "FAIL", *values[:3], "expected=13"),
+        (check, owned, three, files["Some"], "PASS", *values),
+        *((lambda values=values: check(owned, three, files["Some"], "UNKNOWN", *values, reason=OPEN),)
+          for values in (larger, broken)),
         (check, world.copy(tables["Data"], layer["pay"]), three, files["Paid"], "PASS"),
         (check, world.copy(tables["Walk"], layer["way"]), three, files["Walked"], "PASS"),
         (check, world.copy(tables["Nested"], layer["wood"]), three, files["Grown"], "PASS"),

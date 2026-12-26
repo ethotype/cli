@@ -56,6 +56,19 @@ pub enum Verdict {
     Unknown,
 }
 
+/// What the claims say about the observation rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    /// One for each row, in their order.
+    pub verdicts: Vec<Verdict>,
+    /// Lean accepted a one-way proof, and it does not cover the values. Then the verdict is UNKNOWN, and this
+    /// only says why.
+    pub uncovered: bool,
+}
+
+/// The end of the sentence about a proof that Lean accepted and that does not cover the values.
+pub const UNCOVERED: &str = "covers only some inputs, and not these. So nothing is known about the rule here.";
+
 /// Only an exact answer is a verdict.
 fn verdict(line: &str) -> Verdict {
     match line {
@@ -79,13 +92,22 @@ fn lean(question: Question) -> Result<String> {
 
 /// One verdict per observation row. The expected property CID is independent of the untrusted claims,
 /// in dependency order with the root last. Codes and rows follow the property's input order.
-pub fn verify(prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], claims: &[Claim]) -> Result<Vec<Verdict>> {
+pub fn verify(prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], claims: &[Claim]) -> Result<Answer> {
     need!((1..=MAX_BATCH).contains(&rows.len()), "Expected 1–100 observation rows");
-    let verdicts = replay(prop, codes, rows, claims, &mut |question| {
+    Ok(answer(prop, codes, rows, claims, &mut |question| {
         modules::private_cache(); // Tells the user if it is refused. The output of the checker stays hidden.
         lean(question)
+    }))
+}
+
+fn answer(prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], claims: &[Claim], ask: Ask) -> Answer {
+    let mut uncovered = false;
+    let verdicts = replay(prop, codes, rows, claims, &mut |question| {
+        let said = ask(question)?;
+        uncovered = said == check::UNCOVERED;
+        Ok(said)
     });
-    Ok(verdicts.unwrap_or_else(|_| vec![Verdict::Unknown; rows.len()]))
+    Answer { verdicts: verdicts.unwrap_or_else(|_| vec![Verdict::Unknown; rows.len()]), uncovered }
 }
 
 /// An error means UNKNOWN for all rows.
@@ -108,7 +130,10 @@ fn replay(prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], claims: &[Claim], a
         let values: Vec<String> = row.iter().map(U256::to_string).collect();
         let (rule, libraries) = (&claim.rule, &libraries[..]);
         let question = Question::Proof { action: "verify", rule, code, proof: &proof, values: &values, libraries };
-        return Ok(vec![verdict(&ask(question)?)]);
+        let found = verdict(&ask(question)?);
+        // The checker says so itself. A one-way proof refutes nothing, whatever becomes of that.
+        need!(found != Verdict::Fail || !composition::one_way(&proof), "A one-way proof cannot give FAIL");
+        return Ok(vec![found]);
     }
     need!(claims.len() > 1, "A single claim answers one question");
     graph(codes, rows, claims, ask)
@@ -146,6 +171,7 @@ fn graph(codes: &[Vec<u8>], rows: &[Vec<U256>], claims: &[Claim], ask: Ask) -> R
             composition::library(&raw)?.is_none(),
             "A proof that names a library cannot be part of a linked proof yet"
         );
+        need!(!composition::one_way(&raw), "A one-way proof cannot be a linked proof or a part of one");
         let mut children: Vec<usize> = vec![];
         if raw.starts_with(b"proof-v2 LINK ") {
             for (local, child) in composition::premises(&raw, &codes[positions[0]])? {
@@ -189,6 +215,11 @@ fn extract(prop: &str, code: &[u8], claim: &Claim, ask: Ask) -> Result<(Vec<Stri
     need!(
         claim.libraries.is_empty() && composition::library(&proof)?.is_none(),
         "A proof that names a library cannot be prepared yet. Use ethotype check instead"
+    );
+    need!(
+        !composition::one_way(&proof),
+        "A one-way proof cannot be prepared. It covers only some inputs, and ethotype evaluate would answer FAIL for \
+         the others. Use ethotype check instead"
     );
     let (rule, libraries) = (&claim.rule, &[][..]);
     let question = Question::Proof { action: "prepare", rule, code, proof: &proof, values: &[], libraries };
@@ -329,13 +360,14 @@ mod tests {
         assert!(replay(&id(LEAF), &codes(), &good, &claims, &mut never).is_err());
         assert!(verify(&id(RULE), &codes(), &[], &claims).is_err());
         assert!(verify(&id(RULE), &codes(), &vec![good[0].clone(); 101], &claims).is_err());
-        assert_eq!(verify(&id(LEAF), &codes(), &good, &claims), Ok(vec![Verdict::Unknown]));
+        let unknown = Answer { verdicts: vec![Verdict::Unknown], uncovered: false };
+        assert_eq!(verify(&id(LEAF), &codes(), &good, &claims), Ok(unknown));
     }
 
     #[test]
     fn no_partial_or_unexpected_results() {
         let rows = [row(&[1, 2]), row(&[3, 4])];
-        for bad in ["PASS", "", "PASS\nUNKNOWN", "PASS\nFAIL\nPASS", "CHECKED\nPASS"] {
+        for bad in ["PASS", "", "PASS\nUNKNOWN", "PASS\nUNCOVERED", "UNCOVERED", "PASS\nFAIL\nPASS", "CHECKED\nPASS"] {
             let mut ask = |_: Question| Ok(bad.into());
             assert!(replay(&id(RULE), &codes(), &rows, &[fact(), link()], &mut ask).is_err(), "{bad:?}");
         }
@@ -408,6 +440,52 @@ mod tests {
     }
 
     #[test]
+    fn a_one_way_proof() {
+        let rule = "predicate-v1 storage:0\n";
+        let two_way = claim(&[0], rule, &format!("{} 0\n", header(CODE, "EVAL")));
+        let one_way = claim(&[0], rule, &format!("{} 0\n", header(CODE, "IF")));
+        let (code, one) = ([CODE.to_vec()], [row(&[7])]);
+        let found = |claim: &Claim, said: Result<&str>| {
+            answer(&id(rule), &code, &one, std::slice::from_ref(claim), &mut |_| said.clone().map(String::from))
+        };
+        let expected = |verdict, uncovered| Answer { verdicts: vec![verdict], uncovered };
+        // Values that it does not cover are UNKNOWN, and only the checker says that it is for this reason.
+        assert_eq!(found(&one_way, Ok("PASS")), expected(Verdict::Pass, false));
+        assert_eq!(found(&one_way, Ok("UNCOVERED")), expected(Verdict::Unknown, true));
+        assert_eq!(found(&one_way, Err(invalid!("refused"))), expected(Verdict::Unknown, false));
+        assert_eq!(found(&one_way, Ok("CHECKED")), expected(Verdict::Unknown, false));
+        // Whatever the checker says, there is no FAIL from it. Other proofs keep theirs.
+        assert_eq!(found(&one_way, Ok("FAIL")), expected(Verdict::Unknown, false));
+        assert_eq!(found(&two_way, Ok("FAIL")), expected(Verdict::Fail, false));
+        // Like every single proof, it answers one row of values.
+        let rows = [row(&[7]), row(&[8])];
+        let two = answer(&id(rule), &code, &rows, std::slice::from_ref(&one_way), &mut never);
+        assert_eq!(two, Answer { verdicts: vec![Verdict::Unknown; 2], uncovered: false });
+        // It is prepared by nobody. Lean is not asked.
+        let error = extract(&id(rule), CODE, &one_way, &mut never).unwrap_err().text;
+        assert!(
+            error.starts_with("A one-way proof cannot be prepared.") && error.contains("ethotype check"),
+            "{error}"
+        );
+        assert!(extract(&id(rule), CODE, &two_way, &mut |_| Ok("PROGRAM 0z=".into())).is_ok());
+    }
+
+    #[test]
+    fn a_one_way_proof_is_no_part_of_a_linked_proof() {
+        let with = |mut claim: Claim, line: String| {
+            claim.proof = deflate(line.as_bytes(), 6);
+            claim
+        };
+        let error =
+            |claims: &[Claim]| replay(&id(RULE), &codes(), &[row(&[42, 42])], claims, &mut never).unwrap_err().text;
+        let refused = "A one-way proof cannot be a linked proof or a part of one";
+        assert_eq!(error(&[with(fact(), format!("{}\n", header(CHILD, "IF"))), link()]), refused);
+        for rest in ["0".to_string(), format!("0 1:{}", id(LEAF))] {
+            assert_eq!(error(&[fact(), with(link(), format!("{} {rest}\n", header(CODE, "IF")))]), refused);
+        }
+    }
+
+    #[test]
     fn a_proof_with_libraries() {
         // A rule on a model in several parts, and two libraries on it.
         let table = "predicate-v2 wallet:owner\n";
@@ -439,6 +517,14 @@ mod tests {
         };
         assert_eq!(replay(&prop, &codes, &rows, std::slice::from_ref(&good), &mut ask), Ok(vec![Verdict::Pass]));
         assert_eq!(composition::library(named("proof-v3", "EVAL", &high).as_bytes()).unwrap(), Some(high.clone()));
+        // A one-way proof names them in the same way, and never gives FAIL.
+        let one_way = with(&named("proof-v3", "IF", &high), &[&lower, &upper]);
+        for (said, verdict, uncovered) in
+            [("PASS", Verdict::Pass, false), ("UNCOVERED", Verdict::Unknown, true), ("FAIL", Verdict::Unknown, false)]
+        {
+            let found = answer(&prop, &codes, &rows, std::slice::from_ref(&one_way), &mut |_| Ok(said.into()));
+            assert_eq!(found, Answer { verdicts: vec![verdict], uncovered });
+        }
         // Lean is not asked about a proof that names something else than it comes with.
         let dag = identity::property_id(&Rule::plain(LEAF)).unwrap();
         for (proof, libraries) in [

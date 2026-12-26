@@ -239,6 +239,51 @@ The property CID commits to the source list and its order. Concrete values stay 
 
 The developer defines `evaluate` with the same extra arguments and a Boolean result. The certificate proves the equivalence for all input values. The proof is reusable for every deployment with that exact runtime. The wallet verifies the proof on each check and kernel-checks the result for its actual inputs. The CLI currently performs both steps locally, without a verification cache.
 
+### Prove a rule for some inputs only
+
+The equivalence can be out of reach: for every input that `evaluate` refuses, it needs an execution that breaks the rule. Then prove only that the rule holds where `evaluate` is true. This is a one-way proof.
+
+```lean
+-- HasRoom.lean
+import Bytecode
+
+def HasRoom (code : Demo.Code) (reserve limit : Nat) : Prop :=
+  code.size + reserve ≤ limit
+```
+
+```toml
+# ethotype.toml
+[properties]
+has-room = { file = "HasRoom.lean", inputs = ["wallet:reserve", "wallet:limit"] }
+```
+
+```lean
+-- HasRoom.proof.lean
+import Target
+
+-- The inputs that this proof covers
+def evaluate (reserve limit : Nat) : Bool :=
+  decide (reserve ≤ 100 ∧ limit = 24576)
+
+theorem certificate (reserve limit : Nat) :
+    evaluate reserve limit = true → Target.property Target.runtime reserve limit := by
+  intro covered
+  have ⟨small, same⟩ := of_decide_eq_true covered
+  show 3 + reserve ≤ limit
+  omega
+```
+
+```sh
+echo 60f400 > three.hex
+ethotype prove has-room three.hex
+ethotype check has-room three.hex --input reserve=50 --input limit=24576
+ethotype check has-room three.hex --input reserve=50 --input limit=30000
+```
+
+`ethotype prove` and `ethotype publish proof` recognise the form and say which kind of proof it is. The first check answers PASS. The second one answers UNKNOWN, although the rule holds there too: this proof does not cover the limit 30000. Wallets never get FAIL from a one-way proof, so prefer the equivalence where you can prove it. A proof index keeps one proof for each rule and contract, so a one-way proof replaces an equivalence that you published there before.
+
+A one-way proof is for one contract and a rule with inputs. It cannot be a [linked proof or a premise](#compose-proofs), and `ethotype prepare` refuses it.
+
 ## Compose proofs
 
 The wallet's property defines what to read. A developer can prove that property by combining claims about the target and any declared code inputs.
