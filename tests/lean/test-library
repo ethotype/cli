@@ -21,7 +21,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
-from formats import (DAG, Link, cid, dag_cbor, large_blocks, large_model_block, library_block,  # noqa: E402
+from formats import (DAG, LEAN, Link, cid, dag_cbor, large_blocks, large_model_block, library_block,  # noqa: E402
                      model_block, model_blocks, property_block, save_copy, unpack)
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
@@ -552,7 +552,7 @@ def lists(work, world, table, text, low, proofs, files, **_):
         "tail": canonical + b"\0",
         "old": library_block(world.cid, parts, "pcc-ndjson-zlib-v0"),
         "new": library_block(world.cid, parts, "pcc-ndjson-zlib-v2"),
-        "key": dag_cbor({"base": Link(world.cid), "lean": "4.36.0", "parts": links, "encoding": "pcc-ndjson-zlib-v1"}),
+        "key": dag_cbor({"base": Link(world.cid), "lean": LEAN, "parts": links, "encoding": "pcc-ndjson-zlib-v1"}),
         "text": dag_cbor({"base": world.cid, "parts": links, "encoding": "pcc-ndjson-zlib-v1"}),
     }
     for name, listed in changed.items():
@@ -684,7 +684,7 @@ def budget(work, world, table, text, proofs, **_):
 
     def counts():
         """The same with budgets that are small enough to try them."""
-        done = run("env", "lean", "Budget.lean", cwd=work)
+        done = run("env", "--large", "lean", "Budget.lean", cwd=work)
         assert "Each load has a budget of its own" in done.stdout, (done.stdout, done.stderr[-800:])
 
     together((check, world.copy(table, lower, upper), work / "three.hex", path, "PASS"), (counts,))

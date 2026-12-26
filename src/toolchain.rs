@@ -1,4 +1,4 @@
-//! Find the pinned Lean. The first command that needs it installs it.
+//! Find the two pinned versions of Lean. The first command that needs one of them installs it.
 //!
 //! A complete toolchain from Elan is used where it exists. Otherwise Ethotype unpacks the part of the
 //! official release that Ethotype needs into its own folder. Elan's folder is shared with other Lean
@@ -23,40 +23,165 @@ use std::{
     time::Duration,
 };
 
-/// The pinned Lean. A model in several parts names it too, see `models::LEAN`.
-pub const VERSION: &str = "4.36.0";
-const RELEASE: &str = "https://github.com/leanprover/lean4/releases/download/v4.36.0/";
-/// SHA-256 of the official archives, the same on github.com and releases.lean-lang.org.
-const ARCHIVES: [(&str, &str, &str, &str); 4] = [
-    (
-        "linux",
-        "x86_64",
-        "lean-4.36.0-linux.tar.zst",
-        "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb",
-    ),
-    (
-        "linux",
-        "aarch64",
-        "lean-4.36.0-linux_aarch64.tar.zst",
-        "35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726",
-    ),
-    (
-        "macos",
-        "x86_64",
-        "lean-4.36.0-darwin.tar.zst",
-        "476f9dcf7bee6a070e39a6b15cab7ada48b0086bd91d6e61aa1a454d3da409ce",
-    ),
-    (
-        "macos",
-        "aarch64",
-        "lean-4.36.0-darwin_aarch64.tar.zst",
-        "49acada8749ad1343eff1224a3d2510ac61ed53363d37b5e738e8c587e7deabd",
-    ),
-];
+/// A pinned version of Lean, as its official release.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Lean {
+    pub version: &'static str,
+    /// What the program says that this Lean is for.
+    task: &'static str,
+    /// The system, the processor and the SHA-256 of the official archive, which is the same on github.com and
+    /// releases.lean-lang.org.
+    archives: [(&'static str, &'static str, &'static str); 4],
+    /// What an archive takes, and the part of it that Ethotype unpacks.
+    download: &'static str,
+    disk: &'static str,
+}
 
-/// The name of the toolchain for Elan, leanprover/lean4:v4.36.0.
-fn pin() -> String {
-    String::from_utf8_lossy(lean_source!("lean-toolchain")).trim().to_string()
+/// The Lean of the models in one or two blocks, of the two that come with the program, and of everything that
+/// `ethotype build` writes. Such a model repeats what it uses of Lean's own library, word for word as this version
+/// declares it, and the published proofs name more of that library. Lean 4.37.1 declares some of it otherwise, such
+/// as `WellFounded.fixF`, which ExitModel repeats too. So the rules and proofs that exist keep their meaning, their
+/// CIDs and their verdicts with this version, and may lose them with another one.
+pub static FIRST: Lean = Lean {
+    version: "4.36.0",
+    task: "proofs",
+    archives: [
+        ("linux", "x86_64", "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb"),
+        ("linux", "aarch64", "35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726"),
+        ("macos", "x86_64", "476f9dcf7bee6a070e39a6b15cab7ada48b0086bd91d6e61aa1a454d3da409ce"),
+        ("macos", "aarch64", "49acada8749ad1343eff1224a3d2510ac61ed53363d37b5e738e8c587e7deabd"),
+    ],
+    download: "600 MB",
+    disk: "1.2 GB",
+};
+
+/// The Lean of the models in several parts and of the libraries on them. The manifest of such a model names it,
+/// because the model leaves out what `Init` and `Std` of this version declare.
+pub static LARGE: Lean = Lean {
+    version: "4.37.1",
+    task: "proofs about models in several parts",
+    archives: [
+        ("linux", "x86_64", "dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1"),
+        ("linux", "aarch64", "58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f"),
+        ("macos", "x86_64", "ec5de78c1ee5749b68de230e7181211d99ab79517b674d63f05ddeee94682b27"),
+        ("macos", "aarch64", "0df6123af7fc756bd9f5688afebf700f1bf6412d997e581b27e341afb45c8a75"),
+    ],
+    download: "700 MB",
+    disk: "1.3 GB",
+};
+
+impl Lean {
+    /// Its name for Elan, such as leanprover/lean4:v4.36.0.
+    pub fn pin(&self) -> String {
+        format!("leanprover/lean4:v{}", self.version)
+    }
+
+    /// Where its official archive for this machine is, and the SHA-256 of that archive.
+    fn archive(&self) -> Option<(String, &'static str)> {
+        let (os, arch, digest) =
+            self.archives.iter().find(|(os, arch, _)| (*os, *arch) == (env::consts::OS, env::consts::ARCH))?;
+        Some((self.url(os, arch), digest))
+    }
+
+    fn url(&self, os: &str, arch: &str) -> String {
+        let system = if os == "macos" { "darwin" } else { os };
+        let processor = if arch == "aarch64" { "_aarch64" } else { "" };
+        let version = self.version;
+        format!(
+            "https://github.com/leanprover/lean4/releases/download/v{version}/lean-{version}-{system}{processor}.tar.zst"
+        )
+    }
+
+    fn own(&self) -> Result<PathBuf> {
+        Ok(sys::base("XDG_DATA_HOME", ".local/share")?.join("ethotype").join(format!("lean-{}", self.version)))
+    }
+
+    /// Folders that can hold it.
+    fn places(&self) -> Result<[PathBuf; 2]> {
+        let name = self.pin().replace('/', "--").replace(':', "---");
+        Ok([elan_home()?.join("toolchains").join(name).join("bin"), self.own()?.join("bin")])
+    }
+
+    fn installed(&self) -> Result<Option<PathBuf>> {
+        Ok(self.places()?.into_iter().find(|folder| folder.join("lean").exists()))
+    }
+
+    /// A program of this Lean, by its full path. A lean that is only found on PATH is never used:
+    /// its word about its version is all there is to go by, and it would produce the verdict.
+    pub fn command(&self, name: &str) -> Result<Command> {
+        let setup = if *self == LARGE { "ethotype setup --large" } else { "ethotype setup" };
+        let folder = self.installed()?.ok_or_else(|| invalid!("Lean {} is missing. Run {setup}", self.version))?;
+        let mut command = Command::new(folder.join(name));
+        self.environment(&mut command)?;
+        Ok(command)
+    }
+
+    /// Lean starts itself again to find its library. So the pinned one also comes first on PATH.
+    fn environment(&self, command: &mut Command) -> Result {
+        let mut path = self.places()?.to_vec();
+        let known = env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
+        path.extend(env::split_paths(&known));
+        path.extend([elan_home()?.join("bin"), sys::home()?.join(".foundry/bin")]);
+        let path = env::join_paths(path).map_err(|_| invalid!("A folder for Lean has a colon in its name"))?;
+        // Lean asks Linux for huge pages. Once memory is fragmented, the kernel spends
+        // seconds of every start looking for them.
+        command.env("PATH", path).env("ELAN_TOOLCHAIN", self.pin()).env("MIMALLOC_ALLOW_THP", "0");
+        // Lake sets this for the Lean of another project. The programs that build proofs would take
+        // the library from there.
+        command.env_remove("LEAN_SYSROOT");
+        Ok(())
+    }
+
+    /// Make sure that this Lean is there. Installs it if needed.
+    pub fn require(&self) -> Result {
+        sys::temp_dir()?; // Lean gets its files there. A check would hide the reason.
+        if self.installed()?.is_none() {
+            self.prepare()?;
+        }
+        modules::private_cache(); // Says why if it can't be used. Most commands hide the output of Lean.
+        Ok(())
+    }
+
+    fn prepare(&self) -> Result {
+        let show = |command: &mut Command| -> Result {
+            let time = Duration::from_secs(u32::MAX.into());
+            let done = sys::run_with(command, b"", time, Limits::default(), io::stderr().into(), Stdio::inherit())?;
+            need!(done.status.success(), "{} ended with {}", command.get_program().to_string_lossy(), done.status);
+            Ok(())
+        };
+        if self.installed()?.is_none() {
+            let archive = self.archive();
+            let elan = sys::which("elan");
+            if archive.is_none() && elan.is_none() {
+                return Err(invalid!(
+                    "Install Elan, the Lean version manager, from https://lean-lang.org/install/ \
+                     and run this command again."
+                ));
+            }
+            need!(
+                archive.is_none() || has_glibc(),
+                "Lean needs a Linux system with glibc, such as Debian, Ubuntu or Fedora. It does not run on Alpine."
+            );
+            let Self { version, task, download, disk, .. } = self;
+            let size = match archive {
+                Some(_) => format!("takes {disk} on disk, 2 GB while unpacking"),
+                None => "takes 3 GB on disk, 4 GB while unpacking".into(),
+            };
+            progress(&format!(
+                "Ethotype checks {task} with Lean {version}. Installing it once. This downloads about {download} \
+                 and {size}."
+            ));
+            if let Some((url, digest)) = archive {
+                install(&self.own()?, &url, digest, |sink| http::download(&url, sink, &mut tenths()))?;
+            } else if let Some(elan) = elan {
+                show(Command::new(elan).args(["run", "--install", &self.pin(), "lean", "--version"]))?;
+            }
+        }
+        show(self.command("lean")?.arg("--version"))?;
+        modules::stage(self, TempDir::new()?.path(), &mut Log::Live, Limit::none())?;
+        progress(&manual::install()?);
+        Ok(())
+    }
 }
 
 fn elan_home() -> Result<PathBuf> {
@@ -66,58 +191,12 @@ fn elan_home() -> Result<PathBuf> {
     }
 }
 
-fn own() -> Result<PathBuf> {
-    Ok(sys::base("XDG_DATA_HOME", ".local/share")?.join("ethotype").join(format!("lean-{VERSION}")))
-}
-
-/// Folders that can hold the pinned lean.
-fn places() -> Result<[PathBuf; 2]> {
-    let name = pin().replace('/', "--").replace(':', "---");
-    Ok([elan_home()?.join("toolchains").join(name).join("bin"), own()?.join("bin")])
-}
-
-fn pinned() -> Result<Option<PathBuf>> {
-    Ok(places()?.into_iter().find(|folder| folder.join("lean").exists()))
-}
-
-/// A program of the pinned Lean, by its full path. A lean that is only found on PATH is never used:
-/// its word about its version is all there is to go by, and it would produce the verdict.
-pub fn command(name: &str) -> Result<Command> {
-    let folder = pinned()?.ok_or_else(|| invalid!("Lean {VERSION} is missing. Run ethotype setup"))?;
-    let mut command = Command::new(folder.join(name));
-    environment(&mut command)?;
-    Ok(command)
-}
-
-/// Lean starts itself again to find its library. So the pinned one also comes first on PATH.
-fn environment(command: &mut Command) -> Result {
-    let mut path = places()?.to_vec();
-    let known = env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
-    path.extend(env::split_paths(&known));
-    path.extend([elan_home()?.join("bin"), sys::home()?.join(".foundry/bin")]);
-    let path = env::join_paths(path).map_err(|_| invalid!("A folder for Lean has a colon in its name"))?;
-    // Lean asks Linux for huge pages. Once memory is fragmented, the kernel spends
-    // seconds of every start looking for them.
-    command.env("PATH", path).env("ELAN_TOOLCHAIN", pin()).env("MIMALLOC_ALLOW_THP", "0");
-    // Lake sets this for the Lean of another project. The programs that build proofs would take
-    // the library from there.
-    command.env_remove("LEAN_SYSROOT");
-    Ok(())
-}
-
-/// Make sure that Lean is there. Installs it if needed.
-pub fn require() -> Result {
-    sys::temp_dir()?; // Lean gets its files there. A check would hide the reason.
-    if pinned()?.is_none() {
-        prepare()?;
+/// ethotype setup. With large, also the Lean of the models in several parts.
+pub fn setup(large: bool) -> Result {
+    FIRST.prepare()?;
+    if large {
+        LARGE.prepare()?;
     }
-    modules::private_cache(); // Says why if it can't be used. Most commands hide the output of Lean.
-    Ok(())
-}
-
-/// ethotype setup
-pub fn setup() -> Result {
-    prepare()?;
     say!("Ethotype is ready. Try ethotype help tutorial.");
     Ok(())
 }
@@ -129,46 +208,6 @@ fn has_glibc() -> bool {
         _ => "/lib64/ld-linux-x86-64.so.2",
     };
     env::consts::OS != "linux" || Path::new(loader).exists()
-}
-
-fn prepare() -> Result {
-    let show = |command: &mut Command| -> Result {
-        let time = Duration::from_secs(u32::MAX.into());
-        let done = sys::run_with(command, b"", time, Limits::default(), io::stderr().into(), Stdio::inherit())?;
-        need!(done.status.success(), "{} ended with {}", command.get_program().to_string_lossy(), done.status);
-        Ok(())
-    };
-    if pinned()?.is_none() {
-        let archive = ARCHIVES.iter().find(|(os, arch, ..)| (*os, *arch) == (env::consts::OS, env::consts::ARCH));
-        let elan = sys::which("elan");
-        if archive.is_none() && elan.is_none() {
-            return Err(invalid!(
-                "Install Elan, the Lean version manager, from https://lean-lang.org/install/ \
-                 and run this command again."
-            ));
-        }
-        need!(
-            archive.is_none() || has_glibc(),
-            "Lean needs a Linux system with glibc, such as Debian, Ubuntu or Fedora. It does not run on Alpine."
-        );
-        let size = match archive {
-            Some(_) => "takes 1.2 GB on disk, 2 GB while unpacking",
-            None => "takes 3 GB on disk, 4 GB while unpacking",
-        };
-        progress(&format!(
-            "Ethotype checks proofs with Lean {VERSION}. Installing it once. This downloads about 600 MB and {size}."
-        ));
-        if let Some((_, _, name, digest)) = archive {
-            let url = format!("{RELEASE}{name}");
-            install(&own()?, &url, digest, |sink| http::download(&url, sink, &mut tenths()))?;
-        } else if let Some(elan) = elan {
-            show(Command::new(elan).args(["run", "--install", &pin(), "lean", "--version"]))?;
-        }
-    }
-    show(command("lean")?.arg("--version"))?;
-    modules::stage(TempDir::new()?.path(), &mut Log::Live, Limit::none())?;
-    progress(&manual::install()?);
-    Ok(())
 }
 
 /// Show each tenth of a download.
@@ -284,7 +323,8 @@ fn inside(link: &Path, target: &Path) -> bool {
     up + 2 <= link.components().count() && parts.all(|part| matches!(part, Component::Normal(_)))
 }
 
-/// Whether Ethotype uses this file of the official archive. That is about 1.2 of 3.1 GB.
+/// Whether Ethotype uses this file of the official archive. That is about 1.2 of 3.5 GB for Lean 4.36.0 and
+/// 1.3 of 3.6 GB for Lean 4.37.1.
 ///
 /// Left out are the C compiler, Lake, files for editors and static linking, and the parts of the Lean
 /// library that only metaprograms import.
@@ -485,18 +525,39 @@ mod tests {
     }
 
     #[test]
-    fn one_version_everywhere() {
-        assert_eq!(pin(), format!("leanprover/lean4:v{VERSION}"));
-        assert!(RELEASE.contains(VERSION) && ARCHIVES.iter().all(|(_, _, name, _)| name.contains(VERSION)));
+    fn the_official_archives() {
+        // The file for editors and for tools/exit-model names the Lean of the two models beside it.
+        assert_eq!(lean_source!("lean-toolchain"), format!("{}\n", FIRST.pin()).as_bytes());
+        assert_eq!(LARGE.pin(), "leanprover/lean4:v4.37.1");
+        let names = |lean: &Lean| lean.archives.map(|(os, arch, _)| lean.url(os, arch));
+        let base = "https://github.com/leanprover/lean4/releases/download/";
+        for (lean, version) in [(&FIRST, "4.36.0"), (&LARGE, "4.37.1")] {
+            let expected = ["linux", "linux_aarch64", "darwin", "darwin_aarch64"]
+                .map(|system| format!("{base}v{version}/lean-{version}-{system}.tar.zst"));
+            assert_eq!(names(lean), expected);
+        }
+        let digests = FIRST.archives.iter().chain(&LARGE.archives).map(|(.., digest)| *digest);
+        assert_eq!(digests.filter(|digest| digest.len() == 64).collect::<HashSet<_>>().len(), 8);
+    }
+
+    #[test]
+    fn two_versions_side_by_side() {
+        let (first, large) = (FIRST.places().unwrap(), LARGE.places().unwrap());
+        assert!(first.iter().all(|folder| !large.contains(folder)));
+        assert!(large[0].ends_with("toolchains/leanprover--lean4---v4.37.1/bin"));
+        assert!(large[1].ends_with("ethotype/lean-4.37.1/bin"));
     }
 
     #[test]
     fn the_library_of_another_lean_is_not_used() {
-        let mut command = Command::new("lean");
-        environment(&mut command).unwrap();
-        assert!(command.get_envs().any(|(name, value)| name == "LEAN_SYSROOT" && value.is_none()));
-        let path = command.get_envs().find(|(name, _)| *name == "PATH").unwrap().1.unwrap();
-        assert_eq!(env::split_paths(path).take(2).collect::<Vec<_>>(), places().unwrap());
+        for lean in [&FIRST, &LARGE] {
+            let mut command = Command::new("lean");
+            lean.environment(&mut command).unwrap();
+            assert!(command.get_envs().any(|(name, value)| name == "LEAN_SYSROOT" && value.is_none()));
+            let value = |wanted: &str| command.get_envs().find(|(name, _)| *name == wanted).unwrap().1.unwrap();
+            assert_eq!(env::split_paths(value("PATH")).take(2).collect::<Vec<_>>(), lean.places().unwrap());
+            assert_eq!(value("ELAN_TOOLCHAIN").to_str(), Some(&lean.pin()[..]));
+        }
     }
 
     #[test]

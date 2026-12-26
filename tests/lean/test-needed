@@ -1,6 +1,7 @@
 #!/bin/sh
-# Compare lean/needed.txt with the Lean modules that the checker and authors really load.
-# Run with --update after a change of the toolchain or of an import.
+# Compare lean/needed.txt with the Lean modules that the checker and authors really load, with both versions of Lean.
+# A module that only one of them needs is in the list too.
+# Run with --update after a change of a toolchain or of an import.
 set -eu
 cd "$(dirname "$0")/../.."
 ethotype=${ETHOTYPE:-target/release/ethotype}
@@ -19,7 +20,9 @@ LEAN
 imports=$(sed -n 's/^import \(Lean.*\)/\1/p' lean/*.lean | sort -u | tr '\n' ' ')
 [ "$imports" = "Lean.Data.Json Lean.Elab.BuiltinTerm Lean.Environment Lean.PrettyPrinter Lean.Util.FoldConsts Lean.Util.Sorry " ] ||
     { echo "Unexpected imports: $imports" >&2; exit 1; }
-"$ethotype" env lean "$work/Needed.lean" | LC_ALL=C sort > "$work/needed.txt"
+"$ethotype" env lean "$work/Needed.lean" > "$work/first"
+"$ethotype" env --large lean "$work/Needed.lean" > "$work/large"
+LC_ALL=C sort -u "$work/first" "$work/large" > "$work/needed.txt"
 [ "${1:-}" != --update ] || cp "$work/needed.txt" "$list"
 cmp "$work/needed.txt" "$list"
 echo "Needed Lean modules: ok ($(wc -l < "$list"))"

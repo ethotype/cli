@@ -1,0 +1,74 @@
+#!/bin/sh
+# The checker is one set of sources for two versions of Lean. No rule and no proof may name what the checker itself
+# declares. How the checker finds the module of a name differs between the versions, so compare what it finds with
+# the lists of names in the modules, on both.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+ethotype=${ETHOTYPE:-$root/target/release/ethotype}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+cat > Names.lean <<'LEAN'
+import Verify
+open Lean
+
+/-- Every name of every module with the first module that has it, in the order of the imports. -/
+def listed (env : Kernel.Environment) : Std.HashMap Name Nat := Id.run do
+  let mut first := {}
+  for data in env.header.moduleData, i in 0...env.header.moduleData.size do
+    for name in data.constNames ++ data.extraConstNames do first := first.insertIfNew name i
+  return first
+
+def answer (env : Kernel.Environment) (name : Name) : IO String := do
+  try
+    discard <| (PCC.audit env name).run {}
+    return "accepted"
+  catch err => return toString err
+
+#eval show IO Unit from do
+  let env := (← importModules #[{ module := `ExitModel }, { module := `Verify }] {}).toKernelEnv
+  let own := PCC.verifierModules
+  unless own.all env.header.moduleNames.contains do throw <| .userError "a module of the checker is missing"
+  let mut refused := 0
+  for (name, i) in listed env do
+    unless (PCC.declaredIn? env name).map (·.toNat) == some i do
+      throw <| .userError s!"{name} is of {env.header.moduleNames[i]!}, not {(PCC.declaredIn? env name).map (·.toNat)}"
+    -- The audit refuses the names of these modules and no other name for this reason.
+    let module := env.header.moduleNames[i]!
+    if own.contains module then
+      unless (← answer env name) == s!"constant {name} belongs to the verifier" do
+        throw <| .userError s!"{name} of {module} is not refused"
+      refused := refused + 1
+      if !name.isInternalDetail && !isPrivateName name && env.constants.contains name then
+        IO.println s!"{module} {name}"
+    else if [`Bytecode, `ExitModel].contains module then
+      if ((← answer env name).splitOn "belongs to the verifier").length > 1 then
+        throw <| .userError s!"{name} of {module} is refused"
+  unless refused > 500 do throw <| .userError s!"only {refused} names"
+  -- A name that no module has is of no module, also one that a check has just added.
+  let declaration := Declaration.defnDecl
+    { name := `Added, levelParams := [], type := mkConst `Nat, value := mkRawNatLit 1, hints := .opaque, safety := .safe }
+  let .ok added := env.addDeclCore 5000000 8192 declaration none | throw <| .userError "not added"
+  unless (PCC.declaredIn? added `Added).isNone && (PCC.declaredIn? added `Absent).isNone do
+    throw <| .userError "a new name is of a module"
+  unless (← answer added `Added) == "accepted" do throw <| .userError "a new name is refused"
+  IO.println s!"all {(listed env).size} names agree"
+LEAN
+# The table of Lean 4.36.0 that the checker used before there was a second version. Lean 4.37.1 does not have it.
+cat > Before.lean <<'LEAN'
+import Verify
+open Lean
+#eval show IO Unit from do
+  let env := (← importModules #[{ module := `ExitModel }, { module := `Verify }] {}).toKernelEnv
+  for (name, i) in env.const2ModIdx do
+    unless PCC.declaredIn? env name == some i do throw <| .userError s!"{name} is of another module"
+  IO.println s!"all {env.const2ModIdx.size} names agree"
+LEAN
+"$ethotype" env lean Before.lean > before
+"$ethotype" env lean Names.lean > first
+"$ethotype" env --large lean Names.lean > large
+# What the checker declares under names of its own is the same on both, so both refuse the same names.
+for list in first large; do sed '$d' "$list" | LC_ALL=C sort > "$list.names"; done
+[ "$(wc -l < first.names)" -gt 200 ]
+diff first.names large.names
+echo "Names of the checker: refused on both versions of Lean ($(tail -n 1 before))"

@@ -9,7 +9,8 @@ use crate::{
     models::Rule,
     notices::{self, Answer, Source},
     project::{self, Terms},
-    property_dag, proving, sys, toolchain,
+    property_dag, proving, sys,
+    toolchain::Lean,
     uint::U256,
     verifier::{self, Claim, Verdict},
 };
@@ -118,9 +119,9 @@ pub trait World {
         sys::now()
     }
 
-    /// Make sure that Lean is there.
-    fn require(&self) -> Result {
-        toolchain::require()
+    /// Make sure that this Lean is there.
+    fn require(&self, lean: &Lean) -> Result {
+        lean.require()
     }
 
     fn inspect(&self, rule: &Rule, name: Option<&str>) -> Result<String> {
@@ -249,6 +250,8 @@ pub mod fake {
         pub verified: RefCell<Vec<Asked>>,
         /// Every request that would leave this program, in order.
         pub calls: RefCell<Vec<String>>,
+        /// The Lean versions that had to be there, in order.
+        pub leans: RefCell<Vec<&'static str>>,
         pub out: RefCell<Vec<u8>>,
         pub err: RefCell<String>,
     }
@@ -476,7 +479,8 @@ pub mod fake {
             self.clock.get()
         }
 
-        fn require(&self) -> Result {
+        fn require(&self, lean: &Lean) -> Result {
+            self.leans.borrow_mut().push(lean.version);
             Ok(())
         }
 

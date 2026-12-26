@@ -23,7 +23,10 @@ Lean.Compiler.NoncomputableAttr
 Lean.Compiler.Old
 Lean.Compiler.Options
 Lean.Compiler.Specialize
+Lean.ConstMap
+Lean.ConstTrie
 Lean.CoreM
+Lean.Data.BudgetedCache
 Lean.Data.DeclarationRange
 Lean.Data.Format
 Lean.Data.Iterators.Producers.PersistentHashMap
@@ -56,6 +59,7 @@ Lean.Data.PrefixTree
 Lean.Data.SMap
 Lean.Data.SSet
 Lean.Data.Trie
+Lean.DeclKeyedMap
 Lean.Declaration
 Lean.DeclarationRange
 Lean.DefEqAttrib
@@ -77,6 +81,8 @@ Lean.Elab.Config
 Lean.Elab.DeclModifiers
 Lean.Elab.DeclarationRange
 Lean.Elab.DeprecatedSyntax
+Lean.Elab.DeprecatedSyntax.Basic
+Lean.Elab.DeprecatedSyntax.FormatReplacement
 Lean.Elab.DocString
 Lean.Elab.ErrorUtils
 Lean.Elab.Eval
@@ -151,6 +157,7 @@ Lean.Meta.RecExt
 Lean.Meta.ReduceEval
 Lean.Meta.Sorry
 Lean.Meta.Structure
+Lean.Meta.Sym.ExprPtr
 Lean.Meta.SynthInstance
 Lean.Meta.Tactic.AuxLemma
 Lean.Meta.Tactic.Util

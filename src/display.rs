@@ -9,6 +9,7 @@ use crate::{
     library::Overview,
     models::Rule,
     notices::Report,
+    toolchain::{FIRST, LARGE},
     uint::U256,
     world::World,
 };
@@ -17,15 +18,16 @@ use std::{fmt::Write, path::Path};
 
 /// ethotype --version. The digest covers every file that decides about a verdict.
 pub fn version() -> String {
-    let pin = lean_source!("lean-toolchain");
-    let files: [&[u8]; 13] = [
+    let pins = [FIRST.pin(), LARGE.pin()];
+    let files: [&[u8]; 14] = [
         include_bytes!("verifier.rs"),
         include_bytes!("lean/check.rs"),
         include_bytes!("models.rs"),
         include_bytes!("identity.rs"),
         include_bytes!("composition.rs"),
         include_bytes!("inputs.rs"),
-        pin,
+        pins[0].as_bytes(),
+        pins[1].as_bytes(),
         lean_source!("Bytecode.lean"),
         lean_source!("ExitModel.lean"),
         lean_source!("Verify.lean"),
@@ -34,7 +36,7 @@ pub fn version() -> String {
         lean_source!("Predicate.lean"),
     ];
     let digest = hex(&sha256(&files.map(sha256).concat()));
-    format!("Ethotype {VERSION} (checker {}, {})", &digest[..12], String::from_utf8_lossy(pin).trim())
+    format!("Ethotype {VERSION} (checker {}, {}, {} for models in several parts)", &digest[..12], pins[0], pins[1])
 }
 
 /// Text from a catalog, a file or a service must never look like a verdict. Move such a line by a space.
@@ -398,6 +400,10 @@ mod tests {
         let text = version();
         let digest = text.split_once("(checker ").unwrap().1.split(',').next().unwrap();
         assert!(digest.len() == 12 && digest.bytes().all(|c| c.is_ascii_hexdigit()), "{text}");
-        assert!(text.starts_with(&format!("Ethotype {VERSION} (")) && text.ends_with(')') && text.contains("lean4"));
+        assert!(text.starts_with(&format!("Ethotype {VERSION} (")) && text.ends_with(')'));
+        assert!(
+            text.contains(", leanprover/lean4:v4.36.0, ") && text.contains(", leanprover/lean4:v4.37.1 for "),
+            "{text}"
+        );
     }
 }

@@ -346,7 +346,7 @@ fn restore(raw: &[u8], sources: &Sources, own: Option<&Path>) -> Result<(String,
 pub fn current() -> Result<Terms> {
     match read() {
         Err(err) if err.kind == Kind::Outdated => {
-            toolchain::require()?;
+            toolchain::FIRST.require()?;
             progress("Building the rules in ethotype.toml…");
             build(true)?;
             read()

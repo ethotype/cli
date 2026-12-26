@@ -15,7 +15,7 @@ RAW, DAG, PB = 0x55, 0x71, 0x70
 MODELS = {"Bytecode": {"model": "bytecode/model.zlib"},
           "ExitModel": {"model": "exit/model.zlib", "tail": "exit/tail.zlib"}}
 # A model in several parts: the Lean whose Init and Std it leaves out, and its limits.
-LEAN = "4.36.0"
+LEAN = "4.37.1"
 MAX_BLOCK, MAX_PARTS, MAX_LARGE = 1 << 20, 16, 96 << 20
 
 

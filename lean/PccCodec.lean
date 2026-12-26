@@ -118,11 +118,17 @@ def decode (rows : List String) (runtime : Option Expr := none)
 -- modules are not part of any model, so no rule or proof may refer to them.
 def verifierModules : List Name := [`PccCodec, `Predicate, `PccModel, `Verify]
 
+-- The first imported module that declares this name, for the program or only for the code generator. Lean 4.36.0
+-- keeps this as a table of all names and Lean 4.37.1 finds it in a tree for each module. This function is in both.
+-- tests/lean/test-versions compares it with the lists of names of all modules.
+def declaredIn? (env : Kernel.Environment) (n : Name) : Option ModuleIdx :=
+  (Environment.ofKernelEnv env).getModuleIdxFor? n
+
 -- Inspect the entire dependency closure, including helper theorem bodies.
 partial def audit (env : Kernel.Environment) (n : Name) : StateT NameSet IO Unit := do
   if (← get).contains n then return
   modify (·.insert n)
-  if let some i := env.const2ModIdx[n]? then
+  if let some i := declaredIn? env n then
     if env.header.moduleNames[i.toNat]?.any verifierModules.contains then
       throw <| IO.userError s!"constant {n} belongs to the verifier"
   let some ci := env.find? n | throw <| IO.userError s!"missing constant {n}"

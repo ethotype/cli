@@ -5,7 +5,7 @@ use crate::{
     models::{self, Rule},
     need, project,
     sys::{self, Limits, TempDir},
-    toolchain,
+    toolchain::{self, Lean},
 };
 use std::{
     ffi::OsStr,
@@ -155,8 +155,8 @@ fn imports(command: &mut Command, modules: &Path) -> Result {
 }
 
 /// Lean as authors run it. modules is the folder with the compiled modules that a file can import.
-fn compiler(modules: &Path) -> Result<Command> {
-    let mut command = toolchain::command("lean")?;
+fn compiler(lean: &Lean, modules: &Path) -> Result<Command> {
+    let mut command = lean.command("lean")?;
     imports(&mut command, modules)?;
     command.args(["-j1", "-s", "65536"]);
     Ok(command)
@@ -165,7 +165,7 @@ fn compiler(modules: &Path) -> Result<Command> {
 /// The rule as Lean prints it, or the definition of a name in its model.
 pub fn inspect(rule: &Rule, name: Option<&str>) -> Result<String> {
     if name.is_none() {
-        toolchain::require()?;
+        rule.lean().require()?;
     } else {
         need!(name.is_some_and(definition), "Expected a model definition such as Exit.ExitWithin or Demo.Code.read");
     }
@@ -196,7 +196,7 @@ fn definition(name: &str) -> bool {
 
 /// Compile a trusted proof and return the checked, uncompressed table. components are evaluator index and rule.
 pub fn prove(rule: &Rule, code: &[u8], source: &Path, components: &[(usize, Rule)]) -> Result<Vec<u8>> {
-    toolchain::require()?;
+    rule.lean().require()?;
     let work = TempDir::new()?;
     let definitions = models::stage(rule, work.path())?;
     let model = match &definitions {
@@ -241,22 +241,23 @@ fn shorten(text: &str) -> String {
 
 /// ethotype env lean FILE. Type-check one trusted local source. Returns the exit status: 0, or 2 for
 /// whatever Lean reports. Lean ends with 1 for an error, which stands for FAIL in Ethotype.
-/// It can import Bytecode, ExitModel and the project's own model.
-pub fn env(source: &Path) -> Result<i32> {
+/// It can import Bytecode, ExitModel and, with the Lean that builds a project, the project's own model.
+pub fn env(lean: &Lean, source: &Path) -> Result<i32> {
     need!(source.extension() == Some(OsStr::new("lean")) && source.is_file(), "Expected a trusted local .lean file");
     let source = source.canonicalize().map_err(|err| Error::file(source, err))?;
     let work = TempDir::new()?;
-    modules::stage(work.path(), &mut Log::Live, Limit::none())?;
+    modules::stage(lean, work.path(), &mut Log::Live, Limit::none())?;
     let run = |command: &mut Command| {
         let limits = Limits::default();
         sys::run_with(command, b"", Limit::none().left(), limits, Stdio::inherit(), Stdio::inherit())
     };
-    if let Some(own) = project::model()?.filter(|own| own.canonicalize().ok().as_ref() != Some(&source)) {
+    let own = if *lean == toolchain::FIRST { project::model()? } else { None };
+    if let Some(own) = own.filter(|own| own.canonicalize().ok().as_ref() != Some(&source)) {
         let module = work.path().join(&own).with_extension("olean");
-        let done = run(compiler(work.path())?.arg("-o").arg(module).arg(std::path::absolute(&own)?))?;
+        let done = run(compiler(lean, work.path())?.arg("-o").arg(module).arg(std::path::absolute(&own)?))?;
         need!(done.status.success(), "Lean did not accept {}", own.display());
     }
-    Ok(if run(compiler(work.path())?.arg(source))?.status.success() { 0 } else { 2 })
+    Ok(if run(compiler(lean, work.path())?.arg(source))?.status.success() { 0 } else { 2 })
 }
 
 #[cfg(test)]

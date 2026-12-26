@@ -39,7 +39,7 @@ pub const MAX_MANIFEST: usize = 1024;
 
 /// The parts that the manifest of a model in several parts lists, in order. None if the bytes are no canonical
 /// manifest of that kind. Such a model means something only on the Lean that it names, so another Lean than
-/// ours is refused here, before anything is fetched or checked.
+/// the one for such models is refused here, before anything is fetched or checked.
 pub fn large(raw: &[u8]) -> Result<Option<Vec<String>>> {
     let version = raw.get(6).and_then(|head| raw.get(7..7 + usize::from(head.wrapping_sub(0x60)))).unwrap_or_default();
     let count = raw.get(13 + version.len()).map_or(0, |head| usize::from(head.wrapping_sub(0x80)));
@@ -57,7 +57,8 @@ pub fn large(raw: &[u8]) -> Result<Option<Vec<String>>> {
     let ours = models::LEAN;
     need!(
         version == ours,
-        "These Lean definitions need Lean {version}. This version of ethotype checks with Lean {ours}"
+        "These Lean definitions need Lean {version}. This version of ethotype checks models in several parts with \
+         Lean {ours}"
     );
     Ok(Some(parts))
 }
@@ -361,7 +362,7 @@ mod tests {
             let model = rule.own().unwrap();
             // One list of links for these parts: the Lean, the parts in order, the encoding.
             let links: Vec<u8> = model.parts.iter().flat_map(|part| crate::identity::link(&part.cid)).collect();
-            let head = [&b"\xa3\x64lean\x664.36.0\x65parts"[..], &[0x80 + parts as u8]].concat();
+            let head = [&b"\xa3\x64lean\x664.37.1\x65parts"[..], &[0x80 + parts as u8]].concat();
             assert_eq!(manifest(model), [&head[..], &links, b"\x68encoding\x72pcc-ndjson-zlib-v1"].concat());
             assert_eq!((model.parts.len(), manifest(model).len()), (parts, 48 + 41 * parts));
             assert!(manifest(model).len() <= MAX_MANIFEST);
@@ -435,9 +436,9 @@ mod tests {
             [&good[..good.len() - 1], b"2"].concat(),
             // A Lean that is no version.
             large_index("", &parts),
-            large_index("4.36.0 ", &parts),
-            large_index("V4.36.0", &parts),
-            large_index("4.36.0-rc1-and-much-more", &parts),
+            large_index("4.37.1 ", &parts),
+            large_index("V4.37.1", &parts),
+            large_index("4.37.1-rc1-and-much-more", &parts),
         ];
         for bad in cases {
             assert_eq!(super::large(&bad).unwrap(), None, "{}", hex(&bad));
@@ -453,15 +454,18 @@ mod tests {
     fn another_lean_is_refused_by_name() {
         let (rule, _) = large(1);
         let parts = listed(rule.own().unwrap());
-        for version in ["4.35.0", "4.36.1", "4.37.0-rc1", "5"] {
+        // Also the Lean of the models in one or two blocks: it checks no model in several parts.
+        for version in ["4.35.0", "4.36.0", "4.37.0", "4.37.1-rc1", "4.38.0", "5"] {
             let world = Fake::new();
             publish(&world, &rule);
             let other = large_index(version, &parts);
             let key = world.block(&root(&world.block(&other, Codec::Dag), &world.block(TERM, Codec::Raw)), Codec::Dag);
             world.called("get");
             let error = read(&get(&world), &key).unwrap_err();
-            let text =
-                format!("These Lean definitions need Lean {version}. This version of ethotype checks with Lean 4.36.0");
+            let text = format!(
+                "These Lean definitions need Lean {version}. This version of ethotype checks models in several parts \
+                 with Lean 4.37.1"
+            );
             assert_eq!((error.kind, error.text), (crate::error::Kind::Invalid, text));
             // Nothing of such a model is fetched.
             assert_eq!(world.called("get"), 3);
@@ -541,7 +545,7 @@ mod tests {
             [&good[..], b"\0"].concat(),
             good[..good.len() - 1].to_vec(),
             [b"\xa4", base, list, encoding, &b"\x61x\x61y"[..]].concat(),
-            [b"\xa4", base, &b"\x64lean\x664.36.0"[..], list, encoding].concat(),
+            [b"\xa4", base, &b"\x64lean\x664.37.1"[..], list, encoding].concat(),
             [b"\xa3", base, &b"\x65parts\x83"[..], &links[..82], encoding].concat(),
             [b"\xa2", base, list].concat(),
             // No parts, too many parts, and a part that is no raw block.

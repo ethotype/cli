@@ -8,10 +8,10 @@ use crate::{
     content::{hex, sha256},
     error::{Error, Kind, Result},
     identity, inputs, invalid, lean_source,
-    models::{self, Export, Layer, Rule, Shelf},
+    models::{self, Encoding, Export, Layer, Rule, Shelf},
     need,
     sys::{self, Limits, TempDir},
-    toolchain,
+    toolchain::{self, Lean},
 };
 use std::{
     ffi::{OsStr, OsString},
@@ -36,8 +36,8 @@ impl Own<'_> {
     }
 }
 
-/// How Lean 4.36 begins the message that a term does not have the expected type, without the first letter, which
-/// earlier versions wrote small.
+/// How Lean 4.36 and 4.37 begin the message that a term does not have the expected type, without the first letter,
+/// which earlier versions wrote small.
 const MISMATCH: &str = "ype mismatch";
 /// The option of Lean that lets the elaborator unfold a `match` like any other definition.
 const UNFOLDED: &str = "smartUnfolding=false";
@@ -58,14 +58,15 @@ pub fn explain(err: &Error, log: &mut Log) {
 
 /// A private folder in which the author's files are modules.
 struct Workshop<'a> {
+    lean: &'static Lean,
     work: TempDir,
     log: &'a mut Log,
     limit: Limit,
 }
 
 impl<'a> Workshop<'a> {
-    fn new(log: &'a mut Log, limit: Limit) -> Result<Self> {
-        Ok(Self { work: TempDir::new()?, log, limit })
+    fn new(lean: &'static Lean, log: &'a mut Log, limit: Limit) -> Result<Self> {
+        Ok(Self { lean, work: TempDir::new()?, log, limit })
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -83,11 +84,11 @@ impl<'a> Workshop<'a> {
     }
 
     fn compile(&mut self, title: &Path, sources: &[PathBuf]) -> Result {
-        modules::stage(self.work.path(), self.log, self.limit)?;
+        modules::stage(self.lean, self.work.path(), self.log, self.limit)?;
         self.log.say(&format!("Compiling {}…", title.file_name().unwrap_or_default().to_string_lossy()));
         let packer = self.write("PccPack.lean", lean_source!("PccPack.lean"))?;
         for source in std::iter::once(&packer).chain(sources) {
-            if !modules::compile(source, self.work.path(), self.log, self.limit)? {
+            if !modules::compile(self.lean, source, self.work.path(), self.log, self.limit)? {
                 return Err(printed());
             }
         }
@@ -107,11 +108,11 @@ impl<'a> Workshop<'a> {
     /// than `MORE` or four times as long as the first.
     fn compile_proof(&mut self, proof: &Path) -> Result {
         let (mut first, started) = (Log::quiet(), Instant::now());
-        let passed = modules::compile(proof, self.work.path(), &mut first, self.limit)?;
+        let passed = modules::compile(self.lean, proof, self.work.path(), &mut first, self.limit)?;
         if !passed && first.text().contains(MISMATCH) {
             let limit = self.limit.within(MORE.max(4 * started.elapsed()));
             let mut second = Log::quiet();
-            let again = modules::compile_with(proof, self.work.path(), &[UNFOLDED], &mut second, limit);
+            let again = modules::compile_with(self.lean, proof, self.work.path(), &[UNFOLDED], &mut second, limit);
             if again.is_ok_and(|passed| passed) {
                 self.log.pass(&second);
                 self.log.say(
@@ -133,7 +134,7 @@ impl<'a> Workshop<'a> {
     }
 
     fn run(&mut self, program: &Path, args: &[OsString]) -> Result<Vec<u8>> {
-        let mut command = compiler(self.work.path())?;
+        let mut command = compiler(self.lean, self.work.path())?;
         command.current_dir(self.work.path()).arg("--run").arg(program).args(args);
         let (status, output) = self.log.run(&mut command, self.limit, Limits::default(), true)?;
         if status.success() { Ok(output) } else { Err(printed()) }
@@ -160,6 +161,11 @@ impl<'a> Workshop<'a> {
 
 const REJECTED: &str = "Wallet rejected the exported table";
 
+/// The Lean that will check what an author makes with this model. It also compiles it.
+fn lean(own: Option<Own>) -> &'static Lean {
+    own.map_or(&toolchain::FIRST, |own| own.definitions.encoding.lean())
+}
+
 /// The module name of a source file. It becomes part of generated Lean code.
 fn module(source: &Path) -> Option<&str> {
     let name = source.file_stem()?.to_str()?;
@@ -177,12 +183,12 @@ fn model<'a>(shop: &Workshop, source: &'a Path) -> Result<(&'a str, PathBuf)> {
 
 /// The definitions in an author's model, as data.
 pub fn define(source: &Path, log: &mut Log, limit: Limit) -> Result<Vec<u8>> {
-    let mut shop = Workshop::new(log, limit)?;
+    let mut shop = Workshop::new(Encoding::V0.lean(), log, limit)?;
     let (name, file) = model(&shop, source)?;
     shop.compile(source, &[file])?;
     let listed = shop.produce(&["definitions".into(), name.into()])?;
     let listed = String::from_utf8(listed).map_err(|_| invalid!("Invalid names in {name}.lean"))?;
-    let mut command = toolchain::command("leanexport")?;
+    let mut command = shop.lean.command("leanexport")?;
     super::imports(&mut command, shop.work.path())?;
     command.current_dir(shop.work.path());
     command.args([name, "Bytecode", "--"]).args(listed.split_whitespace());
@@ -191,9 +197,9 @@ pub fn define(source: &Path, log: &mut Log, limit: Limit) -> Result<Vec<u8>> {
 }
 
 /// The definitions in an author's model as data for a model in several parts: everything that they need,
-/// apart from what Init and Std of the pinned Lean declare. `models::cut` makes the parts.
+/// apart from what Init and Std of the Lean for such models declare. `models::cut` makes the parts.
 pub fn define_large(source: &Path, log: &mut Log, limit: Limit) -> Result<Vec<u8>> {
-    let mut shop = Workshop::new(log, limit)?;
+    let mut shop = Workshop::new(Encoding::V1.lean(), log, limit)?;
     let (name, file) = model(&shop, source)?;
     shop.compile(source, &[file])?;
     let program = shop.write("PccExport.lean", lean_source!("PccExport.lean"))?;
@@ -215,7 +221,7 @@ pub fn define_library(
     log: &mut Log,
     limit: Limit,
 ) -> Result<Vec<u8>> {
-    let mut shop = Workshop::new(log, limit)?;
+    let mut shop = Workshop::new(lean(Some(own)), log, limit)?;
     let (mut sources, mut args) = shop.own(own)?;
     let (name, file) = model(&shop, source)?;
     sources.push(file);
@@ -245,7 +251,7 @@ pub struct Authored {
 
 /// Compile Name.lean, which defines Name. inputs are the sources of its arguments.
 pub fn author(source: &Path, inputs: &[String], own: Option<Own>, log: &mut Log, limit: Limit) -> Result<Authored> {
-    let mut shop = Workshop::new(log, limit)?;
+    let mut shop = Workshop::new(lean(own), log, limit)?;
     let mut args = vec![];
     let mut sources = vec![];
     if let Some(own) = own {
@@ -326,7 +332,7 @@ pub fn proof(
     log: &mut Log,
     limit: Limit,
 ) -> Result<(Vec<u8>, String)> {
-    let mut shop = Workshop::new(log, limit)?;
+    let mut shop = Workshop::new(lean(own), log, limit)?;
     let (mut args, mut sources): (Vec<OsString>, _) = (vec![], vec![]);
     let mut name = "";
     // With libraries, the proof can name what they declare, and it is a proof-v3.
@@ -416,7 +422,7 @@ mod tests {
     #[test]
     fn premises_are_checked_before_anything_runs() {
         let mut log = Log::quiet();
-        let shop = Workshop::new(&mut log, Limit::none()).unwrap();
+        let shop = Workshop::new(&toolchain::FIRST, &mut log, Limit::none()).unwrap();
         let rule = Rule::plain("predicate-v1 code:1 storage:0\n");
         let (leaf, own) = (Rule::plain("predicate-v1\n"), Rule::plain("predicate-v1 code:0\n"));
         let (refs, text) = premises(&shop, &rule, &[(1, leaf.clone()), (0, leaf.clone())]).unwrap();
@@ -426,7 +432,7 @@ mod tests {
         let many = vec![(0, leaf.clone()); 9];
         for bad in [&[][..], &many, &[(2, leaf)], &[(0, own)]] {
             let mut log = Log::quiet();
-            let shop = Workshop::new(&mut log, Limit::none()).unwrap();
+            let shop = Workshop::new(&toolchain::FIRST, &mut log, Limit::none()).unwrap();
             assert!(premises(&shop, &rule, bad).is_err());
         }
         let exit = Rule::plain("predicate-v1 code:1\nc Exit.State\n");

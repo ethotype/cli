@@ -201,7 +201,7 @@ def main(work):
         (dict(blocks=parts, model=b"\xa3" + lean + dag_cbor("parts") + b"\x98\x03" + dag_cbor(links)[1:] + encoding),
          no_list),
         (dict(blocks=parts, model=canonical + b"\0"), no_list),
-        (dict(blocks=parts, model=large_model_block(parts, "Lean 4.36.0")), no_list),
+        (dict(blocks=parts, model=large_model_block(parts, "Lean 4.37.1")), no_list),
         # A part of more than 1 MiB, and more than 96 MiB in all.
         (dict(blocks=[zlib.compress(long, 9)]), "Oversized"),
         (dict(blocks=[zlib.compress(b"x" * (96 << 20) + b"\n", 9)]), "Invalid or oversized Lean definitions"),
@@ -209,9 +209,10 @@ def main(work):
         (dict(blocks=[zlib.compress(text[:text.index(b"\n") + 1], 9), zlib.compress(text[text.index(b"\n") + 1:], 9)]),
          "not cut into their parts"),
         (dict(blocks=[zlib.compress(text[:-1], 9)]), "whole lines"),
-        # Another Lean has another Init and Std.
-        (dict(blocks=parts, model=large_model_block(parts, "4.35.0")),
-         "These Lean definitions need Lean 4.35.0. This version of ethotype checks with Lean 4.36.0"),
+        # Another Lean has another Init and Std. So has the one that checks the models in one or two blocks.
+        *((dict(blocks=parts, model=large_model_block(parts, other)),
+           f"These Lean definitions need Lean {other}. This version of ethotype checks models in several parts with "
+           "Lean 4.37.1") for other in ("4.35.0", "4.36.0", "4.38.0")),
     ]
     assert len(zlib.compress(long, 9)) > 1 << 20
     for copy, reason in refused:

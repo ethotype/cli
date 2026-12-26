@@ -120,7 +120,7 @@ fn prepare(world: &dyn World, args: &Args) -> Result {
         paths.is_empty() && !names.is_empty(),
         "Preparation requires a single runtime and scalar inputs. Use ethotype check instead"
     );
-    world.require()?;
+    world.require(rule.lean())?;
     world.progress("Checking the proof and extracted predicate with Lean…");
     let mut packet = None;
     resolver::resolve(world, &prop, &rule, std::slice::from_ref(&code), proof.as_ref(), &mut |claims| {
@@ -321,7 +321,7 @@ impl<'a> Question<'a> {
         let (mut attempted, mut results) = (false, vec![]);
         let unread = self.candidates(&codes, &mut |claims| {
             attempted = true;
-            world.require()?;
+            world.require(self.rule.lean())?;
             let verdicts = world.verify(self.prop, &codes, &rows, &claims)?;
             need!(verdicts.len() == rows.len(), "Expected one verdict per target");
             if verdicts.contains(&Verdict::Unknown) {
@@ -641,7 +641,7 @@ fn publish_catalog(
 
 /// The rule or one of its definitions as Lean prints it.
 fn render(world: &dyn World, key: &str, rule: &Rule, definition: Option<&str>) -> Result<String> {
-    world.require()?;
+    world.require(rule.lean())?;
     world.progress("Checking the rule with Lean…");
     // The author chooses the names in a rule, even PASS.
     let text = quoted(&world.inspect(rule, definition)?);
@@ -892,18 +892,19 @@ fn publish_command(world: &dyn World, args: &Args) -> Result {
 fn main(world: &dyn World, args: &Args) -> Result<i32> {
     let file = world.folder().join(catalog::FILE);
     match args.command.name {
-        "setup" => toolchain::setup()?,
+        "setup" => toolchain::setup(args.has("--large"))?,
         "init" if args.has("--index") => world.print(&ipfs::init_index()?)?,
         "init" => project::init()?,
         "build" => {
             need!(file.is_file(), "No ethotype.toml here. Run ethotype init in a new directory or enter your project.");
-            world.require()?;
+            world.require(&toolchain::FIRST)?;
             let key = project::build(false)?;
             world.print(&if world.terminal() { format!("Catalog {key}") } else { key })?;
         }
         "env" => {
-            world.require()?;
-            return lean::env(&path(args.need("FILE.lean")?));
+            let lean = if args.has("--large") { &toolchain::LARGE } else { &toolchain::FIRST };
+            world.require(lean)?;
+            return lean::env(lean, &path(args.need("FILE.lean")?));
         }
         "prepare" => prepare(world, args)?,
         "evaluate" => return evaluate(world, args),
@@ -1152,6 +1153,28 @@ mod tests {
                     assert!(err.contains("Is it short?"));
                     assert_eq!(err.contains("It is too long."), verdict == Fail);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_model_of_a_rule_chooses_the_lean() {
+        let (mut world, code, proof) = project();
+        let large = models::pin_large(TERM, models::cut(b"a model\n").unwrap()).unwrap();
+        world.terms.as_mut().unwrap().insert("large".into(), large);
+        for (rule, lean) in [("rule", "4.36.0"), ("large", "4.37.1")] {
+            for (args, leans) in [
+                // Without a proof nothing is checked, so no Lean has to be there.
+                (&["check", rule, &code][..], &[][..]),
+                (&["check", rule, "--runtime", &code, "--proof", &proof], &[lean]),
+                (&["show", rule], &[lean]),
+                (&["id", rule], &[]),
+            ] {
+                world.verdicts.borrow_mut().push_back(Pass);
+                let (status, out, err) = run(&world, args);
+                assert!(status == 0 || leans.is_empty(), "{args:?} {out} {err}");
+                assert_eq!(world.leans.take(), leans, "{args:?}");
+                world.verdicts.take();
             }
         }
     }

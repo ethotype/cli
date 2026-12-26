@@ -14,6 +14,12 @@ elab "keepImports%" : term => do
 private def codeTerm (code : Runtime) :=
   mkApp2 (mkConst `Demo.Code.mk) (mkRawNatLit code.size) (mkRawNatLit code.bytes)
 
+-- `PrettyPrinter.ppExprLegacy` of Lean 4.36.0 for a closed term. Lean 4.37.1 has it no more.
+private def printed (env : Environment) (opts : Options) (e : Expr) : IO Format :=
+  Prod.fst <$> ((withOptions (fun _ => opts) <| PrettyPrinter.ppExpr e).run' {} {}).toIO
+    { fileName := "<PrettyPrinter>", fileMap := default }
+    { env := env }
+
 private structure Evidence where
   sign : String
   extra : List String
@@ -356,10 +362,10 @@ private def inspectPredicate (env : Environment) (model : Name) (kept : List Nam
     |>.setBool `pp.deepTerms true |>.setBool `pp.proofs true |>.set `pp.maxSteps 1000000
   let explicit := opts.setBool `pp.explicit true |>.setBool `pp.notation false |>.setBool `pp.fieldNotation false
   let render := fun (e : Expr) => do
-    let text := (← PrettyPrinter.ppExprLegacy env {} {} opts e).pretty 90
+    let text := (← printed env opts e).pretty 90
     unless hides env e do return text
     return text ++ "\n\n-- The same with everything that the notation above leaves out\n"
-      ++ (← PrettyPrinter.ppExprLegacy env {} {} explicit e).pretty 90
+      ++ (← printed env explicit e).pretty 90
   let mut text ← render rule
   for (types, _) in read.brought do
     for type in types.types do

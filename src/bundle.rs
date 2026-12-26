@@ -278,7 +278,8 @@ mod tests {
         // A list for another Lean is refused by name, whatever else the copy holds.
         let listed: Vec<_> = rule.own().unwrap().parts.iter().map(|part| part.cid.as_str()).collect();
         fs::write(path.join(MODEL), identity::large_index("4.40.0", &listed)).unwrap();
-        let error = "These Lean definitions need Lean 4.40.0. This version of ethotype checks with Lean 4.36.0";
+        let error = "These Lean definitions need Lean 4.40.0. This version of ethotype checks models in several parts \
+                     with Lean 4.37.1";
         assert_eq!(read(&path).unwrap_err().text, error);
         fs::write(path.join(MODEL), identity::manifest(rule.own().unwrap())).unwrap();
         assert_eq!(read(&path).unwrap(), terms("x", &rule));
