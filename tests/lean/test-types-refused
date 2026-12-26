@@ -1,0 +1,188 @@
+#!/usr/bin/env -S python3 -IB
+"""What must never be a PASS for a rule that brings types of its own, see test-types.
+
+A library that declares the name of a type of the rule for another shape, with one more constructor, or with
+anything else under such a name. A model that declares such a name. A table whose type is not named by its shape,
+that declares anything but a type, that names such a type without bringing it, or that is no predicate-v3. Every
+refusal is UNKNOWN with status 2.
+"""
+from hashlib import sha256
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests/integration"))
+from typed import (CODES, Layer, Text, World, alone, check, library, named, prove, rule, run,  # noqa: E402
+                   shapes, sources, together)
+
+
+def main(work):
+    # Honest rules, libraries and proofs, to make the others from. test-types says what is in them.
+    sources(work)
+    together(*((rule, work, name) for name in ("Three", "Swapped", "Four", "Walk", "Mutual", "Owned")))
+    made = ("lemmas", "bare", "way", "par", "less", "more", "wide", "top")
+    together(*((library, work, name) for name in made[:-1]))
+    library(work, made[-1])
+    proved = ("Pass", "Built", "Upper", "Walked", "Paired")
+    answers = together(*((prove, work, name) for name in proved))
+    assert [done.stdout for done in answers] == ["PASS\n"] * len(proved), answers
+    tables = {name: (work / f"{name}.expr").read_bytes() for name in ("Three", "Swapped", "Walk", "Mutual")}
+    brought = {name: shapes(table) for name, table in tables.items()}
+    world = World(work, (work / "plain.ndjson").read_bytes())
+    rows = {name: Text((work / f"{name}.ndjson").read_bytes()) for name in made}
+    state = dict(work=work, world=world, tables=tables, rows=rows, layer={"lemmas": Layer(rows["lemmas"].text, world.model)},
+                 proofs={name: (work / f"{name}.pcc").read_bytes() for name in proved},
+                 fits=brought["Three"][0][1][0][0], others={"Swapped": brought["Swapped"][0][1][0][0]},
+                 pair=[name for name, _, _ in brought["Mutual"][0][1]])
+    refused = libraries(**state) + preambles(**state)
+    print(f"{refused} libraries, models and tables refused")
+
+
+def refuse(work, world, name, reason, library=None, lean=None, table="Three", large="plain", proof=None, tables=None):
+    """What nobody may accept. With lean, the Lean checker gets these texts of libraries and must say the reason.
+    With library, a wallet has these libraries beside its copy of the rule, and its answer must be UNKNOWN."""
+    if lean is not None:
+        texts = [arg for path in lean for arg in ("--library", f"{path}.ndjson")]
+        done = run("lean-check", "--large", f"{large}.ndjson", *texts, "verify", f"{table}.expr", "three.hex",
+                   f"{proof or name}.pcc", cwd=work, status=(2,))
+        assert reason in done.stderr and not done.stdout, (name, reason, done.stdout, done.stderr[-600:])
+    if library is not None:
+        copy = world.copy(tables[table], *library)
+        check(copy, work / "three.hex", work / f"{proof or name}.zlib", "UNKNOWN")
+
+
+# A proof of three rows: a theorem of the library about every contract, applied to the bytes.
+CHEAT = b"proof-v3 PASS 0 - -\nc Rule.cheat\nr\na 0 1\n"
+
+
+def libraries(work, world, tables, rows, layer, proofs, fits, others, pair, **_):
+    """A library cannot give the name of a rule's type to anything but that type."""
+    three, jobs = bytes.fromhex(CODES["three"]), []
+    hexes = fits.split(".")[1]
+
+    def attack(name, reason, text, proof=CHEAT, lean=True, below=()):
+        (work / f"{name}.ndjson").write_bytes(text)
+        library = Layer(text, below[-1] if below else world.model)
+        named(work, name, proof, library, three)
+        names = [*(low for low, _ in zip(("lemmas", "top"), below)), name]
+        jobs.append((refuse, work, world, name, reason, [*below, library], names if lean else None, "Three", "plain",
+                     None, tables))
+
+    # The type of the rule says that the contract has a size. These libraries declare a type under its name that
+    # says less, and prove it for every contract. The proof of three rows would then be a proof of the rule.
+    spelled = {"Bad": "Rule", "Bad.Shape": hexes, "Bad.Shape.mk": "c0"}
+    less = rows["less"].respelled(spelled)
+    assert f'"{hexes}"'.encode() in less and b"Shape" not in less
+    attack("weaker", f"{fits} is not the name of its shape, which is Rule.t", less)
+    attack("wider", f"{fits} is not the name of its shape, which is Rule.t",
+           rows["more"].respelled({**spelled, "Bad.Shape.free": "c1"}))
+    # A type with a universe parameter has no shape at all. A type with a name of its own cannot have a constructor
+    # under the name of the rule's type.
+    attack("wide", f"{fits} is no type without universe parameters", rows["wide"].respelled(spelled))
+    attack("maker", "Bad.Shape is not the name of its shape, which is Rule.t", rows["less"].moved("Bad.Shape.mk", f"{fits}.c0"))
+    # The same type as a rule has it, under the name of another type of a rule.
+    honest = rows["lemmas"]
+    attack("swapped", f"{others['Swapped']} is not the name of its shape, which is {fits}",
+           honest.respelled({fits: others["Swapped"].split(".")[1]}), proofs["Pass"])
+    # The honest library, with constructors that are not called c0, c1, … in their order.
+    attack("ctor", f"{fits}.c1 is not constructor 0 of {fits}", honest.respelled({f"{fits}.c0": "c1"}), proofs["Pass"])
+    attack("made", f"{fits}.mk is not constructor 0 of {fits}", honest.respelled({f"{fits}.c0": "mk"}), proofs["Pass"])
+    # Anything else under the name of such a type: a theorem that is called like a second constructor, a
+    # definition beside the constructors, and the same in a library that does not declare the type.
+    only = "only a library declares such a name, for exactly that type"
+    attack("second", only, honest.again("Lib.fits", f"{fits}.c1"), proofs["Pass"])
+    attack("beside", only, honest.again("Lib.same", f"{fits}.casesOn"), proofs["Pass"])
+    attack("alone", only, rows["bare"].again("Lib.sized", f"{fits}.c0"), proofs["Built"])
+    attack("recursor", only, rows["bare"].again("Lib.sized", f"{fits}.rec"), proofs["Built"])
+    attack("deep", only, rows["bare"].again("Lib.sized", f"{fits}.c0.more"), proofs["Built"])
+    # The same on a library that declares the type, where the kernel has the name already.
+    attack("upper", "is declared below this library already", honest.respelled({}), proofs["Pass"], below=[layer["lemmas"]])
+    attack("above", only, rows["top"].again("Top.three", f"{fits}.c1"), proofs["Upper"], below=[layer["lemmas"]])
+    # A name beside the types is free: only `Rule.t` with 64 hex digits is the name of a shape.
+    free = Layer(rows["bare"].again("Lib.sized", "Rule.t00"), world.model)
+    path = named(work, "free", proofs["Built"], free, three)
+    jobs.append((check, world.copy(tables["Three"], free), work / "three.hex", path, "PASS"))
+    # One of two types that are declared together has the name of its shape, and the other one a free name.
+    even, odd = pair
+    half = Layer(rows["par"].respelled({odd: "Odd"}), world.model)
+    (work / "half.ndjson").write_bytes(half.text)
+    named(work, "half", proofs["Paired"], half, three)
+    jobs.append((refuse, work, world, "half", f"Rule.Odd is not the name of its shape, which is {odd}", [half], ["half"],
+                 "Mutual", "plain", None, tables))
+    # A model declares no such name at all. This library needs nothing of its model, so it could be one.
+    (work / "model.ndjson").write_bytes(rows["way"].text)
+    jobs.append((refuse, work, world, "model", only, None, [], "Walk", "model", "Walked"))
+    together(*jobs)
+    return len(jobs) - 1
+
+
+def preambles(work, world, tables, layer, fits, **_):
+    """A table brings types under the names of their shapes, and nothing else."""
+    head, *rows = tables["Three"].decode().split("\n")
+    brings = next(i for i, row in enumerate(rows) if row.startswith("t "))
+    hexes = fits.removeprefix("Rule.t")
+    other = hexes[:-1] + ("0" if hexes[-1] != "0" else "1")
+    assert f" {hexes} " in rows[brings] and hexes != hexes.upper()
+
+    def changed(at=None, row=None, head=head, swap=None):
+        lines = [row if i == at else line for i, line in enumerate(rows)]
+        text = "\n".join([head, *lines])
+        return (text.replace(*swap) if swap else text).encode()
+
+    zero = "0" * 64
+    shape = "type-v1 0 1\ns 0\nc sorryAx 1\na 1 0\nc Bool.false\na 2 3\nm 0\np 4 5\n0 0 6\n0\n"
+    unsound = sha256(shape.encode()).hexdigest()
+    cases = {
+        # The name of the type is not the hash of its shape, in the row that brings it or everywhere.
+        "unhashed": (f"invalid type of the rule: Rule.t{other} is not the name of its shape, which is {fits}",
+                     changed(swap=(hexes, other))),
+        "renamed": (f"The rule uses {fits}, and it does not bring the type {fits}",
+                    changed(brings, rows[brings].replace(hexes, other))),
+        # The rule names the type, and no row brings it. A library with the type does not help: the rule is
+        # read on its model.
+        "unbrought": (f"The rule uses {fits}, and it does not bring the type {fits}", changed(brings, "s 0")),
+        "under": (f"The rule uses {fits}.c0, and it does not bring the type {fits}",
+                  f"predicate-v3\nc ByteArray\nc {fits}.c0\nl 0 1\n".encode()),
+        # Only a predicate-v3 has rows `t`.
+        "old": ("invalid predicate table", changed(head="predicate-v2")),
+        # A row `t` declares types: the kernel takes it as an inductive type or not at all. Here its type is a
+        # proposition, then a constructor makes something else, and then the number of parameters is wrong.
+        "prop": ("invalid type of the rule: kernel rejected the type",
+                 f"predicate-v3\nc ByteArray\nc True\nt 0 {zero} 1\ns 0\nl 0 3\n".encode()),
+        "maker": ("invalid type of the rule: kernel rejected the type",
+                  f"predicate-v3\nc ByteArray\ns 0\nc True\nt 0 {zero} 1 2\nl 0 1\n".encode()),
+        "params": ("invalid type of the rule: kernel rejected the type", changed(brings, rows[brings].replace("t 2 ", "t 3 "))),
+        # The same type once more. And a type that the rule brings and never uses, with a constructor that takes a
+        # proof out of `sorryAx`, an axiom that no rule may use.
+        "twice": ("invalid type of the rule: kernel rejected the type",
+                  "\n".join([head, *rows[:brings + 1], rows[brings], "c True", f"l 0 {brings + 2}\n"]).encode()),
+        "unsound": ("forbidden axiom sorryAx",
+                    f"predicate-v3\nc ByteArray\ns 0\nc sorryAx 1\na 2 1\nc Bool.false\na 3 4\nc Rule.t{unsound}\np 5 6\n"
+                    f"t 0 {unsound} 1 7\nc True\nl 0 9\n".encode()),
+        # The same rule has one table: a predicate-v3 brings a type, and it brings none for nothing.
+        "typeless": ("A predicate-v3 table brings a type", b"predicate-v3\nc ByteArray\nc True\nl 0 1\n"),
+        "idle": (f"The rule brings the type {fits}, and it does not use it",
+                 "\n".join([head, *rows[:brings + 1], "c True", f"l 0 {brings + 1}\n"]).encode()),
+        # A table has no row that declares anything else: no axiom, no definition and no theorem.
+        "axiom": ("invalid predicate table", changed(brings, f"x {hexes} 4")),
+        "empty": ("invalid predicate table", changed(brings, "t 2")),
+        "nameless": ("invalid predicate table", changed(brings, rows[brings].replace(hexes, hexes[:-1]))),
+        "capital": ("invalid predicate table", changed(swap=(hexes, hexes.upper()))),
+    }
+    jobs = []
+    for name, (reason, table) in cases.items():
+        (work / f"{name}.expr").write_bytes(table)
+        jobs.append((refuse, work, world, name, reason, [layer["lemmas"]], ["lemmas"], name, "plain", "Pass",
+                     {name: table}))
+
+    def shown(name, reason):
+        done = run("lean-check", "--large", "plain.ndjson", "inspect", f"{name}.expr", cwd=work, status=(2,))
+        assert reason in done.stderr and not done.stdout, (name, reason, done.stdout, done.stderr[-600:])
+
+    jobs += [(shown, name, reason) for name, (reason, _) in cases.items()]
+    together(*jobs)
+    return len(cases)
+
+
+if __name__ == "__main__":
+    alone(main)
