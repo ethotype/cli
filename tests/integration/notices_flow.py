@@ -18,7 +18,8 @@ from flow import PUBLISHER, cli, expect_proof, runtime_digest, scenario
 DOMAIN, DEFAULT = "example.org", "winterlock.app"
 DAY = 86400
 # A resolver whose answers are files. A file holds "signed CID" or "unsigned CID" for the DNSLink of a name, or
-# nothing for a signed answer that the name has no such record. Without a file the resolver cannot be reached.
+# nothing for a signed answer that the name has no such record. With "silent" it never answers and writes down its
+# process ID. Without a file the resolver cannot be reached.
 DELV = """#!/bin/sh
 set -eu
 name=
@@ -33,6 +34,7 @@ read -r kind key < "$file" || true
 case "$kind" in
     signed) echo '; fully validated' ;;
     unsigned) echo '; unsigned answer' ;;
+    silent) echo $$ >> "$TEST_DNS/waiting"; exec sleep 600 ;;
     *) echo '; negative response, fully validated'; exit 0 ;;
 esac
 echo "$name TXT \\"dnslink=/ipfs/$key\\""
@@ -74,6 +76,16 @@ class Lab:
         names = log.read_text().split() if log.exists() else []
         log.unlink(missing_ok=True)
         return names
+
+    def waiting(self):
+        """How many of the lookups that never answer still run."""
+        for _ in range(50):
+            left = [pid for pid in (self.dns / "waiting").read_text().split()
+                    if subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip("Z+\n ")]
+            if not left:
+                break
+            time.sleep(0.1)
+        return len(left)
 
     def wallet(self, *args, status=0, **settings):
         """Run the wallet. Returns stdout and stderr."""
@@ -226,18 +238,20 @@ def run_flow():
         out, _ = lab.wallet("check", prop, addr, "--accept-model", model)
         passes(out.rsplit(" ", 1)[0])
 
-        # Now nobody can be reached, or somebody answers without a signature that there is no list, or names
-        # an empty list without a signature. The copies of the wallet keep counting.
+        # Now nobody can be reached, or the resolver never answers, or somebody names an empty list without a
+        # signature. The copies of the wallet keep counting.
         empty, _ = lab.publish("notices = []\n")
-        for said in (None, f"unsigned {empty}"):
+        for said in (None, "silent", f"unsigned {empty}"):
             lab.answer(record(DOMAIN), said)
             lab.answer(record(DEFAULT), said)
             lab.later(2 * DAY)
             out, err = lab.wallet("check", ref, addr, status=2)
             assert f"{DEFAULT}: The model is known to be wrong." in out and f"{about} This block" in out, out
             assert not unread(err), err
+        # The check did not wait for the silent resolver, and no lookup outlives the command.
+        assert lab.waiting() == 0
         # After a week without an answer the wallet says how old its copies are.
-        lab.later(4 * DAY)
+        lab.later(2 * DAY)
         out, err = lab.wallet("check", ref, addr, status=2)
         assert len(unread(err)) == 2 and all("The copy in use is 8 days old" in line for line in unread(err)), err
         assert "is not signed and may be forged" in err, err

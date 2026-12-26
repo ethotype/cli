@@ -22,7 +22,7 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::BTreeMap,
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -154,19 +154,22 @@ impl Notice {
         }
     }
 
-    /// Whether the notice speaks against a check that read this chain at a block of this time. `chain` is None for
-    /// a runtime file, which reads no chain. The answer is a sentence about this check to add to the notice, and
-    /// None if the notice does not speak against it. What cannot be found out counts against the model.
-    fn against(&self, chain: Option<&Result<U256>>, time: Option<u64>) -> Option<String> {
+    /// Whether the notice speaks against a check that read this chain at a block of this time. `chain` gives None
+    /// for a runtime file, which reads no chain. The answer is a sentence about this check to add to the notice,
+    /// and None if the notice does not speak against it. What cannot be found out counts against the model, if the
+    /// answer depends on it: a block before the time of the notice is described, whatever its chain is.
+    fn against<'a>(&self, chain: &dyn Fn() -> Option<&'a Result<U256>>, time: Option<u64>) -> Option<String> {
         let Self::Covers { chain: covered, until, .. } = self else { return Some(String::new()) };
-        match chain? {
+        if time.is_some_and(|time| time < *until) {
+            return None;
+        }
+        match chain()? {
             Err(err) => Some(format!(" Which chain this check read could not be found out. {err}")),
             Ok(read) if *read != U256::from(*covered) => None,
-            Ok(_) => match time {
-                Some(time) if time < *until => None,
-                Some(time) => Some(format!(" This block has the time {}.", utc(time))),
-                None => Some(" The service did not say which time this block has.".into()),
-            },
+            Ok(_) => Some(match time {
+                Some(time) => format!(" This block has the time {}.", utc(time)),
+                None => " The service did not say which time this block has.".into(),
+            }),
         }
     }
 }
@@ -304,6 +307,19 @@ pub fn chosen(setting: &str) -> Result<Vec<Source>> {
         "Set ETHOTYPE_NOTICES to 1–{MAX_SOURCES} comma-separated domains or CIDs of lists of notices, or to {NONE}"
     );
     Ok(found)
+}
+
+/// The sources for rules from these domains, each once: the ones that ETHOTYPE_NOTICES names, or the domains and the
+/// default.
+fn sources(chosen: Option<Vec<Source>>, domains: &[&str]) -> Vec<Source> {
+    let named = domains.iter().chain([&DEFAULT]).map(|domain| Source::Domain(domain.to_string()));
+    let mut found: Vec<Source> = vec![];
+    for source in chosen.unwrap_or_else(|| named.collect()) {
+        if !found.contains(&source) {
+            found.push(source);
+        }
+    }
+    found
 }
 
 /// What a source answers.
@@ -563,29 +579,18 @@ impl<'a> Watch<'a> {
     /// Start to read the lists for rules from these domains. A wrong setting is an error, and nothing is checked.
     pub fn start(world: &'a dyn World, domains: &[&str], accepted: Vec<String>) -> Result<Self> {
         let chosen = world.notice_setting().map(|setting| chosen(&setting)).transpose()?;
-        let named = domains.iter().chain([&DEFAULT]).map(|domain| Source::Domain(domain.to_string()));
-        let mut sources: Vec<Source> = vec![];
-        for source in chosen.clone().unwrap_or_else(|| named.collect()) {
-            if !sources.contains(&source) {
-                sources.push(source);
-            }
-        }
         let now = world.now();
-        let (mut asked, mut got) = (vec![], vec![]);
-        // The default is the last one, so it is asked whatever the number of domains.
-        let spare = sources.len().saturating_sub(MAX_DOMAINS + 1);
-        for (index, source) in sources.into_iter().enumerate() {
-            let expected = chosen.is_some() || source == Source::Domain(DEFAULT.into());
+        let (mut asked, mut got, mut others) = (vec![], vec![], 0);
+        for source in sources(chosen.clone(), domains) {
+            let default = source == Source::Domain(DEFAULT.into());
+            let expected = chosen.is_some() || default;
             let copy = match &source {
                 Source::Domain(domain) => load(domain, now),
                 Source::Cid(_) => None,
             };
             let read = copy.as_ref().and_then(|copy| copy.read.clone());
             let since = |time: u64| now.saturating_sub(time);
-            if chosen.is_none() && index < spare {
-                let why = format!("One command asks at most {MAX_DOMAINS} domains");
-                got.push(fallback(&source, read, why, now));
-            } else if let Some((_, list)) = read.clone().filter(|(at, _)| since(*at) < FRESH) {
+            if let Some((_, list)) = read.clone().filter(|(at, _)| since(*at) < FRESH) {
                 got.push(Got { source, list, problem: None });
             } else if let Some(copy) = copy.as_ref().filter(|copy| since(copy.asked) < PAUSE) {
                 let why = format!(
@@ -593,7 +598,12 @@ impl<'a> Watch<'a> {
                     since(copy.asked) / 60
                 );
                 got.push(fallback(&source, read, why, now));
+            } else if !default && others == MAX_DOMAINS {
+                // The next command asks this one, because it has fresh copies of the others.
+                let why = format!("One command asks at most {MAX_DOMAINS} domains");
+                got.push(fallback(&source, read, why, now));
             } else {
+                others += usize::from(!default);
                 let answer = world.notices(&source);
                 asked.push(Asked { source, expected, copy, answer });
             }
@@ -618,38 +628,43 @@ impl<'a> Watch<'a> {
         self
     }
 
-    /// The lists for a rule that was read through the catalog of this domain, or through none.
-    pub fn scope<'s>(&'s self, domain: Option<&'s str>) -> Scope<'s> {
-        Scope { watch: self, domain }
+    /// The lists for a rule that was read through the catalogs of these domains, or through none.
+    pub fn scope<'s>(&'s self, domains: &'s [&'s str]) -> Scope<'s> {
+        Scope { watch: self, domains }
     }
 
-    fn keep(asked: &Asked, answer: Result<Published>, now: u64) -> Got {
-        let (got, copy) = settle(&asked.source, asked.expected, asked.copy.clone(), answer, now);
-        if let (Source::Domain(domain), Some(copy)) = (&asked.source, &copy) {
-            store(domain, copy);
-        }
+    fn keep(&self, asked: &Asked, answer: Result<Published>) -> Got {
+        let now = self.world.now();
+        let Source::Domain(domain) = &asked.source else {
+            return settle(&asked.source, asked.expected, None, answer, now).0;
+        };
+        // Another command can have read the list meanwhile. A lookup that failed must not put an older copy back.
+        let read = |copy: &Option<Kept>| copy.as_ref().and_then(|copy| copy.read.as_ref()).map(|(at, _)| *at);
+        let copy = Some(load(domain, now)).filter(|new| read(new) > read(&asked.copy));
+        let copy = copy.unwrap_or_else(|| asked.copy.clone());
+        let (got, copy) = settle(&asked.source, asked.expected, copy, answer, now);
+        copy.iter().for_each(|copy| store(domain, copy));
         got
     }
 
     /// Wait for the answers that are still to come, until the time of this command for them is over.
     fn collect(&self) {
-        let (now, patience) = (self.world.now(), self.world.patience());
-        for mut asked in self.asked.take() {
+        let patience = self.world.patience();
+        for asked in self.asked.take() {
             let left = (self.started + patience).saturating_duration_since(Instant::now());
             let answer = match asked.answer.recv_timeout(left) {
                 Ok(answer) => answer,
                 Err(RecvTimeoutError::Disconnected) => Err(invalid!("The lookup ended without an answer")),
                 Err(RecvTimeoutError::Timeout) => {
                     let seconds = patience.as_secs_f32();
-                    let got = Self::keep(&asked, Err(invalid!("No answer within {seconds} seconds")), now);
-                    // What the machine keeps now says that the lookup failed. A late answer replaces that.
-                    asked.copy = Some(Kept { asked: now, read: asked.copy.take().and_then(|copy| copy.read) });
+                    // What the machine keeps then says that the lookup failed. A late answer replaces that.
+                    let got = self.keep(&asked, Err(invalid!("No answer within {seconds} seconds")));
                     self.got.borrow_mut().push(got);
                     self.late.borrow_mut().push(asked);
                     continue;
                 }
             };
-            self.got.borrow_mut().push(Self::keep(&asked, answer, now));
+            self.got.borrow_mut().push(self.keep(&asked, answer));
         }
     }
 }
@@ -657,41 +672,29 @@ impl<'a> Watch<'a> {
 impl Drop for Watch<'_> {
     /// An answer that came after the command stopped waiting, or that no verdict needed, serves the next command.
     fn drop(&mut self) {
-        let now = self.world.now();
         for asked in self.asked.take().into_iter().chain(self.late.take()) {
             if let Ok(answer) = asked.answer.try_recv() {
-                Self::keep(&asked, answer, now);
+                self.keep(&asked, answer);
             }
         }
     }
 }
 
-/// The lists that count for one rule: those of the domain whose catalog it was read through, and the default.
+/// The lists that count for one rule: those of the domains whose catalogs it was read through, and the default.
 #[derive(Clone, Copy)]
 pub struct Scope<'a> {
     watch: &'a Watch<'a>,
-    domain: Option<&'a str>,
+    domains: &'a [&'a str],
 }
 
 impl Scope<'_> {
-    fn sources(&self) -> Vec<Source> {
-        let named = self.domain.iter().chain([&DEFAULT]).map(|domain| Source::Domain(domain.to_string()));
-        let mut sources: Vec<Source> = vec![];
-        for source in self.watch.chosen.clone().unwrap_or_else(|| named.collect()) {
-            if !sources.contains(&source) {
-                sources.push(source);
-            }
-        }
-        sources
-    }
-
     /// The notices about a model with the names of their sources, and the sources that could not be read. The
     /// user reads once about each of those.
     fn found(&self, model: &str) -> (Vec<(String, Notice)>, Vec<Unread>) {
         self.watch.collect();
         let got = self.watch.got.borrow();
         let (mut notices, mut unread) = (vec![], vec![]);
-        for source in self.sources() {
+        for source in sources(self.watch.chosen.clone(), self.domains) {
             let known = got.iter().find(|got| got.source == source);
             let listed = known.and_then(|got| got.list.as_ref()).and_then(|list| list.models.get(model));
             notices.extend(listed.into_iter().flatten().map(|notice| (source.to_string(), notice.clone())));
@@ -730,13 +733,13 @@ impl Scope<'_> {
             *report = (!unread.is_empty()).then(|| Report { model, unread, ..Report::default() });
             return Ok(Effect::Stands);
         }
-        // Only a notice about a chain needs to know which chain this is. A runtime file is of none.
-        let about_chain = found.iter().any(|(_, notice)| matches!(notice, Notice::Covers { .. }));
-        let chain = (about_chain && snapshot.address.is_some()).then(|| world.observe(snapshot, "chainid"));
+        // Asked once, and only for a notice whose time has come. A runtime file is of no chain.
+        let read = OnceCell::new();
+        let chain = || snapshot.address.as_ref().map(|_| read.get_or_init(|| world.observe(snapshot, "chainid")));
         let accepted = self.watch.accepted.contains(&model);
         let (mut notices, mut against) = (vec![], vec![]);
         for (source, notice) in found {
-            let said = notice.against(chain.as_ref(), snapshot.time);
+            let said = notice.against(&chain, snapshot.time);
             let text = format!("{source}: {}{}", notice.text(), said.as_deref().unwrap_or_default());
             let line = match &said {
                 Some(_) if !accepted => {
@@ -883,7 +886,7 @@ mod tests {
             // It speaks against every check, also one of a runtime file or of another chain.
             let other = Ok(U256::from(5));
             for (chain, time) in [(None, None), (Some(&other), Some(0)), (Some(&Ok(U256::from(1))), Some(0))] {
-                assert_eq!(unread.against(chain, time).as_deref(), Some(""));
+                assert_eq!(unread.against(&|| chain, time).as_deref(), Some(""));
             }
             let text = unread.text();
             assert!(text.contains("Update Ethotype") && text.chars().all(content::printable), "{text}");
@@ -915,14 +918,19 @@ mod tests {
             (None, Some(AMSTERDAM), false),
             // What cannot be found out counts against the model.
             (Some(&mainnet), None, true),
-            (Some(&failed), Some(0), true),
+            (Some(&failed), Some(AMSTERDAM), true),
             (Some(&failed), None, true),
+            // Before the time it makes no difference which chain this is.
+            (Some(&failed), Some(AMSTERDAM - 1), false),
         ] {
-            assert_eq!(notice.against(chain, time).is_some(), against, "{chain:?} {time:?}");
+            assert_eq!(notice.against(&|| chain, time).is_some(), against, "{chain:?} {time:?}");
             // A model that is wrong is wrong everywhere.
-            assert_eq!(wrong().against(chain, time).as_deref(), Some(""));
+            assert_eq!(wrong().against(&|| chain, time).as_deref(), Some(""));
         }
-        let said = notice.against(Some(&mainnet), Some(AMSTERDAM + 11)).unwrap();
+        // Nobody is asked for the chain then, and never for a model that is wrong.
+        assert_eq!(notice.against(&|| panic!("asked"), Some(AMSTERDAM - 1)), None);
+        assert!(wrong().against(&|| panic!("asked"), None).is_some());
+        let said = notice.against(&|| Some(&mainnet), Some(AMSTERDAM + 11)).unwrap();
         assert_eq!(said, " This block has the time 2027-01-26T00:00:11Z.");
         assert_eq!(
             notice.text(),
@@ -1130,8 +1138,9 @@ mod tests {
     /// What a new command shows about the model of the rule: its notices, what it says on stderr, and how many
     /// sources it asked.
     fn shown(world: &Fake, domain: Option<&str>) -> (Vec<String>, String, usize) {
-        let watch = Watch::start(world, &domain.into_iter().collect::<Vec<_>>(), vec![]).unwrap();
-        let lines = watch.scope(domain).lines(&rule()).unwrap();
+        let domains: Vec<_> = domain.into_iter().collect();
+        let watch = Watch::start(world, &domains, vec![]).unwrap();
+        let lines = watch.scope(&domains).lines(&rule()).unwrap();
         drop(watch);
         (lines, world.err.take(), world.called("notices"))
     }
@@ -1246,8 +1255,8 @@ mod tests {
         later(&world, PAUSE);
         let watch = Watch::start(&world, &[ORG], vec![]).unwrap();
         for _ in 0..3 {
-            assert!(watch.scope(Some(ORG)).lines(&rule()).unwrap().is_empty());
-            assert!(watch.scope(None).lines(&rule()).unwrap().is_empty());
+            assert!(watch.scope(&[ORG]).lines(&rule()).unwrap().is_empty());
+            assert!(watch.scope(&[]).lines(&rule()).unwrap().is_empty());
         }
         assert_eq!((world.err.take().lines().count(), world.called("notices")), (2, 2));
     }
@@ -1290,7 +1299,7 @@ mod tests {
         world.silent = vec![ORG.into()];
         let started = Instant::now();
         let watch = Watch::start(&world, &[ORG], vec![]).unwrap();
-        let lines = watch.scope(Some(ORG)).lines(&rule()).unwrap();
+        let lines = watch.scope(&[ORG]).lines(&rule()).unwrap();
         assert!(lines.is_empty() && started.elapsed() < Duration::from_secs(2));
         let err = world.err.take();
         assert!(
@@ -1317,17 +1326,56 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_lookup_keeps_what_another_command_read_meanwhile() {
+        // Checks can run side by side. The one that reaches nobody must not hide what another one has read.
+        for silent in [false, true] {
+            let (mut world, _folder) = world(&[(ORG, Some(&List::default())), (DEFAULT, None)]);
+            assert_eq!(shown(&world, Some(ORG)), (vec![], String::new(), 2));
+            later(&world, FRESH);
+            world.lists.clear();
+            world.silent = if silent { vec![ORG.into()] } else { vec![] };
+            let watch = Watch::start(&world, &[ORG], vec![]).unwrap();
+            later(&world, 1);
+            let now = world.clock.get();
+            store(ORG, &Kept { asked: now, read: Some((now, Some(list(&[wrong()])))) });
+            later(&world, 1);
+            // This command has the new notice too, and so has every later one.
+            assert_eq!(watch.scope(&[ORG]).lines(&rule()).unwrap().len(), 1);
+            drop(watch);
+            later(&world, FRESH - 2);
+            assert_eq!(shown(&world, Some(ORG)).0.len(), 1);
+            assert_eq!(load(ORG, world.clock.get()).unwrap().read.unwrap().0, now);
+        }
+    }
+
+    #[test]
     fn many_domains_are_not_all_asked() {
-        let (world, _folder) = world(&[(DEFAULT, None)]);
-        let names: Vec<_> = (0..MAX_DOMAINS + 2).map(|at| format!("a{at}.org")).collect();
-        let domains: Vec<_> = names.iter().map(String::as_str).chain([DEFAULT, "a3.org"]).collect();
-        let watch = Watch::start(&world, &domains, vec![]).unwrap();
-        // The default is among those that are asked, and each source once.
-        let calls = world.calls.take();
-        assert_eq!(calls.len(), MAX_DOMAINS + 1);
-        assert!(calls.contains(&format!("notices {DEFAULT}")) && !calls.contains(&"notices a0.org".to_string()));
-        assert!(watch.scope(Some("a0.org")).lines(&rule()).unwrap().is_empty());
-        assert!(world.err.take().contains("a0.org could not be read. One command asks at most 16 domains"));
+        let (mut world, _folder) = world(&[(DEFAULT, None)]);
+        let names: Vec<_> = (0..MAX_DOMAINS + 2).map(|at| format!("a{at:02}.org")).collect();
+        world.lists.extend(names.iter().map(|name| (name.clone(), None)));
+        let others = names.iter().map(String::as_str);
+        // The default is always among those that are asked, wherever a folder names it, and each source once.
+        for domains in [
+            others.clone().chain([DEFAULT, "a03.org"]).collect::<Vec<_>>(),
+            [DEFAULT].into_iter().chain(others).collect(),
+        ] {
+            later(&world, FRESH);
+            let watch = Watch::start(&world, &domains, vec![]).unwrap();
+            let calls = world.calls.take();
+            assert_eq!(calls.len(), MAX_DOMAINS + 1);
+            assert!(calls.contains(&format!("notices {DEFAULT}")) && calls.contains(&"notices a15.org".to_string()));
+            assert!(watch.scope(&["a16.org"]).lines(&rule()).unwrap().is_empty());
+            // Without any copy the user reads that this one was left out. A copy from yesterday serves.
+            let err = world.err.take();
+            let told = err.contains("a16.org could not be read. One command asks at most 16 domains");
+            assert_eq!((told, err.is_empty()), (domains[0] != DEFAULT, domains[0] == DEFAULT), "{err}");
+            drop(watch);
+            // The next command asks the others. Then every copy is fresh.
+            drop(Watch::start(&world, &domains, vec![]).unwrap());
+            assert_eq!(world.calls.take(), ["notices a16.org", "notices a17.org"]);
+            drop(Watch::start(&world, &domains, vec![]).unwrap());
+            assert_eq!(world.called("notices"), 0);
+        }
     }
 
     #[test]
@@ -1459,9 +1507,12 @@ mod tests {
                 (Some(8453), Some(1001), None),
                 // What the service does not say counts against the model.
                 (Some(1), None, Some(" The service did not say which time this block has.")),
-                (None, Some(999), Some(" Which chain this check read could not be found out. Cannot observe chainid")),
+                (None, Some(1000), Some(" Which chain this check read could not be found out. Cannot observe chainid")),
+                // Unless the answer does not depend on it. A service that fails then takes no verdict away.
+                (None, Some(999), None),
             ] {
                 on_chain(&mut world, chain, time);
+                world.calls.take();
                 for verdict in [Pass, Fail] {
                     let (exit, out, err) = checked(&world, verdict, &["check", &prop, FIRST]);
                     let Some(about_block) = withheld else {
@@ -1472,6 +1523,8 @@ mod tests {
                             err.lines().last(),
                             Some(&*format!("Notice from {notice} It does not speak against this check."))
                         );
+                        // Before the time of a notice the check asks the service for nothing more than without it.
+                        assert!(time >= Some(1000) || world.called("observe") == 0);
                         continue;
                     };
                     let expected = format!(
@@ -1879,13 +1932,34 @@ mod tests {
             assert_eq!((exit, words(&out)), (1, vec!["a PASS".to_string(), "d FAIL".into()]));
             assert!(out.lines().all(|line| line.contains(&format!(" accepted_model={} ", model()))), "{out}");
             assert_eq!(err.matches("Notice from").count(), 1, "{err}");
-            // The same rule under two names of a folder: each has the notices of the domain that it was saved from.
-            let saved =
-                format!("[properties]\nfrom-domain = {{ cid = \"{a}\", source = \"{DOMAIN}\" }}\nmine = \"{a}\"\n");
+            // The same rule under several names of a folder has one answer. The notices of each domain that it was
+            // saved from count, and Lean is asked once, as without notices.
+            let saved = format!(
+                "[properties]\nfirst = \"{a}\"\nsecond = {{ cid = \"{a}\", source = \"{DOMAIN}\" }}\n\
+                 third = {{ cid = \"{a}\", source = \"other.org\" }}\n"
+            );
             world.file(catalog::FILE, saved);
-            world.verdicts.borrow_mut().extend([Pass, Pass]);
+            world.lists.insert("other.org".into(), None);
+            let mut asked = vec![];
+            for (setting, option, expected) in
+                [(Some("none"), &[][..], "PASS"), (None, &[], "UNKNOWN"), (None, &["--accept-model", &model()], "PASS")]
+            {
+                world.notices = setting.map(String::from);
+                world.verified.take();
+                world.verdicts.borrow_mut().push_back(Pass);
+                let (exit, out, err) = run(&world, &[&["check", "--local", FIRST][..], option].concat());
+                assert_eq!(exit, if expected == "PASS" { 0 } else { 2 }, "{out}{err}");
+                assert_eq!(words(&out), ["first", "second", "third"].map(|name| format!("{name} {expected}")));
+                asked.push(world.verified.take());
+            }
+            assert!(asked[0].len() == 1 && asked[1] == asked[0] && asked[2] == asked[0]);
+            // A notice of the domain that the last name was saved from counts as well.
+            world.lists.insert(DOMAIN.into(), None);
+            world.lists.insert("other.org".into(), Some(listed(&world, &model(), vec![wrong()])));
+            world.notices = None;
+            world.verdicts.borrow_mut().push_back(Pass);
             let (exit, out, _) = run(&world, &["check", "--local", FIRST]);
-            assert_eq!((exit, words(&out)), (2, vec!["from-domain UNKNOWN".to_string(), "mine PASS".into()]));
+            assert!(exit == 2 && out.lines().all(|line| line.contains(" other.org: The model is known")), "{out}");
         }
 
         #[test]

@@ -34,6 +34,7 @@ fn main() {
         }
     })
     .unwrap_or(2);
+    let _mess = sys::clean_up();
     report(status);
     std::process::exit(status);
 }

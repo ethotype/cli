@@ -58,7 +58,7 @@ A list maps the CID of a model to notices. Only the notices under the CID of the
 | `wrong` | The model is wrong. | Every check of a rule on this model, of an address or of a file. |
 | `covers` | The model describes the chain with the number `chain` only before the Unix time `until`. | A check of a deployed address, if the service answers `eth_chainId` with `chain` and the block that the check read has a `timestamp` of `until` or later. |
 
-A `covers` notice says nothing about a check on another chain, and nothing about a check of a runtime file, which reads no chain. One second before `until` it has no effect. What cannot be found out counts against the model: if the service does not say which chain it serves, or the block has no time, the answer is UNKNOWN.
+A `covers` notice says nothing about a check on another chain, and nothing about a check of a runtime file, which reads no chain. One second before `until` it has no effect on any check, and the check does not even ask which chain this is. From `until` on, what cannot be found out counts against the model: if the service does not say which chain it serves, or the block has no time, the answer is UNKNOWN.
 
 The time is the time of the block that the check read, not the time of your clock. A publisher who wants to warn earlier writes an earlier time.
 
@@ -83,6 +83,8 @@ The line of a verdict that stands against a notice ends with `accepted_model=`, 
 | `DOMAIN/NAME`, or `DOMAIN` for the whole catalog | The list of that domain and the list of `winterlock.app`. |
 | A name that `ethotype add` saved from a domain | The list of that domain and the list of `winterlock.app`. |
 | A catalog CID, a property CID, a fetched copy, or a rule of your own project | The list of `winterlock.app`. |
+
+`ethotype check --local` gives a rule that the folder saved under several names one answer, so the lists of all domains that it was saved from count for it. One command asks up to 16 domains and `winterlock.app`. If a folder names more, it says which list it has not read, and the next command asks for that one.
 
 A domain publishes its list beside its catalog, one label further down, and Ethotype finds it the same way.
 
@@ -123,8 +125,9 @@ This has a price, and you should know it:
 
 - **A new notice reaches a machine up to a day late.**
 - **Whoever can block the lookup can hide a new notice.** That is somebody who controls your network, your resolver or the gateways. For a week after the last read nothing shows this. After that every check says that the list could not be read, for as long as the lookup is blocked, and still gives its verdict. A script that does not read stderr or `unread_notice_lists` never notices.
+- **Whoever can answer DNS in place of the domain can repeat an old signed answer.** It names the old list, and the machine takes that for a fresh read. So a new notice stays hidden without a sign until the old signature expires. The zone decides when that is, often after days or weeks. Then the week above begins.
 - Nobody can add a notice without the signature of the domain. A notice that your machine has read keeps counting while the list cannot be read, however long.
-- **Whoever can forge DNS answers can hide the list of a catalog's domain from a machine that never read it, without a sign and for as long as he does it.** Most domains have no list. A machine can often not prove that: Ethotype's own DNSSEC check verifies records and not their absence, and only BIND `delv` does both. So an answer "no such record" without proof is believed for the domain of a catalog from which this machine never read a list. It is not believed for `winterlock.app`, for a source in `ETHOTYPE_NOTICES`, or for a domain whose list this machine has read. There it counts as a lookup that failed.
+- **Whoever can forge DNS answers can hide the list of a catalog's domain from a machine that never read it, without a sign, for as long as he does it and up to a day longer.** Most domains have no list. A machine can often not prove that: Ethotype's own DNSSEC check verifies records and not their absence, and only BIND `delv` does both. So an answer "no such record" without proof is believed for the domain of a catalog from which this machine never read a list. It is not believed for `winterlock.app`, for a source in `ETHOTYPE_NOTICES`, or for a domain whose list this machine has read. There it counts as a lookup that failed.
 - Whoever can write into the folder of copies can hide notices. Ethotype uses the folder only if it and the folders above it are yours and nobody else can write to them. With `ETHOTYPE_NO_CACHE=1` there are no copies and every check asks.
 
 If a verdict must not stand on an old list, treat a result with `unread_notice_lists` as UNKNOWN in your own code.
