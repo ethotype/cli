@@ -14,7 +14,7 @@ elab "keepImports%" : term => do
 private def codeTerm (code : Runtime) :=
   mkApp2 (mkConst `Demo.Code.mk) (mkRawNatLit code.size) (mkRawNatLit code.bytes)
 
--- `PrettyPrinter.ppExprLegacy` of Lean 4.36.0 for a closed term. Lean 4.37.1 has it no more.
+-- `PrettyPrinter.ppExpr` for a closed term, outside of any elaboration.
 private def printed (env : Environment) (opts : Options) (e : Expr) : IO Format :=
   Prod.fst <$> ((withOptions (fun _ => opts) <| PrettyPrinter.ppExpr e).run' {} {}).toIO
     { fileName := "<PrettyPrinter>", fileMap := default }

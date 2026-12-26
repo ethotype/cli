@@ -35,7 +35,7 @@ echo "_dnslink.pcc.example.org. TXT \\"dnslink=/ipfs/$TEST_RECORD\\""
         for clause in ("Exit.ExitWithin", "Exit.NoOutsiderWrites", "Exit.PreservesTime"):
             assert clause in shown
         assert fetch(lab.client, lab.reader, ref) == fetch(lab.client, lab.reader, original)
-        assert len(fetch(lab.client, lab.reader, "--definitions", ref)) == 1298108
+        assert len(fetch(lab.client, lab.reader, "--definitions", ref)) == 1314456
         assert original in lab.wallet("add", ref)
         assert fetch(lab.client, lab.reader, "exit") == fetch(lab.client, lab.reader, ref)
         assert not lab.wallet("outdated")

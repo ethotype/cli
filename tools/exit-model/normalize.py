@@ -1,4 +1,4 @@
-"""Model-specific reindexing of full Lean 4.36 NDJSON. Only run on the reviewed local model."""
+"""Model-specific reindexing of full Lean NDJSON. Only run on the reviewed local model."""
 import argparse
 import json
 import subprocess

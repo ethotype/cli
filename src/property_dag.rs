@@ -39,7 +39,7 @@ pub const MAX_MANIFEST: usize = 1024;
 
 /// The parts that the manifest of a model in several parts lists, in order. None if the bytes are no canonical
 /// manifest of that kind. Such a model means something only on the Lean that it names, so another Lean than
-/// the one for such models is refused here, before anything is fetched or checked.
+/// ours is refused here, before anything is fetched or checked.
 pub fn large(raw: &[u8]) -> Result<Option<Vec<String>>> {
     let version = raw.get(6).and_then(|head| raw.get(7..7 + usize::from(head.wrapping_sub(0x60)))).unwrap_or_default();
     let count = raw.get(13 + version.len()).map_or(0, |head| usize::from(head.wrapping_sub(0x80)));
@@ -57,8 +57,7 @@ pub fn large(raw: &[u8]) -> Result<Option<Vec<String>>> {
     let ours = models::LEAN;
     need!(
         version == ours,
-        "These Lean definitions need Lean {version}. This version of ethotype checks models in several parts with \
-         Lean {ours}"
+        "These Lean definitions need Lean {version}. This version of ethotype checks with Lean {ours}"
     );
     Ok(Some(parts))
 }
@@ -227,15 +226,15 @@ mod tests {
         let parts = |model: &Model| -> Vec<_> {
             model.parts.iter().map(|part| (part.name, part.cid.clone(), part.size)).collect()
         };
-        let bytecode = ("model", "bafkreigpnpt3rknao5nsh7obvhy6hsylzg7lhi76cabfg5jefgfq7e5shm".to_string(), 371317);
+        let bytecode = ("model", "bafkreifw2m4jbw6vq5yvojkmaw6qihmct76jd4622dampf63wmju5tdb6e".to_string(), 371317);
         assert_eq!((models::bytecode().module, parts(models::bytecode())), ("Bytecode", vec![bytecode]));
         let exit = [
-            ("model", "bafkreiexek4nvu2bhmmtgejgp2pdnz27m45fdb4kyw3dn2v7synqamjmee".to_string(), 1255301),
-            ("tail", "bafkreiaoyqkyuc7udk4ud4qrsle4etnnigq73gnbd7yixwj6ibt3khgntm".to_string(), 42807),
+            ("model", "bafkreiaz3nexhh33w4ao47afbn4hqqxscxh6villmrsxdmktm3qk2sdo4q".to_string(), 1271649),
+            ("tail", "bafkreigggu3ivgfujyqxpzqj2abvedgcja7n7qssktsjpfrtgh3ls5z2sa".to_string(), 42807),
         ];
         assert_eq!((models::exit().module, parts(models::exit())), ("ExitModel", exit.to_vec()));
-        assert_eq!(model_cid(models::bytecode()), "bafyreidatr7kwzwkvuopryeylioar2ww45g3tsb3f2optln2caix7fuuiu");
-        assert_eq!(model_cid(models::exit()), "bafyreihkv6igf7gicjma6duva3h7ycv3cwecmy7w726xpn7ih5mxcstere");
+        assert_eq!(model_cid(models::bytecode()), "bafyreiczngpo5sw7pp7u6f7b3jvmx3dzlnejnnud7wuvhcjz7nc4p4ub3i");
+        assert_eq!(model_cid(models::exit()), "bafyreidg257xfurz6qecq4x37opxzkkykprkee7xjdqx4gvtgsx34hpi7e");
     }
 
     #[test]
@@ -262,8 +261,8 @@ mod tests {
     #[test]
     fn roundtrip() {
         for (rule, digest) in [
-            (Rule::plain(TERM), "4ae97b0887e1cc18af7a5f758980edc30b1e1f89ce060814e51b14b8a306ab06"),
-            (Rule::plain(EXIT), "03c35fba35f614bad68add6545f51c737c97a1f8e1ee8b9a41750792d6867ca6"),
+            (Rule::plain(TERM), "7fb139f08cad9b37b2455814914363dc8fe57ec9ded9037e7efbe4d0b418d33b"),
+            (Rule::plain(EXIT), "0727948b0d6997215ad796eb991bedf7e5b0662222c22fc145d80b2d4b32da22"),
             (own(), "OWN"),
         ] {
             let world = Fake::new();
@@ -454,18 +453,15 @@ mod tests {
     fn another_lean_is_refused_by_name() {
         let (rule, _) = large(1);
         let parts = listed(rule.own().unwrap());
-        // Also the Lean of the models in one or two blocks: it checks no model in several parts.
-        for version in ["4.35.0", "4.36.0", "4.37.0", "4.37.1-rc1", "4.38.0", "5"] {
+        for version in ["4.36.0", "4.37.0", "4.37.1-rc1", "4.38.0", "5"] {
             let world = Fake::new();
             publish(&world, &rule);
             let other = large_index(version, &parts);
             let key = world.block(&root(&world.block(&other, Codec::Dag), &world.block(TERM, Codec::Raw)), Codec::Dag);
             world.called("get");
             let error = read(&get(&world), &key).unwrap_err();
-            let text = format!(
-                "These Lean definitions need Lean {version}. This version of ethotype checks models in several parts \
-                 with Lean 4.37.1"
-            );
+            let text =
+                format!("These Lean definitions need Lean {version}. This version of ethotype checks with Lean 4.37.1");
             assert_eq!((error.kind, error.text), (crate::error::Kind::Invalid, text));
             // Nothing of such a model is fetched.
             assert_eq!(world.called("get"), 3);

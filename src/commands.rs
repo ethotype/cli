@@ -160,13 +160,10 @@ pub static COMMANDS: [Command; 20] = [
     Command {
         name: "setup",
         summary: "Install Lean now instead of at the first check",
-        usage: &["[-h] [--large]"],
+        usage: &["[-h]"],
         about: "The first command that needs Lean does this by itself. Download the pinned Lean toolchain (about \
-                600 MB), compile the models used by every check and add the manual page. Rules on a model in several \
-                parts need another version of Lean. It is a second download (about 700 MB), and --large gets it too. \
-                Safe to run again.",
-        args: &[flag("--large", "Also install the Lean for models in several parts")],
-        examples: "ethotype setup\nethotype setup --large",
+                700 MB), compile the models used by every check and add the manual page. Safe to run again.",
+        examples: "ethotype setup",
         ..EMPTY
     },
     Command {
@@ -356,14 +353,10 @@ pub static COMMANDS: [Command; 20] = [
     Command {
         name: "env",
         summary: "Run Lean with the models",
-        usage: &["[-h] [--large] {lean} FILE.lean"],
+        usage: &["[-h] {lean} FILE.lean"],
         about: "Run one trusted local Lean file offline with the pinned toolchain and \
                 Bytecode, ExitModel and the model of this project available. Lean code can have side effects.",
-        args: &[
-            Arg { value: "{lean}", ..place("tool", "") },
-            place("FILE.lean", "Trusted local source"),
-            flag("--large", "Use the Lean for models in several parts, without the model of this project"),
-        ],
+        args: &[Arg { value: "{lean}", ..place("tool", "") }, place("FILE.lean", "Trusted local source")],
         examples: "ethotype env lean SizeLimit.lean",
         ..EMPTY
     },

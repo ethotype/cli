@@ -4,12 +4,12 @@ The bytecode and exit models have independent exports. Each contains the declara
 
 | Model | Root | Declarations | Compressed blocks |
 | --- | --- | ---: | ---: |
-| [Bytecode](../../lean/Bytecode.lean) | `Demo.Code.boundary` | 279 | 54,761 B |
-| [Exit](../../lean/ExitModel.lean) | `Exit.Policy` | 694 | 188,641 B + 6,576 B |
+| [Bytecode](../../lean/Bytecode.lean) | `Demo.Code.boundary` | 279 | 54,760 B |
+| [Exit](../../lean/ExitModel.lean) | `Exit.Policy` | 705 | 190,817 B + 6,564 B |
 
-The bytecode root reaches `Demo.Code`, its constructor, both fields and `Demo.Code.read`. The check rejects an export missing any of these or containing an `Exit.*` declaration. The exit export starts with the dependencies of `Exit.run` and appends the remaining policy definitions. Its blocks retain their original CIDs. The two exports overlap in mathematical content and are compressed separately.
+The bytecode root reaches `Demo.Code`, its constructor, both fields and `Demo.Code.read`. The check rejects an export missing any of these or containing an `Exit.*` declaration. The exit export starts with the dependencies of `Exit.run` and appends the remaining policy definitions. The two exports overlap in mathematical content and are compressed separately.
 
-The exports include definitions from Lean 4.36.0. See the [Lean license](../../npm/licenses/lean.txt) and [upstream notices](../../npm/licenses/lean-dependencies.txt).
+The exports include definitions from Lean 4.37.1, and their first line names it. So another version of Lean gives other blocks and CIDs, also where all declarations are the same. See the [Lean license](../../npm/licenses/lean.txt) and [upstream notices](../../npm/licenses/lean-dependencies.txt).
 
 ## Check a release
 
@@ -26,4 +26,4 @@ The check extracts [pinned QED source](https://github.com/stubbi/qed/tree/b3356f
 2. Use QED to find reachable declarations. Reindex each export, erase local binder names and compare each compressed chunk byte for byte with the files in `lean/bytecode/` and `lean/exit/`.
 3. Decompress and reassemble each export. Require QED to recover the same declaration hashes and axiom sets as the original Lean export. The wallet verifies each runtime proof separately.
 
-For an intentional update, review the Lean edits, then run the same command with `--write`. This replaces each model's blocks after its QED comparison. Review and update the block bindings in `src/models.rs` and source digests in `src/lean/mod.rs`, rerun the check and exercise the wallet before publishing.
+For an intentional update, review the Lean edits, then run the same command with `--write`. This replaces each model's blocks after its QED comparison. Review and update the digests of the exports in `src/bundle.rs`, the CIDs in the tests of `src/property_dag.rs` and the source digests in `src/lean/mod.rs`, rerun the check and exercise the wallet before publishing.

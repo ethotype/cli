@@ -199,7 +199,7 @@ If two of your types have the same shape, both are one type of the rule. `Target
 
 ## Proofs with a library
 
-A proof table holds 1 MiB. A proof about a real contract in a large model needs more: lemmas about the model, and definitions that only proofs use. They go into a [library](ipfs.md#libraries-of-theorems), which the proof names by its CID. A library is for a rule on a [model in several parts](ipfs.md#models-in-several-parts), and neither `ethotype.toml` nor `ethotype publish proof` writes one yet. The lower-level tools do, from trusted local sources. They compile everything on such a model with [the Lean for it](assumptions.md#versions-of-lean), which `ethotype setup --large` installs:
+A proof table holds 1 MiB. A proof about a real contract in a large model needs more: lemmas about the model, and definitions that only proofs use. They go into a [library](ipfs.md#libraries-of-theorems), which the proof names by its CID. A library is for a rule on a [model in several parts](ipfs.md#models-in-several-parts), and neither `ethotype.toml` nor `ethotype publish proof` writes one yet. The lower-level tools do, from trusted local sources:
 
 ```sh
 # The model as text, and the lemmas that a proof needs. Name the theorems. What they use comes along.

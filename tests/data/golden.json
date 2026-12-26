@@ -1,16 +1,16 @@
 {
   "catalogs": {
     "johba37.eth": {
-      "exclusive-spending-permission": "bafyreic337nql6gkwvpfzfsonkr24xx6d433agbfwsjo6jcynezla2ho6y",
-      "expected-safe-implementation": "bafyreignlfvc44wskllxtprxwk2qibwmz5nmu4jpmmeeo6u7heck4cklay",
-      "full-spending-permission": "bafyreiexpdokgfu2zan3cvpo33rqbryjootapljn3tbl4umnp7pxljbdlq",
-      "sole-exit-permission-48h": "bafyreic747h3bqm26rrealdkcn2ioe3bqtqx7cflwf7qxm6qj2sywfv6q4",
-      "sole-spending-permission": "bafyreid4tb5quskz6k42hsodn6loms2evh6zqxws3uwikwyo34dwthf42e"
+      "exclusive-spending-permission": "bafyreicrtpvawhzf67rfthlkilhzsz644fsz35ind3nf64myuoykh2awc4",
+      "expected-safe-implementation": "bafyreibocet3dtdsefd2hef4mnk5gxeqsc6x4e4mydx5c5mgfbmxgy6tcq",
+      "full-spending-permission": "bafyreihcsmda4qwwztfh6e4ef243wasaduicpyioyncr6fcbp5dpgf7d2u",
+      "sole-exit-permission-48h": "bafyreihn6pygvmsokc3ichamy6bw4lxsj5ze6oe7o5v4k6pucovinhfw6q",
+      "sole-spending-permission": "bafyreiddu5gcmptojfjfimwjbwcabpfbj3emgmebdpggorybwvvbzidv64"
     },
     "winterlock.app": {
-      "restore-both-keys": "bafyreid4tb5quskz6k42hsodn6loms2evh6zqxws3uwikwyo34dwthf42e",
-      "right-to-exit": "bafyreic747h3bqm26rrealdkcn2ioe3bqtqx7cflwf7qxm6qj2sywfv6q4",
-      "safe-implementation": "bafyreignlfvc44wskllxtprxwk2qibwmz5nmu4jpmmeeo6u7heck4cklay"
+      "restore-both-keys": "bafyreiddu5gcmptojfjfimwjbwcabpfbj3emgmebdpggorybwvvbzidv64",
+      "right-to-exit": "bafyreihn6pygvmsokc3ichamy6bw4lxsj5ze6oe7o5v4k6pucovinhfw6q",
+      "safe-implementation": "bafyreibocet3dtdsefd2hef4mnk5gxeqsc6x4e4mydx5c5mgfbmxgy6tcq"
     }
   },
   "proofs": {
@@ -25,7 +25,7 @@
       "verdict": "PASS"
     },
     "composition/Link": {
-      "proof": "bafkreiedmjqhc4tpgb7zwkpfzjmaacnwlzb4bwj34l4b4bqfyn46sroaoi",
+      "proof": "bafkreig5cvnf7vu245neqickrqegzcbrk7g6xzhsajik2o44uwy7e33juy",
       "rule": "composition/owner-only"
     },
     "composition/Proxy": {
@@ -34,19 +34,19 @@
       "verdict": "PASS"
     },
     "graph/Link": {
-      "proof": "bafkreie2n5sn7hllbhgivqdh2vpommdncwviap5td22un7d2mmcqjtbv4y",
+      "proof": "bafkreigbyh3e5j27u3jerrzn2tgiubudv3we2wuvb2cvbz6dgqjekuoo6i",
       "rule": "graph/candidates"
     },
     "graph/PaidA": {
-      "proof": "bafkreicvkxza3jexnuvsogmaqevzz4v4dq2rip5e7wsvat6u2eorvxj5ny",
+      "proof": "bafkreiam2r3dmdzgfb5rjyvd65qk6ucpdqjfjcj53m67vjaq3cg6qtx6ma",
       "rule": "graph/owner-paid"
     },
     "graph/SafeA": {
-      "proof": "bafkreihsei5oqny5gstdumn3hurdxiwwezmm5p2tv3jex2hhdpvbfv4xl4",
+      "proof": "bafkreiegc3wb3xjzmkdttg2m5z2lzxja4bk6azjvfoscrtwasguwjpteoa",
       "rule": "graph/outsider-safe"
     },
     "graph/SafeB": {
-      "proof": "bafkreigeo52vqmq3gile5awg5yxp7miadjttgic5ozey46bz4vj3j25jsa",
+      "proof": "bafkreibip5sytntwzs7w6bada75kfr24cxadipt7ykvqmq2bqbsbq7jqk4",
       "rule": "graph/outsider-safe"
     },
     "own-model/Push": {
@@ -114,20 +114,20 @@
     }
   },
   "rules": {
-    "composition/delegates": "bafyreigwbtoeiqpls5dbbhhaxrax5xkal6jtzhe5nrd5lxpuhjohtp7d5u",
-    "composition/guarded": "bafyreihhgomgj7cf32fztelt2fpd6i53ljny7imedgf7l26rj4w5gnzt24",
-    "composition/owner-only": "bafyreietgykwntuaaiufspfpvxwaglyrjxmul2nlm5nwy435w6tj7unxi4",
-    "graph/candidates": "bafyreie7yawppje3bqfzyrfwmgmifgr3ax4qbhjmld42jnsdz4itb6s7ty",
-    "graph/outsider-safe": "bafyreieaghov76zbdfb75za3ia4ism5mc7nekfaqbd5bqiwhiuwnvcff74",
-    "graph/owner-paid": "bafyreiccadhw7meanovdfu26v672uaytsl7dmyuphlhl6kc3kbwme2nunm",
-    "lean-account/lean-account": "bafyreieohrxqc6qhxr7ncn25nqpcsb5zka7hn67pctehwlt7tcnb6a2gze",
-    "own-model/own-code-only": "bafyreiaih2nry5w2dri2m6tmg2txgl3zd7dquv2tdzybff6vxjtim4qzai",
-    "owner-check/owner-check": "bafyreiaypmrbdhxxe5bdns24fy4xqrslcg5sjooqshh4lnompqgdrzg5ui",
-    "quickstart/RightToExit.expr": "bafyreic747h3bqm26rrealdkcn2ioe3bqtqx7cflwf7qxm6qj2sywfv6q4",
-    "recovery/sole-signer": "bafyreiernlwperrsviwspqx5cbnewhbohtomvsauakdiuwkxwgakqsorvu",
-    "restore/restore-both-keys": "bafyreid4tb5quskz6k42hsodn6loms2evh6zqxws3uwikwyo34dwthf42e",
-    "safe/safe-implementation": "bafyreignlfvc44wskllxtprxwk2qibwmz5nmu4jpmmeeo6u7heck4cklay",
-    "wallet-rules/no-outsider-writes": "bafyreifjj7p2w6yhjwqprp3syv3c5wzfn2vd6g4myrcsqpitv23yh3zsla",
-    "wallet-rules/right-to-exit": "bafyreic747h3bqm26rrealdkcn2ioe3bqtqx7cflwf7qxm6qj2sywfv6q4"
+    "composition/delegates": "bafyreif5q3flk6buc6wuzherdtz2zmdr6rd25w6nztcw4buaeo4zecxbwa",
+    "composition/guarded": "bafyreic2ghsmywngwmie5g37ulh5bjy6orsj67cenvmzq4kzwheainzyqq",
+    "composition/owner-only": "bafyreibe72ilzd5lvf5hfjqf2lf47cazpb5lbcdn34rl4dwoaztsq5hcke",
+    "graph/candidates": "bafyreigedi2aq4kgptqil4zzt3goyrilqllpu7becovkcqekxkju7sgbva",
+    "graph/outsider-safe": "bafyreifepl25c3oqxegxwwvzsxrhhaflalivsk6uuvqv376pakpio4f3da",
+    "graph/owner-paid": "bafyreifhaewptoppbcukdulv3uiefv6jcaqswp473gzdwdqksltkukki2q",
+    "lean-account/lean-account": "bafyreifyef4tmtda4au4bnfdfaq6kfgqawccwzz5k2ojrzxlwdgqlmb2zi",
+    "own-model/own-code-only": "bafyreia45gx7vnwwhdoe7tslyzjuoctnv4x4om5h7w32a5sdll7hg5ndre",
+    "owner-check/owner-check": "bafyreiavo3aauns43uz4ezgisbwmt56svkrynavctwwp6ym6qt3p5x5qbq",
+    "quickstart/RightToExit.expr": "bafyreihn6pygvmsokc3ichamy6bw4lxsj5ze6oe7o5v4k6pucovinhfw6q",
+    "recovery/sole-signer": "bafyreihavoz4y67c72jgskcnbashkbbek4knoltqgdytqtrxujzfajf6d4",
+    "restore/restore-both-keys": "bafyreiddu5gcmptojfjfimwjbwcabpfbj3emgmebdpggorybwvvbzidv64",
+    "safe/safe-implementation": "bafyreibocet3dtdsefd2hef4mnk5gxeqsc6x4e4mydx5c5mgfbmxgy6tcq",
+    "wallet-rules/no-outsider-writes": "bafyreieuynnbobtnoqgolyovuxxyuzyfyturll4s7voofkmveqnqq5w2te",
+    "wallet-rules/right-to-exit": "bafyreihn6pygvmsokc3ichamy6bw4lxsj5ze6oe7o5v4k6pucovinhfw6q"
   }
 }

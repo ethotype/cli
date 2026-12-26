@@ -11,6 +11,4 @@ tools/npm pack           # the npm packages, into dist/npm
 tools/npm trial          # install them from there into an empty home and check a contract
 ```
 
-The Lean tests need [both versions of Lean](docs/assumptions.md#versions-of-lean). `target/release/ethotype setup --large` installs what is missing.
-
 `src` holds the program. `lean` holds the checker and its models, which the program contains. Published property IDs depend on `Bytecode.lean` and `ExitModel.lean`, so a changed byte there makes the program refuse to run.

@@ -8,7 +8,7 @@ The wallet chooses the rule, reads the deployed runtime from its Ethereum node a
 
 ```sh
 ethotype list winterlock.app    # once, to learn where its proofs are
-property=bafyreic747h3bqm26rrealdkcn2ioe3bqtqx7cflwf7qxm6qj2sywfv6q4
+property=bafyreihn6pygvmsokc3ichamy6bw4lxsj5ze6oe7o5v4k6pucovinhfw6q
 ethotype check "$property" "$address"
 ```
 
@@ -141,7 +141,7 @@ HTTPS readers resolve links locally in verified Ethotype snapshots and flat Unix
 
 ### Mirror the Winterlock examples
 
-These are the existing public catalog, three property graphs and five-proof directory. Run from the repository root with the intended mirror's Kubo configuration.
+These are the existing public catalog, three property graphs and five-proof directory. The properties link models that Lean 4.36.0 exported. [This version of Ethotype has Lean 4.37.1](assumptions.md#versions-of-lean) and answers UNKNOWN for them. Run from the repository root with the intended mirror's Kubo configuration.
 
 ```sh
 catalog=bafkreifpo3nhnatix5tr2fu377wr3qdxdg7hx7xvtjnevkisxb6vo5nodu
@@ -175,7 +175,7 @@ ethotype fetch --definitions "$property" > model.ndjson
 ethotype fetch --raw "$property" > property.cbor
 ```
 
-Each property links a Lean expression and one [model](../src/models.rs), the definitions that the expression uses. A wallet downloads a model that it doesn't have. For the exit example the model is [ExitModel](../lean/ExitModel.lean). The 48-hour deadline lives in [the expression](../examples/wallet-rules/RightToExit.lean). `show` renders it in Lean. `fetch --definitions` checks all five blocks and emits the shared export of 694 declarations (1,298,108 bytes).
+Each property links a Lean expression and one [model](../src/models.rs), the definitions that the expression uses. A wallet downloads a model that it doesn't have. For the exit example the model is [ExitModel](../lean/ExitModel.lean). The 48-hour deadline lives in [the expression](../examples/wallet-rules/RightToExit.lean). `show` renders it in Lean. `fetch --definitions` checks all five blocks and emits the shared export of 705 declarations (1,314,456 bytes).
 
 ```mermaid
 flowchart TD
@@ -183,13 +183,13 @@ flowchart TD
     B["No outsider writes · 99 B"] --> Q["Predicate · 300 B"]
     A --> C["Definitions · 122 B"]
     B --> C
-    C --> D["Model · 188,641 B"]
-    C --> E["Exit rules · 6,576 B"]
+    C --> D["Model · 190,817 B"]
+    C --> E["Exit rules · 6,564 B"]
 ```
 
-The root and definitions index use DAG-CBOR. Each predicate is a raw expression table. The two compressed definition blocks are zlib streams. The entire right-to-exit graph occupies 195,632 bytes. Adding the second property costs 399 bytes. Pin each root recursively to retain all its dependencies.
+The root and definitions index use DAG-CBOR. Each predicate is a raw expression table. The two compressed definition blocks are zlib streams. The entire right-to-exit graph occupies 197,796 bytes. Adding the second property costs 399 bytes. Pin each root recursively to retain all its dependencies.
 
-A rule like `code.size < 512` uses the smaller Bytecode model. Its graph consists of a 99-byte root, a 180-byte predicate, a 76-byte index and one 54,761-byte compressed block. That totals 55,116 bytes. Other bytecode rules reuse the index and model. The two environments have separate exports, so a catalog using both pins both sets of blocks.
+A rule like `code.size < 512` uses the smaller Bytecode model. Its graph consists of a 99-byte root, a 180-byte predicate, a 76-byte index and one 54,760-byte compressed block. That totals 55,115 bytes. Other bytecode rules reuse the index and model. The two environments have separate exports, so a catalog using both pins both sets of blocks.
 
 ### Models in several parts
 
@@ -203,7 +203,7 @@ In bytes that is `a3`, `64 "lean"`, `66 "4.37.1"`, `65 "parts"`, `81` to `90` fo
 
 The parts are one export, cut at line ends and compressed with zlib level 9. A part takes whole lines of at most 1 MiB together. If that gives more than sixteen parts, it is 2 MiB, and so on up to 6 MiB. A longer line is a part of its own. So the text alone says where its parts end, and a wallet refuses parts that end elsewhere. Each part is one block of at most 1 MiB, and all parts unpack to at most 96 MiB.
 
-Such a model leaves out what the modules `Init` and `Std` of the named Lean declare. The wallet loads it on exactly these two modules. If a part declares one of their names again, the declaration must be the same. The same holds for the names of Bytecode and of the rest of Lean, which the wallet knows but does not load. A rule on such a model can use what the model declares and what `Init` and `Std` declare. A wallet without the named Lean answers UNKNOWN and says which one the model needs. This version of Ethotype has [Lean 4.37.1 for such models](assumptions.md#versions-of-lean) and no other. The models in one or two blocks stay with Lean 4.36.0.
+Such a model leaves out what the modules `Init` and `Std` of the named Lean declare. The wallet loads it on exactly these two modules. If a part declares one of their names again, the declaration must be the same. The same holds for the names of Bytecode and of the rest of Lean, which the wallet knows but does not load. A rule on such a model can use what the model declares and what `Init` and `Std` declare. A wallet with another Lean answers UNKNOWN and names the Lean that the model needs. [This version of Ethotype has Lean 4.37.1](assumptions.md#versions-of-lean).
 
 Loading a large model takes longer. A check of a rule on a model of this kind can use 120 seconds of processor time and 4096 MB, and the kernel has four times its usual budget for the model alone. The rule and the proof then have the usual budget. Ethotype [keeps a model that the kernel has checked](#checked-once-then-kept), so only the first check takes that long. `ethotype build` writes the first encoding only.
 
@@ -318,7 +318,7 @@ The SHA-256 finds damage. It cannot find a module that somebody wrote on purpose
 
 [Rebuild and check the exported definitions](../tools/exit-model/README.md) with the pinned QED reader. QED checks the reconstructed declaration hashes and axiom sets at build time. The CID identifies an exact encoding, so changing serialization or compression can change it. Wallets compare the property to the reviewed model locally and can check a runtime without downloading the exported definitions, Rust or QED.
 
-The compact `proof-v2` format requires rebuilding and reannouncing earlier proofs. This proof format change preserves property CIDs. The two rules in [wallet-rules](../examples/wallet-rules/) keep their existing CIDs. Bytecode-only predicates previously linked to ExitModel now have new CIDs. Rebuild and republish those properties, proof announcements and affected catalogs. Review the new CIDs before updating wallet pins.
+This version exports both models with [Lean 4.37.1](assumptions.md#versions-of-lean), so every rule that links one of them has a new CID. A standalone proof keeps its CID, because it names no rule. A linked proof names its premises by their property CIDs, so build it again. Proof indexes are looked up by property CID too. Publish the properties, their proofs and the affected catalogs again. Review the new CIDs before updating wallet pins.
 
 ## Run the whole exchange locally
 
@@ -378,6 +378,6 @@ The [private harness](../tests/integration/local.py) starts ordinary Kubo nodes.
 
 A proof says nothing about whether the model is right. The domain of the catalog and `winterlock.app` can publish a [notice](notices.md) that a model is wrong, or that it describes a chain only before some time. A check that reads such a notice answers UNKNOWN in place of PASS or FAIL, and names the notice. A notice never turns anything into PASS or FAIL.
 
-The wallet trusts its installed [versions of Lean](assumptions.md#versions-of-lean), [proof checker](../lean/Verify.lean), the rule with its model and the Ethereum RPC endpoint. The checker requires an exact match to the expected property encoding and checks the installed toolchain file and model sources against recorded hashes. The kernel checks the proof against the exact statement the wallet builds from the runtime and policy. No downloaded Lean source runs. Providers can withhold evidence or delay discovery. A block number alone does not establish finality or authenticate chain data.
+The wallet trusts its installed [Lean toolchain](assumptions.md#versions-of-lean), [proof checker](../lean/Verify.lean), the rule with its model and the Ethereum RPC endpoint. The checker requires an exact match to the expected property encoding and checks the installed toolchain file and model sources against recorded hashes. The kernel checks the proof against the exact statement the wallet builds from the runtime and policy. No downloaded Lean source runs. Providers can withhold evidence or delay discovery. A block number alone does not establish finality or authenticate chain data.
 
 The [right-to-exit example](https://github.com/johba37/proof-carrying-contracts/blob/35af92bce5e5a226d4bce829ecc0ef620926923a/docs/exit.md#what-counts-as-a-switch-in-this-demo) checks the ability to change a pointer, assumes the user can act as owner, and does not establish how a real wallet routes calls through that pointer.

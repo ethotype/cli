@@ -20,7 +20,7 @@ fn status(folder: &Path, args: &str, streams: &str) -> Option<i32> {
 fn stubborn(prepare: fn() -> io::Result<()>) -> (Output, usize) {
     let folder = TempDir::new().unwrap();
     let path = |name: &str| folder.path().join(name);
-    let bin = path("elan/toolchains/leanprover--lean4---v4.36.0/bin");
+    let bin = path("elan/toolchains/leanprover--lean4---v4.37.1/bin");
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir(path("tmp")).unwrap();
     let script = "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && echo > \"$2\"; shift; done\necho PASS\n";
@@ -44,7 +44,7 @@ fn a_lean_on_path_is_not_used() {
     let folder = TempDir::new().unwrap();
     let path = |name: &str| folder.path().join(name);
     fs::create_dir(path("bin")).unwrap();
-    let script = "#!/bin/sh\necho 'Lean (version 4.36.0, x86_64-unknown-linux-gnu, Release)'\necho PASS\n";
+    let script = "#!/bin/sh\necho 'Lean (version 4.37.1, x86_64-unknown-linux-gnu, Release)'\necho PASS\n";
     fs::write(path("bin/lean"), script).unwrap();
     fs::set_permissions(path("bin/lean"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(path("rule"), "predicate-v1\nc Demo.Code\nc True\nl 0 1\n").unwrap();
@@ -55,7 +55,7 @@ fn a_lean_on_path_is_not_used() {
     let done = command.env("ETHOTYPE_NO_CACHE", "1").output().unwrap();
     let said = String::from_utf8_lossy(&done.stderr);
     assert_eq!((done.status.code(), &done.stdout[..]), (Some(2), &b""[..]), "{said}");
-    assert!(said.contains("Lean 4.36.0 is missing. Run ethotype setup"), "{said}");
+    assert!(said.contains("Lean 4.37.1 is missing. Run ethotype setup"), "{said}");
 }
 
 #[test]
@@ -116,37 +116,5 @@ fn lost_output_is_never_a_verdict() {
         for streams in &lost {
             assert_eq!(status(folder.path(), args, streams), Some(64), "{args} {streams}");
         }
-    }
-}
-
-/// Each of the two versions of Lean says PASS to everything here, and the other one is missing. A check of a rule
-/// needs the version that its model names, and never asks the other one.
-#[test]
-fn no_lean_stands_in_for_the_other_one() {
-    let plain = &["lean-check", "verify", "rule", "code", "rule"][..];
-    let large = &["lean-check", "--large", "model", "verify", "rule", "code", "rule"];
-    for (there, args, missing) in [
-        ("4.37.1", plain, "Lean 4.36.0 is missing. Run ethotype setup\n"),
-        ("4.36.0", large, "Lean 4.37.1 is missing. Run ethotype setup --large\n"),
-    ] {
-        let folder = TempDir::new().unwrap();
-        let path = |name: &str| folder.path().join(name);
-        for bin in
-            [format!("elan/toolchains/leanprover--lean4---v{there}/bin"), format!("share/ethotype/lean-{there}/bin")]
-        {
-            fs::create_dir_all(path(&bin)).unwrap();
-            fs::write(path(&bin).join("lean"), "#!/bin/sh\necho PASS\n").unwrap();
-            fs::set_permissions(path(&bin).join("lean"), fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        fs::write(path("rule"), "predicate-v1\nc Demo.Code\nc True\nl 0 1\n").unwrap();
-        fs::write(path("code"), "00").unwrap();
-        fs::write(path("model"), "{}\n").unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ethotype"));
-        command.args(args).current_dir(folder.path()).env_clear().env("PATH", "/usr/bin:/bin");
-        command.env("HOME", folder.path()).env("ELAN_HOME", path("elan")).env("XDG_DATA_HOME", path("share"));
-        let done = command.env("ETHOTYPE_NO_CACHE", "1").output().unwrap();
-        let said = String::from_utf8_lossy(&done.stderr);
-        assert_eq!((done.status.code(), &done.stdout[..]), (Some(2), &b""[..]), "{said}");
-        assert!(said.ends_with(missing), "{said}");
     }
 }

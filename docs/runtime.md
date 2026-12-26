@@ -29,7 +29,7 @@ cat wallet-build/shared.json
 The `Prepared shared` line prints the CID of the 332-byte file. For this revision it should match the pin below. Run the following in a fresh shell from the repository root, even after stopping Lean and IPFS.
 
 ```sh
-pin=bafkreia7bzfqgzpngevkxbjpkbsrxkt4uhq3ll3vwmbye67rjm755vis7y
+pin=bafkreicsjykdmglsh7bdzenvfjic5i33qvcab5nlekqzqnzazt3vhupnqq
 ethotype evaluate wallet-build/shared.json wallet-build/shared.hex --expect "$pin" \
   --input storage:0=42 --input storage:1=0 --input wallet:signer=42
 # PASS

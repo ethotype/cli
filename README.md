@@ -12,7 +12,7 @@ You need [Node.js](https://nodejs.org/) 18 or later, on Linux or macOS. On Windo
 npm install -g ethotype
 ```
 
-The first check also installs the pinned version of Lean, once. That is a download of about 600 MB, and 1.2 GB on disk. Rules on a large model need a second version, which the first check of such a rule installs. [More about installation](docs/install.md)
+The first check also installs the pinned version of Lean, once. That is a download of about 700 MB, and 1.3 GB on disk. [More about installation](docs/install.md)
 
 ## Check a contract
 

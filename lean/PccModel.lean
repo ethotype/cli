@@ -396,7 +396,7 @@ def loadLibrary (ours below : Kernel.Environment) (library : Library)
 private def keep (module : Module) (imports : Array Import) (constants : Array ConstantInfo) : IO Bool := do
   let some out := module.out | return false
   try
-    -- Not `saveModuleData`: in Lean 4.37.1 only this one adds the trees of names that an import needs.
+    -- Not `saveModuleData`: only this one adds the trees of names that an import needs.
     saveModuleDataParts module.name #[(out,
       { isModule := false, imports, constNames := constants.map (·.name), constants, extraConstNames := #[], entries := #[] })]
     return true

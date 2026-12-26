@@ -1,7 +1,7 @@
 #!/bin/sh
-# The checker is one set of sources for two versions of Lean. No rule and no proof may name what the checker itself
-# declares. How the checker finds the module of a name differs between the versions, so compare what it finds with
-# the lists of names in the modules, on both.
+# No rule and no proof may name what the checker itself declares. The checker asks Lean for the module of a name.
+# Compare the answers with the lists of names in the modules themselves, and see that every name of a module of the
+# checker is refused.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 ethotype=${ETHOTYPE:-$root/target/release/ethotype}
@@ -54,21 +54,7 @@ def answer (env : Kernel.Environment) (name : Name) : IO String := do
   unless (← answer added `Added) == "accepted" do throw <| .userError "a new name is refused"
   IO.println s!"all {(listed env).size} names agree"
 LEAN
-# The table of Lean 4.36.0 that the checker used before there was a second version. Lean 4.37.1 does not have it.
-cat > Before.lean <<'LEAN'
-import Verify
-open Lean
-#eval show IO Unit from do
-  let env := (← importModules #[{ module := `ExitModel }, { module := `Verify }] {}).toKernelEnv
-  for (name, i) in env.const2ModIdx do
-    unless PCC.declaredIn? env name == some i do throw <| .userError s!"{name} is of another module"
-  IO.println s!"all {env.const2ModIdx.size} names agree"
-LEAN
-"$ethotype" env lean Before.lean > before
-"$ethotype" env lean Names.lean > first
-"$ethotype" env --large lean Names.lean > large
-# What the checker declares under names of its own is the same on both, so both refuse the same names.
-for list in first large; do sed '$d' "$list" | LC_ALL=C sort > "$list.names"; done
-[ "$(wc -l < first.names)" -gt 200 ]
-diff first.names large.names
-echo "Names of the checker: refused on both versions of Lean ($(tail -n 1 before))"
+"$ethotype" env lean Names.lean > names
+# The names that a rule or a proof could spell. The program refuses those too, see `audit`.
+[ "$(sed '$d' names | wc -l)" -gt 200 ]
+echo "Names of the checker: refused ($(tail -n 1 names))"

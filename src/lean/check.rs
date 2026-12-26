@@ -93,9 +93,7 @@ pub fn ask(question: Question, definitions: Option<Export>, log: &mut Log, limit
     };
     need!(libraries.is_empty() || large, "A library needs a rule on a model in several parts");
     need!(libraries.len() <= models::MAX_LIBRARIES, "A proof names at most {} libraries", models::MAX_LIBRARIES);
-    // Each encoding has one Lean. An installed model and a linked proof have that of the first encoding.
-    let lean = encoding.map_or(&toolchain::FIRST, Encoding::lean);
-    let checker = modules::stage(lean, work.path(), log, limit)?;
+    let checker = modules::stage(work.path(), log, limit)?;
     // Such a model and its libraries are layers. A check keeps those that it replays as modules, and the next
     // check gets the modules in place of the texts. A layer is known by the CID of its list of links.
     let mut model = None;
@@ -119,7 +117,7 @@ pub fn ask(question: Question, definitions: Option<Export>, log: &mut Log, limit
     // Importing takes longest, so Lean imports the model once, for the compiled verifier
     // and for the kernel. The model must come first. -t0 is the default of importModules.
     let program = file("Check.lean", format!("import {module}\nimport Verify\nexample := keepImports%\n").as_bytes())?;
-    let mut command = lean.command("lean")?;
+    let mut command = toolchain::command("lean")?;
     super::imports(&mut command, work.path())?;
     command.current_dir(work.path());
     let (memory, limits) = limits(large, libraries.len(), staged.kept);

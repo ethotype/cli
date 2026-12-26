@@ -209,10 +209,10 @@ def main(work):
         (dict(blocks=[zlib.compress(text[:text.index(b"\n") + 1], 9), zlib.compress(text[text.index(b"\n") + 1:], 9)]),
          "not cut into their parts"),
         (dict(blocks=[zlib.compress(text[:-1], 9)]), "whole lines"),
-        # Another Lean has another Init and Std. So has the one that checks the models in one or two blocks.
+        # Another Lean has another Init and Std.
         *((dict(blocks=parts, model=large_model_block(parts, other)),
-           f"These Lean definitions need Lean {other}. This version of ethotype checks models in several parts with "
-           "Lean 4.37.1") for other in ("4.35.0", "4.36.0", "4.38.0")),
+           f"These Lean definitions need Lean {other}. This version of ethotype checks with Lean 4.37.1")
+          for other in ("4.36.0", "4.38.0")),
     ]
     assert len(zlib.compress(long, 9)) > 1 << 20
     for copy, reason in refused:

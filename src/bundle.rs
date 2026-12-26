@@ -22,8 +22,8 @@ const OLD: &str = "# Saved by pcc fetch\n";
 
 /// Digests of the reviewed, decompressed exports.
 const EXPORTS: [(&str, &str); 2] = [
-    ("Bytecode", "4ae97b0887e1cc18af7a5f758980edc30b1e1f89ce060814e51b14b8a306ab06"),
-    ("ExitModel", "03c35fba35f614bad68add6545f51c737c97a1f8e1ee8b9a41750792d6867ca6"),
+    ("Bytecode", "7fb139f08cad9b37b2455814914363dc8fe57ec9ded9037e7efbe4d0b418d33b"),
+    ("ExitModel", "0727948b0d6997215ad796eb991bedf7e5b0662222c22fc145d80b2d4b32da22"),
 ];
 
 /// Whether ethotype.toml belongs to a saved copy.
@@ -165,9 +165,9 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     const TERM: &[u8] = b"predicate-v1\nc Demo.Code\nc True\nl 0 1\n";
-    const KEY: &str = "bafyreifmyqfk4cquo7gqnnu2ra3npnutxtheqsesujb6emsltnamim2u6q";
+    const KEY: &str = "bafyreiep5376lub6nj5456wp6ci54miqxvlpyiwbomxpg226bpqcozzh7e";
     const EXIT: &[u8] = include_bytes!("../examples/quickstart/RightToExit.expr");
-    const EXIT_KEY: &str = "bafyreic747h3bqm26rrealdkcn2ioe3bqtqx7cflwf7qxm6qj2sywfv6q4";
+    const EXIT_KEY: &str = "bafyreihn6pygvmsokc3ichamy6bw4lxsj5ze6oe7o5v4k6pucovinhfw6q";
 
     fn terms(name: &str, rule: &Rule) -> Option<BTreeMap<String, Rule>> {
         Some(BTreeMap::from([(name.to_string(), rule.clone())]))
@@ -186,7 +186,7 @@ mod tests {
         let (own, own_key) = foreign();
         for (name, key, rule, size) in [
             ("example", KEY, Rule::plain(TERM), 371317),
-            ("right-to-exit", EXIT_KEY, Rule::plain(EXIT), 1298108),
+            ("right-to-exit", EXIT_KEY, Rule::plain(EXIT), 1314456),
             ("own-model", &own_key, own, 6),
         ] {
             let (path, moved) = (home.path().join("my copy"), home.path().join(name));
@@ -221,7 +221,7 @@ mod tests {
         let path = home.path().join("copy");
         save(&path, "x", &key, &rule, "statement", None).unwrap();
         assert_eq!(fs::read_dir(&path).unwrap().count(), 5);
-        assert_eq!(fs::read(path.join("definitions.ndjson")).unwrap().len(), 1298108);
+        assert_eq!(fs::read(path.join("definitions.ndjson")).unwrap().len(), 1314456);
         assert_eq!(read(&path).unwrap(), terms("x", &rule));
         // A rule with a model of its own needs the blocks in its copy.
         let ((own, key), path) = (foreign(), home.path().join("own"));
@@ -278,8 +278,7 @@ mod tests {
         // A list for another Lean is refused by name, whatever else the copy holds.
         let listed: Vec<_> = rule.own().unwrap().parts.iter().map(|part| part.cid.as_str()).collect();
         fs::write(path.join(MODEL), identity::large_index("4.40.0", &listed)).unwrap();
-        let error = "These Lean definitions need Lean 4.40.0. This version of ethotype checks models in several parts \
-                     with Lean 4.37.1";
+        let error = "These Lean definitions need Lean 4.40.0. This version of ethotype checks with Lean 4.37.1";
         assert_eq!(read(&path).unwrap_err().text, error);
         fs::write(path.join(MODEL), identity::manifest(rule.own().unwrap())).unwrap();
         assert_eq!(read(&path).unwrap(), terms("x", &rule));

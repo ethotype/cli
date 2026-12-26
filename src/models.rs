@@ -6,8 +6,7 @@
 use crate::{
     content::{Codec, cid, valid},
     error::Result,
-    inputs, invalid, ipfs, lean_source, need,
-    toolchain::{self, Lean},
+    inputs, invalid, ipfs, lean_source, need, toolchain,
 };
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use std::{
@@ -32,7 +31,7 @@ pub const LARGE_MEMORY_MB: u64 = 4096;
 /// What the kernel may spend on loading the model. The rule and the proof get what they get on every model.
 pub const LARGE_KERNEL: u64 = 20_000_000;
 /// The Lean whose modules Init and Std a model of the second encoding rests on. Its list of links names it.
-pub const LEAN: &str = toolchain::LARGE.version;
+pub const LEAN: &str = toolchain::VERSION;
 /// How much text a part takes before it is compressed. A model is cut with the first of these sizes that gives
 /// at most sixteen parts. So the text alone says where its parts end, and every reader can check that.
 const STEPS: [usize; 6] = [1 << 20, 2 << 20, 3 << 20, 4 << 20, 5 << 20, 6 << 20];
@@ -63,16 +62,6 @@ pub enum Encoding {
     V0,
     /// pcc-ndjson-zlib-v1. Up to sixteen parts that leave out what Init and Std of one Lean declare.
     V1,
-}
-
-impl Encoding {
-    /// The one version of Lean that checks rules on such a model. Nothing else chooses it.
-    pub fn lean(self) -> &'static Lean {
-        match self {
-            Self::V0 => &toolchain::FIRST,
-            Self::V1 => &toolchain::LARGE,
-        }
-    }
 }
 
 /// The export of a model as a file for Lean.
@@ -316,11 +305,6 @@ impl Rule {
     /// The rule's own model, if it is not an installed one.
     pub fn own(&self) -> Option<&Model> {
         Some(&*self.model).filter(|model| model.module.is_empty())
-    }
-
-    /// The Lean that checks this rule and its proofs. Its model decides that, so its CID does.
-    pub fn lean(&self) -> &'static Lean {
-        self.model.encoding.lean()
     }
 }
 

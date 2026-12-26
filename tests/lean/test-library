@@ -684,7 +684,7 @@ def budget(work, world, table, text, proofs, **_):
 
     def counts():
         """The same with budgets that are small enough to try them."""
-        done = run("env", "--large", "lean", "Budget.lean", cwd=work)
+        done = run("env", "lean", "Budget.lean", cwd=work)
         assert "Each load has a budget of its own" in done.stdout, (done.stdout, done.stderr[-800:])
 
     together((check, world.copy(table, lower, upper), work / "three.hex", path, "PASS"), (counts,))

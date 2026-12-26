@@ -607,11 +607,10 @@ def digits (data : ByteArray) : String :=
 #eval IO.println (PCC.Sha256.hex "Größe ≤ 3")
 #eval {lengths}.forM fun n => IO.println (digits (({pattern}) n))
 """)
-    # The checker for models in several parts is another program than the first one, made from the same sources.
-    said, large = (run("env", *lean, "Sha.lean", cwd=work).stdout.split() for lean in (["lean"], ["--large", "lean"]))
+    said = run("env", "lean", "Sha.lean", cwd=work).stdout.split()
     expected = [*VECTORS.values(), sha256("Größe ≤ 3".encode()).hexdigest(),
                 *(sha256(bytes((i * 7 + 3) % 256 for i in range(n))).hexdigest() for n in lengths)]
-    assert large == said == expected, [(a, b) for a, b in zip(said, expected) if a != b][:3]
+    assert said == expected, [(a, b) for a, b in zip(said, expected) if a != b][:3]
     return len(expected)
 
 

@@ -13,14 +13,14 @@ flowchart LR
 
 ## Winterlock snapshot
 
-Run `ethotype list winterlock.app` to see the current catalog. To check the [three published properties](../catalogs/winterlock.app.toml) at a fixed version, use this value of `catalog` in place of `winterlock.app`.
+Run `ethotype list winterlock.app` to see the current catalog. To read the catalog at a fixed version, use this value of `catalog` in place of `winterlock.app`.
 
 ```sh
 catalog=bafkreifpo3nhnatix5tr2fu377wr3qdxdg7hx7xvtjnevkisxb6vo5nodu
 ethotype list "$catalog"
 ```
 
-This snapshot is a plain list of names. Its successor also carries descriptions and the proof index. So a check through this snapshot finds a proof only after you have read the current catalog, or with [the index](ipfs.md#mirror-the-winterlock-examples) in `ETHOTYPE_INDEXES`. With Kubo running and `IPFS_PATH` set, this command publishes it and prints the DNSLink record.
+This snapshot is a plain list of names. Its three properties link models that Lean 4.36.0 exported. [This version of Ethotype has Lean 4.37.1](assumptions.md#versions-of-lean) and answers UNKNOWN for them. [The source of the catalog](../catalogs/winterlock.app.toml) in this repository has the same three rules on the new models. The successor of the snapshot also carries descriptions and the proof index. So a check through this snapshot finds a proof only after you have read the current catalog, or with [the index](ipfs.md#mirror-the-winterlock-examples) in `ETHOTYPE_INDEXES`. With Kubo running and `IPFS_PATH` set, this command publishes it and prints the DNSLink record.
 
 ```sh
 ethotype publish catalog catalogs/winterlock.app.toml --domain winterlock.app

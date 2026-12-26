@@ -80,7 +80,6 @@ Lean.Elab.Command.Scope
 Lean.Elab.Config
 Lean.Elab.DeclModifiers
 Lean.Elab.DeclarationRange
-Lean.Elab.DeprecatedSyntax
 Lean.Elab.DeprecatedSyntax.Basic
 Lean.Elab.DeprecatedSyntax.FormatReplacement
 Lean.Elab.DocString

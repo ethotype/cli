@@ -14,7 +14,7 @@ The demo succeeds when Lean establishes both results. A failed proof check would
 The [Lean rule](../wallet-rules/RightToExit.lean) asks whether the owner can change implementations within 172,800 seconds. [RightToExit.expr](RightToExit.expr) is its 194-byte expression table. The verifier derives the property CID from this table and the installed model, then compares it to the pinned CID.
 
 ```text
-bafyreic747h3bqm26rrealdkcn2ioe3bqtqx7cflwf7qxm6qj2sywfv6q4
+bafyreihn6pygvmsokc3ichamy6bw4lxsj5ze6oe7o5v4k6pucovinhfw6q
 ```
 
 [ImmediateExit](../../tests/contracts/src/Exit.sol) accepts a new implementation directly from the owner. VendorVeto requires prior approval. [The counterexample](../../tests/contracts/Exit.lean) starts with no approval and a silent vendor.

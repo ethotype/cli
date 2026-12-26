@@ -1,6 +1,6 @@
 //! The compiled Lean modules of the checker, in a new private folder for each run.
 //!
-//! Compiling them takes seconds, so they are cached. The key covers the sources and the version of Lean, and every
+//! Compiling them takes seconds, so they are cached. The key covers the sources and the pinned toolchain, and every
 //! version of Ethotype with the same files shares the result. No user sources, statements or verdicts enter the cache.
 //! The folder of a key also holds the layers that this checker has replayed, see `layers`.
 use super::{Limit, Log, compiler};
@@ -9,7 +9,6 @@ use crate::{
     error::{Error, Kind, Result},
     invalid, lean_source, need,
     sys::{self, Limits, TempDir},
-    toolchain::Lean,
 };
 use std::{
     fs::{self, File},
@@ -30,11 +29,9 @@ const SOURCES: [(&str, &[u8]); 6] = [
     ("Verify", lean_source!("Verify.lean")),
 ];
 
-/// One folder for each Lean, so that no Lean ever reads what another one compiled.
-fn key(lean: &Lean) -> String {
+fn key() -> String {
     let mut data = b"ethotype-local-modules-v1".to_vec();
-    // The line of the file lean-toolchain that names this Lean.
-    data.extend(sha256(format!("{}\n", lean.pin()).as_bytes()));
+    data.extend(sha256(lean_source!("lean-toolchain")));
     for (_, source) in SOURCES {
         data.extend(sha256(source));
     }
@@ -47,23 +44,16 @@ fn olean(folder: &Path, name: &str) -> PathBuf {
 
 /// Lean names a module after its path below the working directory. So the path of the sources does not matter,
 /// as long as Lean runs in their folder.
-pub(super) fn compile(lean: &Lean, source: &Path, out: &Path, log: &mut Log, limit: Limit) -> Result<bool> {
-    compile_with(lean, source, out, &[], log, limit)
+pub(super) fn compile(source: &Path, out: &Path, log: &mut Log, limit: Limit) -> Result<bool> {
+    compile_with(source, out, &[], log, limit)
 }
 
 /// The same with options of Lean for this file, each as `name=value`. Without options this is the command of
 /// `compile`, word for word.
-pub(super) fn compile_with(
-    lean: &Lean,
-    source: &Path,
-    out: &Path,
-    options: &[&str],
-    log: &mut Log,
-    limit: Limit,
-) -> Result<bool> {
+pub(super) fn compile_with(source: &Path, out: &Path, options: &[&str], log: &mut Log, limit: Limit) -> Result<bool> {
     let folder = source.parent().ok_or_else(|| invalid!("Expected a Lean file"))?;
     let name = source.file_stem().unwrap_or_default().to_string_lossy();
-    let mut command = compiler(lean, out)?;
+    let mut command = compiler(out)?;
     for option in options {
         command.arg("-D").arg(option);
     }
@@ -71,15 +61,12 @@ pub(super) fn compile_with(
     Ok(log.run(&mut command, limit, Limits::default(), false)?.0.success())
 }
 
-fn compile_into(lean: &Lean, out: &Path, log: &mut Log, limit: Limit) -> Result {
+fn compile_into(out: &Path, log: &mut Log, limit: Limit) -> Result {
     let sources = TempDir::new()?;
     for (name, data) in SOURCES {
         let source = sources.path().join(format!("{name}.lean"));
         sys::create_new(&source, data)?;
-        need!(
-            compile(lean, &source, out, log, limit)?,
-            "Could not prepare Lean modules. Lean did not compile {name}.lean"
-        );
+        need!(compile(&source, out, log, limit)?, "Could not prepare Lean modules. Lean did not compile {name}.lean");
     }
     Ok(())
 }
@@ -154,15 +141,10 @@ pub(super) fn private(folder: &Path) -> bool {
 
 /// Read the modules from the cache. build fills a new folder. An error of kind Os means that the cache is unusable.
 /// Returns the folder of this checker too.
-fn load(
-    lean: &Lean,
-    cache: &Path,
-    limit: Limit,
-    build: impl FnOnce(&Path) -> Result,
-) -> Result<(PathBuf, Vec<Vec<u8>>)> {
+fn load(cache: &Path, limit: Limit, build: impl FnOnce(&Path) -> Result) -> Result<(PathBuf, Vec<Vec<u8>>)> {
     let wrong = |text: &str| Error::new(Kind::Os, text);
     let _lock = lock(cache, limit)?;
-    let folder = cache.join(key(lean));
+    let folder = cache.join(key());
     if !folder.exists() {
         // No partial folder becomes visible, even if a compiler process is interrupted.
         let built = TempDir::within(cache, "tmp")?;
@@ -196,14 +178,13 @@ fn load(
     Ok((folder.clone(), modules.collect::<Result<_>>()?))
 }
 
-/// Put the modules that this Lean compiled into work. Returns the folder of this checker in the cache, if the
-/// modules came from there: a private folder with nothing in it that another Lean or another source of the checker
-/// has written.
-pub fn stage(lean: &Lean, work: &Path, log: &mut Log, limit: Limit) -> Result<Option<PathBuf>> {
-    let Some(cache) = cache(log) else { return compile_into(lean, work, log, limit).map(|()| None) };
-    let loaded = load(lean, &cache, limit, |built| {
+/// Put the compiled modules into work. Returns the folder of this checker in the cache, if the modules came from
+/// there: a private folder with nothing in it that another Lean or another source of the checker has written.
+pub fn stage(work: &Path, log: &mut Log, limit: Limit) -> Result<Option<PathBuf>> {
+    let Some(cache) = cache(log) else { return compile_into(work, log, limit).map(|()| None) };
+    let loaded = load(&cache, limit, |built| {
         log.say("Preparing the installed Lean models for first use…");
-        compile_into(lean, built, log, limit)
+        compile_into(built, log, limit)
     });
     match loaded {
         Ok((folder, modules)) => {
@@ -213,7 +194,7 @@ pub fn stage(lean: &Lean, work: &Path, log: &mut Log, limit: Limit) -> Result<Op
         // A missing or unreadable cache must never prevent offline use.
         Err(err) if err.kind == Kind::Os => {
             refuse(&err.text, log);
-            compile_into(lean, work, log, limit).map(|()| None)
+            compile_into(work, log, limit).map(|()| None)
         }
         Err(err) => Err(err),
     }
@@ -222,7 +203,6 @@ pub fn stage(lean: &Lean, work: &Path, log: &mut Log, limit: Limit) -> Result<Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::toolchain::{FIRST, LARGE};
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     fn mode(path: &Path, mode: u32) {
@@ -237,8 +217,7 @@ mod tests {
     fn one_key_for_these_sources() {
         // Worked out apart from this program, the way the first version did in modules.py. It changes with
         // every change to a Lean source, so that a cache from another version is never used.
-        assert_eq!(key(&FIRST), "021dc3d169d6cdd5c9da66a2f4a8f01ab5203263c2e4d5093dc532ab722da894");
-        assert_eq!(key(&LARGE), "ded25622c276f254fb5a4326d54c1b6142e050ebe0b8085a320f7783a890955b");
+        assert_eq!(key(), "d1330e080dab5d3e87874b85277635a1a0bbf87dfb20e4a0ecb8e3f391a7e3d2");
     }
 
     #[test]
@@ -267,12 +246,12 @@ mod tests {
     fn damage_is_never_used() {
         let cache = TempDir::new().unwrap();
         let cache = cache.path();
-        let read = |build: fn(&Path) -> Result| load(&FIRST, cache, Limit::seconds(5), build);
+        let read = |build: fn(&Path) -> Result| load(cache, Limit::seconds(5), build);
         let never = |_: &Path| -> Result { panic!("built twice") };
         assert!(read(|_| Err(invalid!("does not compile"))).is_err());
         assert_eq!(fs::read_dir(cache).unwrap().count(), 1, "only the lock");
         assert_eq!(read(build).unwrap().1[5], b"Verify");
-        let folder = cache.join(key(&FIRST));
+        let folder = cache.join(key());
         assert_eq!(read(never).unwrap(), (folder.clone(), SOURCES.map(|(name, _)| name.as_bytes().to_vec()).to_vec()));
         assert_eq!(fs::read_to_string(folder.join("digests")).unwrap().len(), 6 * 65 - 1);
         let module = folder.join("Verify.olean");
@@ -296,27 +275,11 @@ mod tests {
     }
 
     #[test]
-    fn each_lean_has_modules_of_its_own() {
-        let cache = TempDir::new().unwrap();
-        let read = |lean, text: &str| {
-            let build = |out: &Path| {
-                SOURCES.iter().try_for_each(|(name, _)| sys::create_new(&olean(out, name), text.as_bytes()))
-            };
-            load(lean, cache.path(), Limit::seconds(5), build).unwrap()
-        };
-        let (first, large) = (read(&FIRST, "4.36"), read(&LARGE, "4.37"));
-        assert_ne!(first.0, large.0);
-        // Neither is compiled again, and neither gets the files of the other.
-        assert_eq!((read(&FIRST, "no"), read(&LARGE, "no")), (first.clone(), large.clone()));
-        assert_eq!((&first.1[0][..], &large.1[0][..]), (&b"4.36"[..], &b"4.37"[..]));
-    }
-
-    #[test]
     fn a_first_run_waits_for_another_one() {
         let cache = TempDir::new().unwrap();
         let held = lock(cache.path(), Limit::seconds(1)).unwrap();
-        assert_eq!(load(&FIRST, cache.path(), Limit::seconds(0), build).unwrap_err().kind, Kind::Timeout);
+        assert_eq!(load(cache.path(), Limit::seconds(0), build).unwrap_err().kind, Kind::Timeout);
         drop(held);
-        assert!(load(&FIRST, cache.path(), Limit::seconds(0), build).is_ok());
+        assert!(load(cache.path(), Limit::seconds(0), build).is_ok());
     }
 }

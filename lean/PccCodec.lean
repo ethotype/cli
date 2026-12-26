@@ -118,9 +118,8 @@ def decode (rows : List String) (runtime : Option Expr := none)
 -- modules are not part of any model, so no rule or proof may refer to them.
 def verifierModules : List Name := [`PccCodec, `Predicate, `PccModel, `Verify]
 
--- The first imported module that declares this name, for the program or only for the code generator. Lean 4.36.0
--- keeps this as a table of all names and Lean 4.37.1 finds it in a tree for each module. This function is in both.
--- tests/lean/test-versions compares it with the lists of names of all modules.
+-- The first imported module that declares this name, for the program or only for the code generator.
+-- tests/lean/test-own-names compares it with the lists of names of all modules.
 def declaredIn? (env : Kernel.Environment) (n : Name) : Option ModuleIdx :=
   (Environment.ofKernelEnv env).getModuleIdxFor? n
 
