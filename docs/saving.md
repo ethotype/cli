@@ -25,7 +25,7 @@ Ethotype stores catalog snapshots and absolute directory paths in `$XDG_CACHE_HO
 
 ## Reopen the copy
 
-Move the whole directory to a machine with the same reviewed Ethotype installation and its pinned Lean toolchain already installed. Inside the copy, these commands work without DNS, IPFS or an Ethereum node.
+Move the whole directory to a machine with the same reviewed Ethotype installation and its pinned Lean toolchain already installed. A rule on a [model in several parts](ipfs.md#models-in-several-parts) needs [another version of Lean](assumptions.md#versions-of-lean), which `ethotype setup --large` installs. Inside the copy, these commands work without DNS, IPFS or an Ethereum node.
 
 ```sh
 ethotype list
