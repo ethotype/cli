@@ -117,6 +117,8 @@ To publish many proofs under one stable name, set up a [proof index](ipfs.md#pro
 
 The developer can also prove the negation with `¬ Target.property Target.runtime`. The wallet reconstructs the exact target from the selected predicate and Ethereum bytecode. It kernel-checks the downloaded data without compiling the author's or developer's source. A valid refutation yields FAIL. Unavailable or rejected evidence yields UNKNOWN.
 
+If the rule has a `match`, its table has that written out as the `casesOn` of the type. Lean can then report a type mismatch between a theorem about your rule and `Target.property Target.runtime`, although both say the same. Its elaborator keeps a `match` folded, and the kernel does not. Ethotype compiles a proof with such a mismatch once more without that folding and tells you so, and the kernel checks the result like every proof. For your editor, put `set_option smartUnfolding false in` before the theorem. Or state it in the rule's own words, as in `theorem certificate : MyRule Target.runtime := …`. Then only the kernel compares the theorem with the table.
+
 ## Rules about plain bytes
 
 A rule can take the contract as Lean's own `ByteArray` in place of `Demo.Code`. Ethotype sees the type of the first argument and writes a table that begins with `predicate-v2`.

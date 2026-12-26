@@ -9,7 +9,7 @@ use crate::{
 };
 use std::{
     ffi::OsStr,
-    io,
+    io::{self, Write},
     path::Path,
     process::{Command, ExitStatus, Stdio},
     time::{Duration, Instant},
@@ -72,6 +72,11 @@ impl Limit {
         self.end.saturating_duration_since(Instant::now())
     }
 
+    /// The same limit, or so much time from now on if that is less.
+    fn within(self, time: Duration) -> Self {
+        Self { seconds: self.seconds, end: self.end.min(Instant::now() + time) }
+    }
+
     fn passed(self) -> Error {
         let text = format!("Local processing timed out after {}s. Retry with fewer simultaneous jobs.", self.seconds);
         Error::new(Kind::Timeout, text)
@@ -96,6 +101,17 @@ impl Log {
         match self {
             Self::Live => sys::progress(text),
             Self::Kept(kept) => kept.extend(format!("{text}\n").bytes()),
+        }
+    }
+
+    /// Pass on what another log has kept, as if it had been said here.
+    fn pass(&mut self, other: &Self) {
+        let Self::Kept(said) = other else { return };
+        match self {
+            Self::Live => {
+                let _ = io::stderr().write_all(said);
+            }
+            Self::Kept(kept) => kept.extend(said),
         }
     }
 
@@ -252,6 +268,29 @@ mod tests {
         for (name, data, digest) in PINNED {
             assert_eq!(crate::content::hex(&crate::content::sha256(data)), digest, "{name}");
         }
+    }
+
+    #[test]
+    fn a_part_of_a_task_has_no_more_time_than_the_task() {
+        let hour = Duration::from_secs(3600);
+        let short = Limit::seconds(7200).within(Duration::from_secs(2));
+        assert!(short.left() <= Duration::from_secs(2) && short.left() > Duration::from_secs(1));
+        assert!(Limit::seconds(2).within(hour).left() <= Duration::from_secs(2));
+        assert_eq!(Limit::seconds(0).within(hour).left(), Duration::ZERO);
+        // The error still names the limit of the task.
+        assert!(short.passed().text.contains("after 7200s"));
+    }
+
+    #[test]
+    fn messages_can_wait_for_their_place() {
+        let (mut log, mut held) = (Log::quiet(), Log::quiet());
+        log.say("first");
+        held.say("held back");
+        log.pass(&held);
+        log.pass(&Log::Live);
+        log.say("last");
+        assert_eq!(log.text(), "first\nheld back\nlast");
+        assert_eq!(held.text(), "held back");
     }
 
     #[test]

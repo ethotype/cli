@@ -17,6 +17,7 @@ use std::{
     ffi::{OsStr, OsString},
     fmt::Write,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 /// The author's model: a trusted source file and the export that rules pin. On a model in several parts there
@@ -34,6 +35,14 @@ impl Own<'_> {
         self.libraries.iter().map(|(_, layer)| layer.clone()).collect()
     }
 }
+
+/// How Lean 4.36 begins the message that a term does not have the expected type, without the first letter, which
+/// earlier versions wrote small.
+const MISMATCH: &str = "ype mismatch";
+/// The option of Lean that lets the elaborator unfold a `match` like any other definition.
+const UNFOLDED: &str = "smartUnfolding=false";
+/// The time that a second compilation of a proof has at least.
+const MORE: Duration = Duration::from_secs(60);
 
 /// An error without a text, because Lean has already printed the reason.
 fn printed() -> Error {
@@ -83,6 +92,38 @@ impl<'a> Workshop<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Compile the proof of a developer, after everything that it imports.
+    ///
+    /// The table of a rule has a `match` written out as the `casesOn` of its type. Lean's elaborator keeps the
+    /// `match` of a theorem folded, which it calls smart unfolding. So it does not see that a theorem about the
+    /// rule proves `Target.property`, and reports a type mismatch. The kernel folds nothing, and it is the kernel
+    /// that compares the theorem with the rule, see Prove.lean. So a proof that Lean refuses with a type mismatch
+    /// is compiled once more without smart unfolding. What Lean accepts then is checked like every other proof.
+    ///
+    /// A proof that Lean accepts the first time is compiled as it always was, so its table stays the same. One
+    /// that Lean refuses both times has the messages of the first time, and the second one costs it no more
+    /// than `MORE` or four times as long as the first.
+    fn compile_proof(&mut self, proof: &Path) -> Result {
+        let (mut first, started) = (Log::quiet(), Instant::now());
+        let passed = modules::compile(proof, self.work.path(), &mut first, self.limit)?;
+        if !passed && first.text().contains(MISMATCH) {
+            let limit = self.limit.within(MORE.max(4 * started.elapsed()));
+            let mut second = Log::quiet();
+            let again = modules::compile_with(proof, self.work.path(), &[UNFOLDED], &mut second, limit);
+            if again.is_ok_and(|passed| passed) {
+                self.log.pass(&second);
+                self.log.say(
+                    "Lean reported a type mismatch in this proof and accepted it without smart unfolding. Ethotype \
+                     goes on with that: the kernel compares the theorem with the rule, and it folds no match. For \
+                     your editor, put set_option smartUnfolding false in before the theorem.",
+                );
+                return Ok(());
+            }
+        }
+        self.log.pass(&first);
+        if passed { Ok(()) } else { Err(printed()) }
     }
 
     /// The output of Prove.lean with these arguments.
@@ -283,8 +324,9 @@ pub fn proof(
     let (refs, declarations) = if linked { premises(&shop, rule, components)? } else { Default::default() };
     let arguments = 2 * paths.len() + scalars.len();
     sources.push(shop.write("Target.lean", target(name, &declarations, arguments, bytes).as_bytes())?);
-    sources.push(shop.copy(source, "Proof.lean")?);
+    let proof = shop.copy(source, "Proof.lean")?;
     shop.compile(source, &sources)?;
+    shop.compile_proof(&proof)?;
     let result = shop.path("evidence.pcc");
     let kind = if linked { "link" } else { "certificate" };
     args.extend([kind.into(), "runtime.hex".into(), digest.clone().into()]);

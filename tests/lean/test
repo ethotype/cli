@@ -77,6 +77,44 @@ ROWS
 expect UNKNOWN false.expr one.hex forged
 grep -q 'forbidden axiom sorryAx' diagnostic
 
+# A table names a field of a structure by its number: fun code : Demo.Code => code.0 = 1. The kernel compares
+# the number with the structure, and Demo.Code has two fields. The reader takes no number above 255, also not
+# one that is 0 again for a reader that keeps 32 or 64 bits of it.
+field() {
+    printf 'predicate-v1\nc Demo.Code\nc Eq 1\nc Nat\na 1 2\nb 0\nj Demo.Code %s 4\na 3 5\nn 1\na 6 7\nl 0 8\n' "$1"
+}
+field 0 > field.expr
+expect PASS field.expr one.hex positive.pcc
+field 1 > field.expr
+expect UNKNOWN field.expr one.hex positive.pcc
+grep -q 'kernel rejected proof' diagnostic
+for number in 2 8 9 255; do
+    field "$number" > field.expr
+    expect UNKNOWN field.expr one.hex positive.pcc
+    grep -q 'kernel rejected predicate' diagnostic
+done
+for number in 256 4294967296 18446744073709551616 00 -1 ''; do
+    field "$number" > field.expr
+    expect UNKNOWN field.expr one.hex positive.pcc
+    grep -q 'invalid predicate table' diagnostic
+done
+# A proof can name a field too: Eq.refl of a field of the code, which it builds from its size and its bytes.
+field_proof() {
+    printf 'proof-v2 PASS 1 %s\nc Eq.refl 1\nc Nat\na 0 1\nc Demo.Code.mk\nn 1\na 3 4\nr\na 5 6\nj Demo.Code %s 7\na 2 8\n' "$one" "$1"
+}
+field_proof 0 > field.pcc
+expect PASS one.expr one.hex field.pcc
+for number in 1 2 9 255; do
+    field_proof "$number" > field.pcc
+    expect UNKNOWN one.expr one.hex field.pcc
+    grep -q 'kernel rejected proof' diagnostic
+done
+for number in 256 4294967296; do
+    field_proof "$number" > field.pcc
+    expect UNKNOWN one.expr one.hex field.pcc
+    grep -q 'invalid expression table' diagnostic
+done
+
 # A table of type Prop is not a predicate over runtime bytecode.
 printf 'predicate-v1\nc True\n' > bad.expr
 expect UNKNOWN bad.expr one.hex positive.pcc

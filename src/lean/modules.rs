@@ -45,9 +45,18 @@ fn olean(folder: &Path, name: &str) -> PathBuf {
 /// Lean names a module after its path below the working directory. So the path of the sources does not matter,
 /// as long as Lean runs in their folder.
 pub(super) fn compile(source: &Path, out: &Path, log: &mut Log, limit: Limit) -> Result<bool> {
+    compile_with(source, out, &[], log, limit)
+}
+
+/// The same with options of Lean for this file, each as `name=value`. Without options this is the command of
+/// `compile`, word for word.
+pub(super) fn compile_with(source: &Path, out: &Path, options: &[&str], log: &mut Log, limit: Limit) -> Result<bool> {
     let folder = source.parent().ok_or_else(|| invalid!("Expected a Lean file"))?;
     let name = source.file_stem().unwrap_or_default().to_string_lossy();
     let mut command = compiler(out)?;
+    for option in options {
+        command.arg("-D").arg(option);
+    }
     command.current_dir(folder).arg("-o").arg(olean(out, &name)).arg(source);
     Ok(log.run(&mut command, limit, Limits::default(), false)?.0.success())
 }
@@ -208,7 +217,7 @@ mod tests {
     fn one_key_for_these_sources() {
         // Worked out apart from this program, the way the first version did in modules.py. It changes with
         // every change to a Lean source, so that a cache from another version is never used.
-        assert_eq!(key(), "74ecb0a88dd18165ecd589379fca41f2bebdeb07ed5ab3340a0855ead5915089");
+        assert_eq!(key(), "133b3eab6d8b43959408edb616daf4abc06bced22f0d2922cb5dc92e5ee058aa");
     }
 
     #[test]

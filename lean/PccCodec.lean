@@ -21,6 +21,15 @@ def small (s : String) : Option Nat := do
   guard (n ≤ 8)
   return n
 
+/-- The number of a field in a projection. The kernel compares it with the fields of the structure when it
+    checks the term, so this bound decides nothing about a term. It only keeps the number a small one, far
+    from where a machine number of the kernel ends. A structure of a model can have more than nine fields,
+    so the bound of `small`, which is for universe levels, was too low here. -/
+def field (s : String) : Option Nat := do
+  let n ← nat s
+  guard (n ≤ 255)
+  return n
+
 /-- The declaration that this term refers to by itself, not counting its parts. -/
 def reference? : Expr → Option Name
   | .const n _ | .proj n _ _ => some n
@@ -51,7 +60,7 @@ def decode (rows : List String) (runtime : Option Expr := none)
       | ["r"] => runtime
       | ["n", n] => pure <| mkRawNatLit (← nat n)
       | ["s", i] => pure <| mkSort (Level.ofNat (← small i))
-      | ["j", n, i, x] => pure <| mkProj n.toName (← small i) (← ref x)
+      | ["j", n, i, x] => pure <| mkProj n.toName (← field i) (← ref x)
       | "c" :: n :: us =>
         guard (us.length ≤ 8)
         pure <| mkConst n.toName (← us.mapM fun i => do pure <| Level.ofNat (← small i))
