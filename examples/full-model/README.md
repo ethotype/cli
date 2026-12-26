@@ -19,8 +19,9 @@ this account is not deployed on a public network.
 **Two models.** Until December 2026 the examples rested on Blanc and Jaune of November and Lean
 4.36.0. Now they rest on current Blanc and Jaune, as their authors have them, and Lean 4.37.1.
 All four rules say what they said, and all six proofs are written again for the new model. What is
-published over IPFS is still what was cut from the older model: see
-[Check them over IPFS](#check-them-over-ipfs).
+[published over IPFS](#check-them-over-ipfs) is still what was cut from the older model. The
+[blocks of the present model](#the-blocks-of-the-present-model) are made and checked here and are not
+published yet.
 
 ## What is here
 
@@ -31,7 +32,11 @@ published over IPFS is still what was cut from the older model: see
 | `rules/` | The rules, and the checks that each rule says something. |
 | `lib/` | What the proofs share. No file there mentions a contract. |
 | `unported/rules/` | Files for the older model that are not rebuilt. Not compiled. |
-| `export.py`, `table.py`, `published.json`, `general.roots`, `catalog.toml` | What was published and how it was made, for the older model. They do not work on the present one: see [Make the blocks again](#make-the-blocks-again). |
+| `export.py`, `general.roots` | Make the blocks that `ethotype check` reads: the model, the rules, the libraries and the proofs. |
+| `unpublished.json`, `unpublished.toml` | The CIDs of these blocks, and the catalog for them. Nothing of it is published yet. |
+| `measure.py` | Checks every proof from these blocks as a user does, and measures what that takes. |
+| `table.py` | Says early whether a new rule can be published. |
+| `published.json`, `catalog.toml` | The CIDs of what is published, from the older model, and its catalog. |
 
 In the folder of a contract, here with the names for WETH9:
 
@@ -44,7 +49,6 @@ In the folder of a contract, here with the names for WETH9:
 | `weth9/Check.lean` | Lean's kernel decides `Cert.check Weth9.code cert = true`. Generated. |
 | `weth9/Lifted.lean` | What Blanc's soundness theorems give for these bytes. Written by hand. |
 | `weth9/QuietTransfer.lean`, `weth9/ExactTransfer.lean` | The proofs that the contract satisfies a rule. In `wethhook/` it is `ManagerOnlyEntry.lean`, in `account/` `SignerOnlyPayment.lean`. `irm/` has none. |
-| `weth9/ExactTransferTerm.lean` | `Weth9.exact_transfer` for the form of the rule that can be published. `dai/` has one, too. |
 | `weth9/Audit.lean`, `weth9/ExactTransferAudit.lean` | Run the audit on the theorems about the contract. |
 | `account/Message.lean` | Only for the account: the memory it hashes is the signed message, and the memory it gives to address 1 is the request. |
 
@@ -62,7 +66,6 @@ In `rules/`:
 | --- | --- |
 | `rules/QuietTransfer.lean` | `QuietTransfer (code : ByteArray) : Prop`. |
 | `rules/ExactTransfer.lean` | `ExactTransfer (code : ByteArray) : Prop`. |
-| `rules/ExactTransferTerm.lean` | `exact-transfer` as one term, without the two structures, and the proof that both forms say the same. |
 | `rules/ManagerOnlyEntry.lean` | `ManagerOnlyEntry (code : ByteArray) (manager : Nat) : Prop` and its form for Ethereum mainnet. |
 | `rules/SignerOnlyPayment.lean` | `SignerOnlyPayment (code : ByteArray) (primary expected : Nat) : Prop`. |
 | `rules/*Sanity.lean` | For each rule: that there are frames it speaks about, a contract for which it fails and one for which it holds. |
@@ -185,7 +188,7 @@ python3 build.py            # compile every module that changed
 python3 build.py --lift     # run the lifter again and compare with the committed files
 ```
 
-Compiled files go to `~/.cache/ethotype-full-model/examples-build-upstream`, or to the folder named
+Compiled files go to `~/.cache/ethotype-full-model/examples-build-437`, or to the folder named
 by `ETHOTYPE_FULL_MODEL_OUT`. Its `modules` folder holds this folder's modules. Its `blanc` folder
 holds links to the model's compiled Blanc files and the Blanc modules compiled here. At most
 two modules compile at once, each with `lean -j1`. Set `ETHOTYPE_JOBS` to change that.
@@ -204,8 +207,9 @@ gives `leanchecker` one module per call: with several modules in one call, `lean
 4.36.0 crashed here with a segmentation fault before it replayed any of them.
 
 Measured on a shared machine with other work running, `LEAN_NUM_THREADS=2`, `lean -j1` and two
-modules at once: a build of the whole folder from nothing, 65 modules, took 4 minutes and 22
-seconds, and no process used more than 2.7 GB. `dai/Check.lean`, where the kernel decides the
+modules at once: a build of the whole folder from nothing, then 65 modules, took 4 minutes and 22
+seconds, and no process used more than 2.7 GB. The 62 modules of today took 8 minutes and 56 seconds
+while three other jobs ran. `dai/Check.lean`, where the kernel decides the
 certificate for 7,904 bytes, is the heaviest module: 84 seconds. The replay of the 65 modules, one
 after the other, took 7 minutes and 53 seconds and 2.1 GB. `build.py --lift` takes two seconds.
 
@@ -1220,9 +1224,6 @@ The slot is 2. The theorem is `⟨balances, reads, moves⟩` with `balances` for
 | --- | --- |
 | `Dai.reads : ExactTransfer.Reads Dai.code balances` | `balanceOf` answers with the holder's word in the mapping at slot 2. |
 | `Dai.moves : ExactTransfer.Moves Dai.code balances` | A successful `transfer` lowers the caller's word by the amount, raises the recipient's by the amount, and leaves every other part of the world state. |
-
-`Dai.exact_transfer_term : ExactTransferTerm Dai.code` in `dai/ExactTransferTerm.lean` is the
-same theorem for the form of the rule that can be published.
 
 The part for any token is steps 1 to 5 of the proof for WETH9, with no change.
 

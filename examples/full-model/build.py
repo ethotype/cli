@@ -17,7 +17,7 @@ Nothing is written to the model folder.
 Environment:
   ETHOTYPE_FULL_MODEL      the built model (default ~/.cache/ethotype-full-model/upstream-437)
   ETHOTYPE_FULL_MODEL_OUT  where .olean files go
-                           (default ~/.cache/ethotype-full-model/examples-build-upstream)
+                           (default ~/.cache/ethotype-full-model/examples-build-437)
   ETHOTYPE_JOBS            modules compiled at once (default 2)
   LEAN_NUM_THREADS         threads of one Lean process (default 4)
 """
@@ -36,7 +36,7 @@ import time
 HERE = Path(__file__).resolve().parent
 CACHE = Path.home() / ".cache/ethotype-full-model"
 MODEL = Path(os.environ.get("ETHOTYPE_FULL_MODEL", CACHE / "upstream-437"))
-OUT = Path(os.environ.get("ETHOTYPE_FULL_MODEL_OUT", CACHE / "examples-build-upstream"))
+OUT = Path(os.environ.get("ETHOTYPE_FULL_MODEL_OUT", CACHE / "examples-build-437"))
 JOBS = int(os.environ.get("ETHOTYPE_JOBS", "2"))
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 

@@ -1,37 +1,40 @@
 #!/usr/bin/env python3
 """Turn the compiled examples into the blocks that `ethotype check` reads over IPFS.
 
-Provisional. The formats are those of the branch `full-model` of Ethotype, which no release
-has yet: a model in several parts, rules about plain bytes, libraries of theorems and proofs
-that name a library. No command of the program writes them from a Lean project yet, so this
-script calls the Lean programs of the branch one by one. Run `python3 build.py` first.
+The formats are those of Ethotype's `docs/ipfs.md`: a model in several parts, rules about plain
+bytes, rules that bring types, libraries of theorems and proofs that name a library. The search
+path of `ethotype lean-export` holds one file of an author and not the packages that the model
+is built from, so this script calls the Lean programs of Ethotype itself. Run `python3 build.py`
+first.
 
-  python3 export.py            write everything and compare with published.json
-  python3 export.py --record   write everything and replace published.json
-  python3 export.py --roots    also choose the start of the general library again
+  python3 export.py            write everything and compare the CIDs with unpublished.json
+  python3 export.py --record   write everything and replace unpublished.json
+  python3 export.py --roots    also choose the names in general.roots again
 
-What is written:
+What is written, from the bottom up:
 
-  model     what `Jaune.ExecChronology` defines and everything that needs, without Lean's
-            own Init and Std. No rule and no file of this folder is in it.
-  rules     one table for each rule: the rule as one term over the model.
-  general   a library on the model: what the names in general.roots need from Mathlib,
-            Jaune, Blanc and `lib/`, with the proofs of the theorems. The names are what the
-            first three proofs used from outside the folders of their contracts.
-  weth9, wethhook   one library for each contract on the general one: its certificate, its
-            theorems and whatever else they need that the general library lacks.
-
-The general library stays as it is when a contract is added: general.roots is a file, and a
-new contract gets a library of its own on top. `--roots` writes that file again from the proofs
-of all contracts. That changes the general library, and with it every library and proof on it.
+  model     what `Jaune.FrameRun.Views` defines and everything that needs, without Lean's own Init
+            and Std. No rule and no file of this folder is in it.
+  rules     one table for each rule: the rule as one term over the model, and before it the types
+            that the rule declares itself.
+  general   a library on the model: what the names in general.roots need from Mathlib, Jaune,
+            Blanc, `lib/` and `rules/`, with the proofs of the theorems. It names no contract and
+            is written from modules that import none. See `ROOTS_PROGRAM` for which names they are.
+  CONTRACT-certificate   a library on the general one for each contract: its bytes, its lifting
+            certificate and the kernel's check of it. It starts from `cert_check` alone, which
+            the lifter writes. The size follows from the bytecode.
+  CONTRACT  a library on that: the theorems that say that the contract satisfies its rules, and
+            whatever else they need. This is what somebody writes for a contract.
   proofs    one table for each rule and contract. It names the library of the contract.
   blocks    all of that as IPFS blocks, an index of the proofs and manifest.json.
 
+A contract without a proof, `irm`, has a certificate library and no blocks: nothing would name them.
+
 Environment, besides that of build.py:
-  ETHOTYPE_SOURCE             a checkout of Ethotype's branch `full-model` with
-                              target/release/ethotype built
-  ETHOTYPE_FULL_MODEL_EXPORT  where everything goes (default
-                              ~/.cache/ethotype-full-model/export)
+  ETHOTYPE_SOURCE             a checkout of Ethotype with target/release/ethotype built (default:
+                              the one that this folder is in)
+  ETHOTYPE_FULL_MODEL_EXPORT  where everything goes, a folder that does not exist yet (default
+                              ~/.cache/ethotype-full-model/export-437)
 """
 from hashlib import sha256
 from pathlib import Path
@@ -46,13 +49,13 @@ import zlib
 import build
 
 HERE = Path(__file__).resolve().parent
-SOURCE = Path(os.environ.get("ETHOTYPE_SOURCE", Path.home() / "ethotype"))
-OUT = Path(os.environ.get("ETHOTYPE_FULL_MODEL_EXPORT", build.CACHE / "export"))
+SOURCE = Path(os.environ.get("ETHOTYPE_SOURCE", HERE.parents[1]))
+OUT = Path(os.environ.get("ETHOTYPE_FULL_MODEL_EXPORT", build.CACHE / "export-437"))
 PROGRAM = SOURCE / "target/release/ethotype"
-RECORD = HERE / "published.json"
+RECORD = HERE / "unpublished.json"
 ROOTS = HERE / "general.roots"
 
-MODEL = "Jaune.ExecChronology"
+MODEL = "Jaune.FrameRun.Views"
 # The limits that the program gives Lean for a model in several parts and for a library:
 # bytes of text, and steps of the kernel.
 MODEL_LIMITS = ["100663296", "20000000"]
@@ -62,7 +65,8 @@ LIBRARY_LIMITS = ["100663296", "120000000"]
 RULES = {
     "quiet-transfer": ("rules.QuietTransfer", "QuietTransfer", [], []),
     "manager-only-entry": ("rules.ManagerOnlyEntry", "ManagerOnlyEntryMainnet", [], []),
-    "exact-transfer": ("rules.ExactTransferTerm", "ExactTransferTerm", [], []),
+    # This rule declares two structures, so its table begins with predicate-v3.
+    "exact-transfer": ("rules.ExactTransfer", "ExactTransfer", [], []),
     # The term of this rule has a `match`. The elaborator unfolds it only without smart unfolding.
     "signer-only-payment": ("rules.SignerOnlyPayment", "SignerOnlyPayment", ["storage:0", "wallet:signer"],
                             ["smartUnfolding false"]),
@@ -73,56 +77,109 @@ RULES = {
 # inputs as x1 … xn, some inputs that it accepts and some that it refuses.
 CONTRACTS = {
     "weth9": [("quiet-transfer", "weth9.QuietTransfer", "Weth9.quiet_transfer"),
-              ("exact-transfer", "weth9.ExactTransferTerm", "Weth9.exact_transfer_term")],
+              ("exact-transfer", "weth9.ExactTransfer", "Weth9.exact_transfer")],
     "wethhook": [("manager-only-entry", "wethhook.ManagerOnlyEntry", "Wethhook.manager_only_entry")],
     "dai": [("quiet-transfer", "dai.QuietTransfer", "Dai.quiet_transfer"),
-            ("exact-transfer", "dai.ExactTransferTerm", "Dai.exact_transfer_term")],
+            ("exact-transfer", "dai.ExactTransfer", "Dai.exact_transfer")],
     "account": [("signer-only-payment", "account.SignerOnlyPayment", "Account.signer_only_payment",
                  "decide (x2 ≠ 0 ∧ x1 = x2)", ["7", "7"], ["7", "8"])],
+    "irm": [],
 }
-CHECKER = ["Bytecode", "ExitModel", "PccCodec", "PccModel", "PccPack", "Predicate"]
+# In the order of their imports.
+CHECKER = ["Bytecode", "ExitModel", "PccCodec", "Predicate", "PccModel", "PccPack"]
+# What the general library is written from. None of these modules imports a contract.
+CERTIFICATES = "Blanc.Lift.CheckFast"
+KIT = ["Blanc.Lift.SpinePrefixStep",
+       *(f"lib.{name}" for name in ["Calls", "Certificate", "Ends", "OwnChain", "Paid", "Region", "Route", "Scratch",
+                                    "Selector", "Signed", "Steps", "Stored"])]
 
-# What the theorems about the contracts use from elsewhere, for `--roots`. These names are the
-# start of the general library. A name that a command line cannot spell is left to the library
-# of the contract, which then holds it itself.
-FRONTIER = """import Lean
+# Chooses the names in general.roots, for `--roots`. The general library stays as it is when a
+# contract is added, so it should have what the next contract needs, too. These names go in:
+#   - what the check of a certificate uses from outside the folder of its contract,
+#   - every theorem that a file of the kit states: Blanc's lemmas that walk one instruction, and
+#     the files in `lib/` that proofs share. The test support in `lib/Start.lean` and the audit are
+#     not in the kit,
+#   - whatever else the proofs of at least two contracts use from outside their folders.
+# A name that only one contract uses is left to the library of that contract. So are the words of
+# a rule, unless a theorem of the kit or a second contract uses them. Names of the model and of
+# Lean's Init and Std are left out, and so is every name that another one brings along.
+ROOTS_PROGRAM = """import PccModel
 open Lean
 
 def origin (env : Environment) (n : Name) : Name :=
   ((env.getModuleIdxFor? n).bind (env.header.moduleNames[·]?)).getD .anonymous
 
-partial def main (args : List String) : IO Unit := do
-  initSearchPath (← findSysroot)
-  let module :: rest := args | throw <| IO.userError "usage"
-  let prefixes := (rest.takeWhile (· != "--")).map (·.toName)
-  let roots := ((rest.dropWhile (· != "--")).drop 1).map (·.toName)
-  let env ← importModules #[{module := module.toName}] {}
-  let base ← importModules #[{module := `Init}, {module := `Std}] {}
-  let own := fun (n : Name) => prefixes.any (·.isPrefixOf (origin env n))
-  let mut seen : NameSet := {}
-  let mut todo := roots
-  let mut found : NameSet := {}
+/-- One name for a type, its constructors and its recursors: they are written together. -/
+def family (env : Environment) (n : Name) : Name :=
+  let type := match env.find? n with
+    | some (.ctorInfo v) => v.induct
+    | _ => n
+  match env.find? type with
+  | some (.inductInfo v) | some (.recInfo v) => v.all.headD type
+  | _ => type
+
+/-- What the declaration with this name uses, for a type also what its constructors use. -/
+def uses (env : Environment) (n : Name) : List Name :=
+  let ctors := fun (type : Name) => match env.find? type with
+    | some (.inductInfo v) => v.ctors
+    | _ => []
+  let names := match env.find? n with
+    | some (.inductInfo v) => v.all ++ v.all.flatMap ctors
+    | _ => [n]
+  let used := names.flatMap fun n => match env.find? n with
+    | some info => (info.type.getUsedConstants ++ (info.value? (allowOpaque := true)).elim #[] (·.getUsedConstants)).toList
+    | none => []
+  (used.map (family env)).filter (· != n)
+
+/-- Everything that these names need and the layers below lack, and the part of it where the search ends:
+    the names that are not `inside`. -/
+def reach (env : Environment) (below inside : Name → Bool) (roots : List Name) : NameSet × NameSet := Id.run do
+  let mut (seen, edge, todo) := (({} : NameSet), ({} : NameSet), roots)
   while !todo.isEmpty do
     let n := todo.head!
     todo := todo.tail!
-    if seen.contains n then continue
+    if seen.contains n || below n then continue
     seen := seen.insert n
-    let some info := env.find? n | throw <| IO.userError s!"missing {n}"
-    unless own n do
-      if !base.contains n && (n.toString false).toName == n then found := found.insert n
-      continue
-    let used := info.type.getUsedConstants ++ (info.value? (allowOpaque := true)).elim #[] (·.getUsedConstants)
-    todo := used.toList ++ todo
-  for n in found do IO.println (n.toString false)
+    if inside n then todo := uses env n ++ todo else edge := edge.insert n
+  return (seen, edge)
+
+/-- After the model: the module with everything, the modules of the kit, and for each contract
+    `/ FOLDER CHECK THEOREM…`. -/
+def main (args : List String) : IO Unit := do
+  initSearchPath (← findSysroot)
+  let (some source, module :: rest) ← PCC.Model.Source.take args | throw <| IO.userError "usage"
+  let env ← importModules #[{module := module.toName}] {}
+  let model ← source.stack env.toKernelEnv
+  let below := fun n => (model.find? n).isSome
+  let kit :: contracts := (rest.splitOn "/").map (·.map (·.toName)) | throw <| IO.userError "usage"
+  let mut found : NameSet := {}
+  for name in kit do
+    let some i := env.getModuleIdx? name | throw <| IO.userError s!"missing module {name}"
+    for info in env.header.moduleData[i]!.constants do
+      -- Lean makes further theorems for a definition. Only those in the source have a place there.
+      if info matches .thmInfo _ then
+        if (declRangeExt.find? env info.name).isSome && !isPrivateName info.name then found := found.insert info.name
+  let mut users : NameMap Nat := {}
+  for contract in contracts do
+    let folder :: check :: theorems := contract | throw <| IO.userError "usage"
+    let inside := fun n => folder.isPrefixOf (origin env n)
+    found := (reach env below inside [check]).2.foldl .insert found
+    for n in (reach env below inside theorems).2 do users := users.insert n ((users.find? n).getD 0 + 1)
+  for (n, count) in users do if count > 1 then found := found.insert n
+  let brought := (reach env below (fun _ => true) (found.toList.flatMap (uses env ·))).1
+  -- The command line of the exporter cannot spell every name. Such a name comes along with one that uses it.
+  let left := found.toList.filter fun n => !brought.contains n && (n.toString false).toName == n
+  for n in (left.map (·.toString false)).toArray.qsort (· < ·) do IO.println n
 """
 
 
-
-def target(inputs):
-    """The bytes and the rule of one proof, as the checker has them."""
+def target(module, inputs):
+    """The bytes and the rule of one proof, as the checker has them. A rule that brings types is stated here with
+    the author's own types, so this imports the file of the rule."""
     return f"""import Predicate
 import Bytecode
 import {MODEL}
+import {module}
 namespace Target
 set_option maxRecDepth 8192 in
 noncomputable def runtime : ByteArray := runtimeBytes%
@@ -171,140 +228,189 @@ def compile_into(folder, name, text, environment):
     lean(environment, "-o", folder / f"{name}.olean", source.name, cwd=folder)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--record", action="store_true", help="replace published.json")
-    parser.add_argument("--roots", action="store_true", help="replace general.roots, which changes every library")
-    arguments = parser.parse_args()
-    if not PROGRAM.exists():
-        raise SystemExit(f"{PROGRAM} is missing. Build Ethotype's branch full-model and name it in ETHOTYPE_SOURCE")
-    shutil.rmtree(OUT, ignore_errors=True)
-    mods, own, work = OUT / "checker", OUT / "own", OUT / "work"
-    for folder in (mods, own, work / "rules", work / "proofs", OUT / "blocks", OUT / "home"):
-        folder.mkdir(parents=True)
-    (OUT / "home").chmod(0o700)
+class Export:
+    """The folder of one export, and what was written into it so far."""
+
+    def __init__(self):
+        if not PROGRAM.exists():
+            raise SystemExit(f"{PROGRAM} is missing. Build it with cargo build --release, or name a checkout in ETHOTYPE_SOURCE")
+        if OUT.exists():
+            raise SystemExit(f"{OUT} is there already. Name a new folder in ETHOTYPE_FULL_MODEL_EXPORT")
+        self.mods, self.own, self.work = OUT / "checker", OUT / "own", OUT / "work"
+        for folder in (self.mods, self.own, self.work / "rules", self.work / "proofs", OUT / "blocks", OUT / "home"):
+            folder.mkdir(parents=True)
+        self.environment = surroundings(self.own)
+        self.formats = formats()
+        self.model = self.work / "model.ndjson"
+        self.below = ["--large", self.model, *MODEL_LIMITS]
+        self.blocks = {}
+        # The checker's own modules, compiled alone as the program compiles them.
+        alone = dict(self.environment, LEAN_PATH=str(self.mods))
+        for name in CHECKER:
+            run(["lean", "-j1", "-s", "65536", "-o", self.mods / f"{name}.olean", f"{name}.lean"], SOURCE / "lean", alone)
+        for name in ("PccExport", "Prove"):
+            shutil.copy(SOURCE / "lean" / f"{name}.lean", self.work)
+        (self.work / "Roots.lean").write_text(ROOTS_PROGRAM)
+
+    def lean(self, program, *arguments, cwd=None, environment=None, capture=False):
+        return lean(environment or self.environment, "--run", self.work / f"{program}.lean", *arguments,
+                    cwd=cwd or self.work, capture=capture)
+
+    def module(self, name, modules):
+        """A module that imports these."""
+        compile_into(self.own, name, "".join(f"import {module}\n" for module in modules), self.environment)
+        return name
+
+    def keep(self, data, codec=None):
+        """One more block. Returns its CID."""
+        key = self.formats.cid(data, codec) if codec else self.formats.cid(data)
+        self.blocks[key] = (data, "dag-cbor" if codec else "raw")
+        return key
+
+    def library(self, name, shelves, base, module, roots, rules=(), blocks=True):
+        """A library with what these names of a module need, on the libraries in `shelves`. Returns its CID."""
+        text = self.work / f"{name}.ndjson"
+        self.lean("PccExport", *self.below, *shelves, *[part for rule in rules for part in ("--for", rule)],
+                  "library", module, text, *roots)
+        parts = self.formats.large_blocks(text.read_bytes())
+        listed = self.formats.library_block(base, parts)
+        if blocks:
+            for part in parts:
+                self.keep(part)
+            self.keep(listed, self.formats.DAG)
+        return self.formats.cid(listed, self.formats.DAG)
+
+    def shelf(self, name, cid):
+        """What tells the Lean programs to load a library."""
+        return ["--library", cid, self.work / f"{name}.ndjson", *LIBRARY_LIMITS]
+
+    def proof(self, label, contract, module, theorem, more, shelves, library, texts):
+        """The table of one proof, read once more by the program's checker. Returns the digest and the table."""
+        rule, _, inputs, options = RULES[label]
+        evaluator, accepted, refused = more if inputs else (None, [], None)
+        code = runtime(contract)
+        digest = sha256(code).hexdigest()
+        folder = self.work / "proofs" / f"{label}-{contract}"
+        folder.mkdir()
+        shutil.copy(self.work / "rules" / f"{label}.expr", folder / "predicate.expr")
+        (folder / "runtime.hex").write_text(code.hex())
+        local = dict(self.environment, LEAN_PATH=os.pathsep.join([str(folder), self.environment["LEAN_PATH"]]))
+        compile_into(folder, "Target", target(rule, len(inputs)), local)
+        compile_into(folder, "Proof", proof(module, theorem, len(inputs), options, evaluator), local)
+        self.lean("Prove", *self.below, *shelves, "certificate", "runtime.hex", digest, "proof.pcc",
+                  cwd=folder, environment=local)
+
+        def check(values):
+            # The program ends with status 1 when it says FAIL.
+            return run([PROGRAM, "lean-check", "--large", self.model,
+                        *[part for text in texts for part in ("--library", self.work / f"{text}.ndjson")],
+                        "verify", "predicate.expr", "runtime.hex", "proof.pcc", *values],
+                       folder, self.environment, capture=True, statuses=(0, 1)).strip()
+
+        verdict = check(accepted)
+        table = (folder / "proof.pcc").read_bytes()
+        head = table.split(b"\n")[0].decode().split(" ")
+        # The head of a proof with an evaluator ends with the row of the table where the theorem starts.
+        sign, fields = ("EVAL", 6) if inputs else ("PASS", 5)
+        if verdict != "PASS" or head[:5] != ["proof-v3", sign, str(len(code)), digest, library] or len(head) != fields:
+            raise SystemExit(f"{label} for {contract}: the checker says {verdict} for {head}")
+        if inputs and check(refused) != "FAIL":
+            raise SystemExit(f"{label} for {contract}: the checker does not say FAIL for {refused}")
+        return digest, table
+
+
+def surroundings(*folders):
+    """What Lean and the program run with."""
     environment = build.lean_environment()
-    environment["LEAN_PATH"] = os.pathsep.join([str(own), str(mods), environment["LEAN_PATH"]])
+    environment["LEAN_PATH"] = os.pathsep.join([*map(str, folders), str(OUT / "checker"), environment["LEAN_PATH"]])
     # The program keeps its files in a home of its own. Lean stays the installed one: without this,
     # elan would look for its toolchains in the new home and download Lean again.
     environment.setdefault("ELAN_HOME", str(Path.home() / ".elan"))
     environment["HOME"] = str(OUT / "home")
+    (OUT / "home").chmod(0o700)
+    return environment
 
-    # The checker's own modules, compiled alone as the program compiles them.
-    alone = dict(environment, LEAN_PATH=str(mods))
-    for name in CHECKER:
-        run(["lean", "-j1", "-s", "65536", "-o", mods / f"{name}.olean", f"{name}.lean"], SOURCE / "lean", alone)
-    for name in ("PccExport", "Prove"):
-        shutil.copy(SOURCE / "lean" / f"{name}.lean", work)
-    (work / "Frontier.lean").write_text(FRONTIER)
+
+def runtime(contract):
+    """The bytes of a contract."""
+    return bytes.fromhex((HERE / contract / f"{contract}.hex").read_text().strip().removeprefix("0x"))
+
+
+def cert_check(contract):
+    """The kernel's verdict on the certificate, as the lifter states it."""
+    return f"Blanc.Lift.Pcc{build.LIFTS[contract]['namespace']}.cert_check"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--record", action="store_true", help=f"replace {RECORD.name}")
+    parser.add_argument("--roots", action="store_true", help=f"replace {ROOTS.name}, which changes every library")
+    arguments = parser.parse_args()
+    out = Export()
+    f = out.formats
 
     # The model.
-    model = work / "model.ndjson"
-    lean(environment, "--run", "PccExport.lean", MODEL, model, cwd=work)
-    below = ["--large", model, *MODEL_LIMITS]
+    out.lean("PccExport", MODEL, out.model)
+    model_parts = f.large_blocks(out.model.read_bytes())
+    model_block = f.large_model_block(model_parts)
+    for part in model_parts:
+        out.keep(part)
+    model = out.keep(model_block, f.DAG)
 
     # The rules, each as a table over the model.
-    compile_into(own, "Question", "".join(f"import {module}\n" for module, *_ in RULES.values()), environment)
+    out.module("Question", [module for module, *_ in RULES.values()])
+    rules, tables, typed = {}, {}, []
     for label, (_, name, inputs, _) in RULES.items():
-        lean(environment, "--run", "Prove.lean", *below, "author", name, " ".join(["predicate-v1", *inputs]),
-             work / "rules" / f"{label}.expr", cwd=work)
+        path = out.work / "rules" / f"{label}.expr"
+        out.lean("Prove", *out.below, "author", name, " ".join(["predicate-v1", *inputs]), path)
+        tables[label] = path.read_bytes()
+        if tables[label].startswith(b"predicate-v3"):
+            typed.append(path)
+        out.keep(tables[label])
+        rules[label] = out.keep(f.property_block(tables[label], model_block), f.DAG)
 
-    # The libraries.
-    theorems = [theorem for proofs in CONTRACTS.values() for _, _, theorem, *_ in proofs]
-    compile_into(own, "Shelf", "".join(f"import {module}\n" for proofs in CONTRACTS.values()
-                                       for _, module, *_ in proofs), environment)
+    # The general library. It has the types that the rules bring, so the libraries on it have them, too.
     if arguments.roots:
-        ROOTS.write_text(lean(environment, "--run", "Frontier.lean", "Shelf", *CONTRACTS, "--", *theorems,
-                              cwd=work, capture=True))
+        everything = out.module("Everything", [*KIT, *(f"{contract}.Check" for contract in CONTRACTS),
+                                               *(module for proofs in CONTRACTS.values() for _, module, *_ in proofs)])
+        contracts = [part for contract, proofs in CONTRACTS.items()
+                     for part in ("/", contract, cert_check(contract), *(theorem for _, _, theorem, *_ in proofs))]
+        ROOTS.write_text(out.lean("Roots", *out.below, everything, *KIT, *contracts, capture=True))
         print(f"wrote {ROOTS.name}")
     # The order of the names decides the order of the text, and so the CID.
     roots = ROOTS.read_text().split()
     print(f"the general library starts from {len(roots)} names")
-    lean(environment, "--run", "PccExport.lean", *below, "library", "Shelf", work / "general.ndjson", *roots, cwd=work)
-    f = formats()
-    model_parts = f.large_blocks(model.read_bytes())
-    model_block = f.large_model_block(model_parts)
-    blocks = {}
+    libraries = {"general": out.library("general", [], model, out.module("General", [CERTIFICATES, *KIT]), roots, typed)}
+    on_general = out.shelf("general", libraries["general"])
 
-    def keep(data, codec=None):
-        key = f.cid(data, f.DAG) if codec else f.cid(data)
-        blocks[key] = (data, "dag-cbor" if codec else "raw")
-        return key
-
-    for part in model_parts:
-        keep(part)
-    model_cid = keep(model_block, f.DAG)
-
-    def library(name, base):
-        parts = f.large_blocks((work / f"{name}.ndjson").read_bytes())
-        for part in parts:
-            keep(part)
-        return keep(f.library_block(base, parts), f.DAG)
-
-    general = library("general", model_cid)
-    libraries = {"general": general}
-    on_general = [*below, "--library", general, work / "general.ndjson", *LIBRARY_LIMITS]
-    for contract, proofs in CONTRACTS.items():
-        lean(environment, "--run", "PccExport.lean", *on_general, "library", "Shelf", work / f"{contract}.ndjson",
-             *[theorem for _, _, theorem, *_ in proofs], cwd=work)
-        libraries[contract] = library(contract, general)
-
-    # The rules as blocks.
-    rules = {}
-    for label in RULES:
-        table = (work / "rules" / f"{label}.expr").read_bytes()
-        keep(table)
-        rules[label] = keep(f.property_block(table, model_block), f.DAG)
-
-    # The proofs. The program's checker reads each one again from the files.
+    # The two libraries of each contract, and the proofs.
     proofs, index = {}, {"format": "pcc-index-v1"}
     for contract, listed in CONTRACTS.items():
-        code = bytes.fromhex((HERE / contract / f"{contract}.hex").read_text().strip().removeprefix("0x"))
-        digest = sha256(code).hexdigest()
-        top = ["--library", libraries[contract], work / f"{contract}.ndjson", *LIBRARY_LIMITS]
+        lower = f"{contract}-certificate"
+        base = libraries[lower] = out.library(lower, on_general, libraries["general"], f"{contract}.Check",
+                                              [cert_check(contract)], blocks=bool(listed))
+        if not listed:
+            continue
+        shelves = [*on_general, *out.shelf(lower, base)]
+        own = out.module(f"{contract.capitalize()}Theorems", [module for _, module, *_ in listed])
+        top = libraries[contract] = out.library(contract, shelves, base, own, [theorem for _, _, theorem, *_ in listed])
+        shelves += out.shelf(contract, top)
         for label, module, theorem, *more in listed:
-            inputs, options = RULES[label][2:]
-            evaluator, accepted, refused = more if inputs else (None, [], None)
-            folder = work / "proofs" / f"{label}-{contract}"
-            folder.mkdir()
-            shutil.copy(work / "rules" / f"{label}.expr", folder / "predicate.expr")
-            (folder / "runtime.hex").write_text(code.hex())
-            local = dict(environment, LEAN_PATH=os.pathsep.join([str(folder), environment["LEAN_PATH"]]))
-            compile_into(folder, "Target", target(len(inputs)), local)
-            compile_into(folder, "Proof", proof(module, theorem, len(inputs), options, evaluator), local)
-            lean(local, "--run", work / "Prove.lean", *on_general, *top, "certificate", "runtime.hex", digest,
-                 "proof.pcc", cwd=folder)
-
-            def check(values):
-                # The program ends with status 1 when it says FAIL.
-                return run([PROGRAM, "lean-check", "--large", model, "--library", work / "general.ndjson",
-                            "--library", work / f"{contract}.ndjson", "verify", "predicate.expr", "runtime.hex",
-                            "proof.pcc", *values], folder, environment, capture=True, statuses=(0, 1)).strip()
-
-            verdict = check(accepted)
-            table = (folder / "proof.pcc").read_bytes()
-            head = table.split(b"\n")[0].decode().split(" ")
-            # The head of a proof with an evaluator ends with the row of the table where the theorem starts.
-            sign, fields = ("EVAL", 6) if inputs else ("PASS", 5)
-            named = ["proof-v3", sign, str(len(code)), digest, libraries[contract]]
-            if verdict != "PASS" or head[:5] != named or len(head) != fields:
-                raise SystemExit(f"{label} for {contract}: the checker says {verdict} for {head}")
-            if inputs and check(refused) != "FAIL":
-                raise SystemExit(f"{label} for {contract}: the checker does not say FAIL for {refused}")
-            block = keep(zlib.compress(table, 9))
+            digest, table = out.proof(label, contract, module, theorem, more, shelves, top, ["general", lower, contract])
+            block = out.keep(zlib.compress(table, 9))
             index[f.lookup_key(rules[label], digest)] = f.Link(block)
             proofs[f"{label}/{contract}"] = {"property": rules[label], "runtime_sha256": digest,
-                                             "runtime_bytes": len(code), "proof": block,
-                                             "library": libraries[contract], "checker": verdict}
-    index_cid = keep(f.dag_cbor(index), f.DAG)
+                                             "runtime_bytes": len(runtime(contract)), "proof": block, "library": top,
+                                             "checker": "PASS"}
+    index_cid = out.keep(f.dag_cbor(index), f.DAG)
 
-    for key, (data, _) in blocks.items():
+    for key, (data, _) in out.blocks.items():
         (OUT / "blocks" / key).write_bytes(data)
-    found = {"model": model_cid, "libraries": libraries, "rules": rules, "proofs": proofs, "index": index_cid}
-    manifest = dict(found, blocks={key: codec for key, (_, codec) in blocks.items()},
-                    bytes=sum(len(data) for data, _ in blocks.values()))
+    found = {"model": model, "libraries": libraries, "rules": rules, "proofs": proofs, "index": index_cid}
+    manifest = dict(found, blocks={key: codec for key, (_, codec) in out.blocks.items()},
+                    bytes=sum(len(data) for data, _ in out.blocks.values()))
     (OUT / "blocks" / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
-    print(f"{len(blocks)} blocks, {manifest['bytes']} bytes, in {OUT / 'blocks'}")
+    print(f"{len(out.blocks)} blocks, {manifest['bytes']} bytes, in {OUT / 'blocks'}")
     if arguments.record:
         RECORD.write_text(json.dumps(found, indent=1) + "\n")
         print(f"wrote {RECORD.name}")
