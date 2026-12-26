@@ -123,7 +123,7 @@ Of `parent` this says the word in slot 2 and nothing else. It does not say that 
 ever in that state, and it does not say that the balances, the code and the other storage
 words are in `parent` what they were when the frame started. So this is less than "the account
 handed the payment over and did nothing before". `Tied` in
-`rules/SignerOnlyPaymentCandidates.lean` says more and is not proved for any account. -/
+`unported/rules/SignerOnlyPaymentCandidates.lean` says more and is not proved for any account. -/
 def Sent (start : Frame.Running) (post : Frame.State) : Prop :=
   ∃ (parent : Frame.State) (gas : Nat) (codeAddress : Address) (code : ByteArray)
       (noPrecompiles : Bool) (output : Bytes) (gasLeft : Nat) (meter : StateGasMeter)
