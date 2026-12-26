@@ -149,6 +149,13 @@ fn bind(get: Get, key: &str, data: Vec<u8>) -> Result<Rule> {
     models::pin(data, blocks)
 }
 
+/// Whether this CID names the list of links of a model, in any encoding and for any Lean. An error if no such
+/// block can be read.
+pub fn is_model(get: Get, key: &str) -> Result<bool> {
+    let raw = seed(key, MAX_MANIFEST).map_or_else(|| get(key, MAX_MANIFEST), Ok)?;
+    Ok(!matches!(large(&raw), Ok(None)) || small(&raw).is_some())
+}
+
 /// Fetch a rule and its model. The CID covers both.
 pub fn fetch(key: &str) -> Result<Rule> {
     read(&ipfs::get, key)

@@ -131,6 +131,41 @@ If a verdict must not stand on an old list, treat a result with `unread_notice_l
 
 `ethotype prepare` and `ethotype evaluate` read no notices. [A prepared predicate](runtime.md) runs offline with no model at hand, so the wallet that ships it has to follow the notices about the model itself.
 
+## Publish a list
+
+Write the notices in a TOML file, one table for each.
+
+```toml
+[[notices]]
+model = "bafyreihkv6igf7gicjma6duva3h7ycv3cwecmy7w726xpn7ih5mxcstere"
+kind = "covers"
+chain = 1
+until = 1800921600
+reason = "Amsterdam changes the EVM."
+
+[[notices]]
+model = "bafyreihkv6igf7gicjma6duva3h7ycv3cwecmy7w726xpn7ih5mxcstere"
+kind = "wrong"
+reason = "SSTORE refunds are wrong."
+```
+
+`model` is what `ethotype show` prints as `Definitions`. `kind` is `wrong` or `covers`, and only `covers` has `chain` and `until`. `reason` is one line of up to 160 characters. With Kubo running and `IPFS_PATH` set, publish the list:
+
+```console
+$ ethotype publish notices notices.toml --domain example.org
+bafyreihkv6…  The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.
+bafyreihkv6…  The model is known to be wrong. SSTORE refunds are wrong.
+list of notices bafkreig2y3opkc53og5vsziudtxbd5mkvdmmfh3bagy5uv6nlzrdkbwfha (241 bytes)
+_dnslink.notices.pcc.example.org. IN TXT "dnslink=/ipfs/bafkreig2y3opkc53og5vsziudtxbd5mkvdmmfh3bagy5uv6nlzrdkbwfha"
+bafkreig2y3opkc53og5vsziudtxbd5mkvdmmfh3bagy5uv6nlzrdkbwfha
+```
+
+The command checks that each CID names a model, pins the list and prints its CID on stdout. With `--domain` it prints the record on stderr. It changes no domain. Only the owner of the domain can set the record, and the zone must be signed.
+
+A new list replaces the earlier one, so keep every notice that still holds. To withdraw all notices, publish a file with the single line `notices = []` and set the record to it. Removing the record works too, but readers believe that only from a signed answer. Keep a node serving the block.
+
+Readers see a change after a day at the latest, if nobody blocks their lookup.
+
 ## Format
 
 A list is a raw IPFS block of canonical JSON, up to 32 KiB, like a [catalog](catalogs.md#format-and-trust):
@@ -150,9 +185,10 @@ The reason is the publisher's word. Nobody verifies it, and Ethotype prints it o
 
 ## Run it locally
 
-The unit tests try every state of both sources with every verdict and compare each answer with the same check without notices. The [black-box test](../tests/lean/test-notices) checks real proofs with lists from a folder of blocks.
+The unit tests try every state of both sources with every verdict and compare each answer with the same check without notices. The [black-box test](../tests/lean/test-notices) checks real proofs with lists from a folder of blocks. The [private flow](../tests/integration/notices_flow.py) uses fixture DNS responses, real isolated Kubo nodes, Anvil and Lean.
 
 ```sh
 cargo test notice
 tools/test notices          # real proofs, with lists from a folder
+tools/test flow/notices     # needs Kubo and Foundry
 ```

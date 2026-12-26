@@ -156,7 +156,7 @@ const RUNTIME: Arg = place("RUNTIME", "File with deployed runtime hex");
 const TRACKED: Arg = place("DOMAIN/NAME", "Published property name");
 const REVIEWED: Arg = option("--expect", "CID", "Require the reviewed property CID");
 
-pub static COMMANDS: [Command; 19] = [
+pub static COMMANDS: [Command; 20] = [
     Command {
         name: "setup",
         summary: "Install Lean now instead of at the first check",
@@ -393,11 +393,12 @@ pub static COMMANDS: [Command; 19] = [
     },
     Command {
         name: "publish",
-        summary: "Publish a project, rule, catalog or proof to IPFS",
+        summary: "Publish a project, rule, catalog, proof or notices to IPFS",
         usage: &[
             "[--expect CID] [--domain DOMAIN]",
             "property NAME",
             "catalog [FILE] [--domain DOMAIN]",
+            "notices FILE [--domain DOMAIN]",
             "proof PROPERTY RUNTIME --lean FILE.lean [--using ...]",
         ],
         about: concat!(
@@ -440,6 +441,27 @@ pub static COMMANDS: [Command; 19] = [
             option("--domain", "DOMAIN", "Print the DNS or ENS record on stderr without setting it"),
         ],
         examples: "ethotype publish catalog choices.toml --domain example.org",
+        ..EMPTY
+    },
+    Command {
+        name: "publish notices",
+        summary: "Pin a list of notices about models",
+        usage: &["[-h] [--domain DOMAIN] FILE"],
+        about: concat!(
+            "Read a TOML file with one [[notices]] table for each notice, pin the list on IPFS and print \
+             its CID. A notice names a model by its CID, which ethotype show prints as Definitions, a \
+             kind and a reason of one line. The kind wrong says that the model is wrong. The kind covers \
+             says that the model describes the chain with the number chain only before the Unix time \
+             until. A check that reads the list answers UNKNOWN where a notice speaks against the model \
+             of its rule. A notice never makes a PASS or a FAIL. A new list replaces the earlier one, \
+             so keep every notice that still holds. Write notices = [] to withdraw all. ",
+            publisher!()
+        ),
+        args: &[
+            place("FILE", "Notices TOML"),
+            option("--domain", "DOMAIN", "Print the DNS or ENS record on stderr without setting it"),
+        ],
+        examples: "ethotype publish notices notices.toml --domain example.org",
         ..EMPTY
     },
     Command {

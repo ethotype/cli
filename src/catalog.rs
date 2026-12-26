@@ -212,12 +212,17 @@ pub fn table(text: &str) -> Result<toml::Table> {
     }
 }
 
-/// The whole local file, after checking its top level.
-pub fn document(text: &str) -> Result<toml::Table> {
-    let whole: toml::Table = text.parse().map_err(|err: toml::de::Error| {
+/// A local TOML file as a table. An error names the line.
+pub fn toml(text: &str) -> Result<toml::Table> {
+    text.parse().map_err(|err: toml::de::Error| {
         let before = err.span().and_then(|span| text.get(..span.start)).unwrap_or_default();
         invalid!("Invalid TOML in line {}. {}", before.matches('\n').count() + 1, err.message().replace('\n', " "))
-    })?;
+    })
+}
+
+/// The whole local file, after checking its top level.
+pub fn document(text: &str) -> Result<toml::Table> {
+    let whole = toml(text)?;
     let known = whole.keys().all(|name| ["indexes", "model", "properties"].contains(&name.as_str()));
     let lists = whole.get("indexes").is_none_or(toml::Value::is_array);
     let Some(rules) = whole.get("properties").and_then(toml::Value::as_table).filter(|_| known && lists) else {

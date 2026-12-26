@@ -69,6 +69,16 @@ details = "What the rule covers, what it assumes and what it leaves out."
 
 In an author project, write `file = "RightToExit.lean"` instead of `cid`. Phrase the summary as a question that PASS answers with yes. A FAIL prints the text in `fail`. It must be true for every contract that breaks the rule, including bytecode that your definitions don't cover. `ethotype list` and `ethotype show` print these texts with the name of the catalog they came from. They are the publisher's words. Nobody proves that they match the rule, so read the Lean definition before you rely on it. [johba37.eth.toml](../catalogs/johba37.eth.toml) is a complete example.
 
+## Warn about a model
+
+A rule keeps its model for good. If you find the model wrong, or the chain moves past the forks that it describes, publish a [list of notices](notices.md#publish-a-list) beside the catalog. Every check of a rule from your catalog then answers UNKNOWN where a notice speaks against the model.
+
+```sh
+ethotype publish notices notices.toml --domain example.org
+```
+
+The record is the DNSLink at `_dnslink.notices.pcc.example.org.`, or the contenthash on `notices.pcc.wallet.eth`.
+
 ## Use a short name
 
 Use the full name printed by `ethotype list winterlock.app` from any directory. To [save the property](saving.md) for offline inspection, run `ethotype fetch winterlock.app/right-to-exit`. This creates a new directory. Inside it, use `ethotype show right-to-exit`.

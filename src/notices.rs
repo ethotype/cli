@@ -26,7 +26,7 @@ use std::{
     collections::BTreeMap,
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, RecvTimeoutError},
     thread,
     time::{Duration, Instant},
@@ -233,6 +233,35 @@ pub fn decode(raw: &[u8]) -> Result<List> {
         return Err(wrong());
     }
     Ok(list)
+}
+
+/// The list in a local file, which names one notice after the other.
+pub fn file(path: &Path) -> Result<List> {
+    let whole = catalog::toml(&catalog::read_text(path)?)?;
+    let wrong = || {
+        invalid!(
+            "Expected [[notices]] with model, kind and reason, and with chain and until for the kind covers. \
+             Write notices = [] for a list without notices"
+        )
+    };
+    let entries =
+        whole.get("notices").filter(|_| whole.len() == 1).and_then(toml::Value::as_array).ok_or_else(wrong)?;
+    let mut models: BTreeMap<String, Vec<Notice>> = BTreeMap::new();
+    for entry in entries {
+        let fields = entry.as_table().ok_or_else(wrong)?;
+        let text = |name: &str| fields.get(name).and_then(toml::Value::as_str);
+        let number =
+            |name: &str| fields.get(name).and_then(toml::Value::as_integer).and_then(|value| u64::try_from(value).ok());
+        let (Some(model), Some(reason)) = (text("model"), text("reason")) else { return Err(wrong()) };
+        let reason = reason.to_string();
+        let notice = match (text("kind"), fields.len(), number("chain"), number("until")) {
+            (Some("wrong"), 3, ..) => Notice::Wrong { reason },
+            (Some("covers"), 5, Some(chain), Some(until)) => Notice::Covers { chain, until, reason },
+            _ => return Err(wrong()),
+        };
+        models.entry(model.into()).or_default().push(notice);
+    }
+    List::new(models)
 }
 
 /// Where a list comes from.
@@ -917,6 +946,58 @@ mod tests {
         ] {
             assert_eq!(utc(time), date);
         }
+    }
+
+    #[test]
+    fn a_publisher_writes_a_small_file() {
+        let folder = TempDir::new().unwrap();
+        let read = |text: &str| {
+            let path = folder.path().join("notices.toml");
+            std::fs::write(&path, text).unwrap();
+            file(&path)
+        };
+        let text = format!(
+            "[[notices]]\nmodel = \"{0}\"\nkind = \"covers\"\nchain = 1\nuntil = {AMSTERDAM}\n\
+             reason = \"Amsterdam changes the EVM.\"\n\n\
+             [[notices]]\nmodel = \"{0}\"\nkind = \"wrong\"\nreason = \"SSTORE refunds are wrong.\"\n",
+            model()
+        );
+        assert_eq!(read(&text).unwrap(), list(&[covers(AMSTERDAM), wrong()]));
+        assert_eq!(read("notices = []\n").unwrap(), List::default());
+        let lines = list(&[covers(AMSTERDAM)]).lines();
+        assert_eq!(
+            lines,
+            [format!(
+                "{}  The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.",
+                model()
+            )]
+        );
+        for bad in [
+            String::new(),
+            "notices = 1\n".into(),
+            format!("{text}other = 1\n"),
+            format!("other = 1\n{text}"),
+            text.replace("kind = \"wrong\"", "kind = \"paused\""),
+            text.replace("kind = \"wrong\"\n", ""),
+            text.replace("kind = \"wrong\"", "kind = \"wrong\"\nchain = 1"),
+            text.replace("chain = 1\n", ""),
+            text.replace("chain = 1", "chain = 0"),
+            text.replace("chain = 1", "chain = \"1\""),
+            text.replace("chain = 1", "chain = -1"),
+            text.replace(&AMSTERDAM.to_string(), "1800921600.5"),
+            text.replace(&AMSTERDAM.to_string(), "2027-01-26T00:00:00Z"),
+            text.replace("reason = \"SSTORE refunds are wrong.\"", "reason = \"\""),
+            text.replace("SSTORE refunds are wrong.", "two\\nlines"),
+            text.replace("reason = \"SSTORE refunds are wrong.\"\n", ""),
+            text.replace("reason = \"SSTORE", "note = \"x\"\nreason = \"SSTORE"),
+            text.replace(&model(), "bafy"),
+            text.replace(&model(), &cid(b"x", Codec::Raw)),
+            text.replace("[[notices]]", "[notices]"),
+            text.replace("kind = \"wrong\"", "kind = \"wrong\"\nkind = \"wrong\""),
+        ] {
+            assert!(read(&bad).is_err(), "{bad}");
+        }
+        assert!(file(&folder.path().join("absent.toml")).is_err());
     }
 
     #[test]
@@ -1990,6 +2071,72 @@ mod tests {
                 exit == 2 && out.contains("SSTORE refunds are wrong.") && err.contains("392 days old"),
                 "{out}{err}"
             );
+        }
+
+        #[test]
+        fn a_publisher_pins_a_list_of_notices() {
+            let mut world = Fake::new();
+            let (prop, code) = proved(&mut world);
+            let entry = |model: &str| {
+                format!(
+                    "[[notices]]\nmodel = \"{model}\"\nkind = \"covers\"\nchain = 1\nuntil = 1800921600\n\
+                     reason = \"Amsterdam changes the EVM.\"\n"
+                )
+            };
+            world.file("notices.toml", entry(&model()));
+            let key = listed(&world, &model(), vec![covers(1_800_921_600)]);
+            let size = world.blocks.borrow_mut().remove(&key).unwrap().len();
+            world.calls.take();
+            let (exit, out, err) = run(&world, &["publish", "notices", "notices.toml", "--domain", DOMAIN]);
+            assert_eq!((exit, out), (0, format!("{key}\n")));
+            assert_eq!(
+                err,
+                format!(
+                    "{}  The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.\n\
+                     list of notices {key} ({size} bytes)\n\
+                     _dnslink.notices.pcc.example.org. IN TXT \"dnslink=/ipfs/{key}\"\n",
+                    model()
+                )
+            );
+            // One block is pinned, and no domain is changed or asked.
+            let calls = world.calls.take();
+            assert_eq!(calls, ["publisher".to_string(), format!("put {key}")]);
+            let (_, out, err) = run(&world, &["publish", "notices", "notices.toml", "--domain", "wallet.eth"]);
+            let record = format!("notices.pcc.wallet.eth contenthash ipfs://{key} (0xe301");
+            assert!(out == format!("{key}\n") && err.lines().last().unwrap().starts_with(&record), "{err}");
+            assert_eq!(run(&world, &["publish", "notices", "notices.toml"]).2.lines().count(), 2);
+            // A check that reads this list answers UNKNOWN from that time on.
+            world.notices = Some(key);
+            on_chain(&mut world, Some(1), Some(1_800_921_599));
+            assert_eq!(checked(&world, Pass, &["check", &prop, FIRST]).0, 0);
+            on_chain(&mut world, Some(1), Some(1_800_921_600));
+            assert_eq!(checked(&world, Pass, &["check", &prop, FIRST]).0, 2);
+            assert_eq!(checked(&world, Pass, &["check", &prop, &code]).0, 0);
+            // A list that withdraws every notice.
+            world.file("none.toml", "notices = []\n");
+            let (exit, out, _) = run(&world, &["publish", "notices", "none.toml"]);
+            assert_eq!((exit, out), (0, cid(&List::default().raw(), Codec::Raw) + "\n"));
+            // What names no model would be a notice about nothing. Nothing is pinned then.
+            world.calls.take();
+            let absent = cid(b"absent", Codec::Dag);
+            for (text, domain, reason) in [
+                (entry(&prop), DOMAIN, "is not the CID of a published model"),
+                (entry(&absent), DOMAIN, "No block"),
+                (
+                    entry(&model()).replace("covers", "paused"),
+                    DOMAIN,
+                    "Expected [[notices]] with model, kind and reason",
+                ),
+                (entry(&model()).replace("EVM.", "EVM.\\nPASS"), DOMAIN, "one line of 1 to 160 printable characters"),
+                (entry(&model()), "Example.org", "Expected a lowercase ASCII domain or ENS name"),
+            ] {
+                world.file("notices.toml", text);
+                let (exit, out, err) = run(&world, &["publish", "notices", "notices.toml", "--domain", domain]);
+                assert!(exit == 2 && out.is_empty() && err.starts_with("ERROR ") && err.contains(reason), "{err}");
+            }
+            assert_eq!(world.called("put"), 0);
+            assert_eq!(run(&world, &["publish", "notices"]).0, 64);
+            assert_eq!(run(&world, &["publish", "notices", "absent.toml"]).0, 2);
         }
     }
 }

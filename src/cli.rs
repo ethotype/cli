@@ -15,7 +15,7 @@ use crate::{
     library,
     models::{self, Rule},
     need,
-    notices::{Effect, Scope, Watch},
+    notices::{self, Effect, Scope, Watch},
     predicate, project,
     project::Terms,
     property_dag, proving,
@@ -830,6 +830,24 @@ fn publish_command(world: &dyn World, args: &Args) -> Result {
             let rule = rule.ok_or_else(|| invalid!("Expected a built property name from ethotype list"))?;
             let key = identity::property_id(&rule)?;
             publish_rules(world, &BTreeMap::from([(key.clone(), rule)]))?;
+            key
+        }
+        Some("notices") => {
+            let domain = args.get("--domain");
+            if let Some(domain) = domain {
+                domains::notices_name(domain)?;
+            }
+            let list = notices::file(&world.folder().join(path(args.need("FILE")?)))?;
+            // A CID that names no model would be a notice about nothing. Nobody would see the mistake.
+            for model in list.models.keys() {
+                let known = property_dag::is_model(&|key, limit| world.get(key, limit), model);
+                need!(known?, "{model} is not the CID of a published model. ethotype show prints it as Definitions");
+            }
+            list.lines().iter().for_each(|line| world.progress(line));
+            let key = publish(world, "list of notices", &list.raw())?;
+            if let Some(domain) = domain {
+                world.progress(&domains::notices_record(domain, &key)?);
+            }
             key
         }
         Some("catalog") => {
