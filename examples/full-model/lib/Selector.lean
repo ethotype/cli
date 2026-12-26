@@ -80,19 +80,25 @@ theorem word_shr0 {data sel : Bytes} (take : data.take 4 = sel) (four : sel.leng
       Bytes.toU256 sel :=
   word_shift take four small
 
-/-- Calldata that begins with a selector passes the test `CALLDATASIZE < 4`, also in the form
-with an ISZERO behind it. CALLDATASIZE is the length modulo 2^256, hence `size`. -/
-theorem size_not_short {data sel : Bytes} (size : data.length < 2 ^ 256)
+/-- Calldata that begins with a selector passes the test `CALLDATASIZE < 4`. CALLDATASIZE is the
+length modulo 2^256, hence `size`. -/
+theorem not_short {data sel : Bytes} (size : data.length < 2 ^ 256)
     (take : data.take 4 = sel) (four : sel.length = 4) :
-    ((Nat.toU256 data.length).ltCheck (Bytes.toU256 [0x04])).eqCheck 0 ≠ 0 := by
+    (Nat.toU256 data.length).ltCheck (Bytes.toU256 [0x04]) = 0 := by
   have long : 4 ≤ data.length := by
     have length := congrArg List.length take
     rw [four, List.length_take] at length
     omega
-  rw [U256.ltCheck_eq_zero_of_toNat_le]
-  · decide +kernel
-  · rw [U256.toNat_toU256_of_lt size, show (Bytes.toU256 [0x04]).toNat = 4 from by decide +kernel]
-    exact long
+  apply U256.ltCheck_eq_zero_of_toNat_le
+  rw [U256.toNat_toU256_of_lt size, show (Bytes.toU256 [0x04]).toNat = 4 from by decide +kernel]
+  exact long
+
+/-- The same test with an ISZERO behind it. -/
+theorem size_not_short {data sel : Bytes} (size : data.length < 2 ^ 256)
+    (take : data.take 4 = sel) (four : sel.length = 4) :
+    ((Nat.toU256 data.length).ltCheck (Bytes.toU256 [0x04])).eqCheck 0 ≠ 0 := by
+  rw [not_short size take four]
+  decide +kernel
 
 #print axioms word_shr
 #print axioms word_div

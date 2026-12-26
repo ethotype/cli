@@ -60,7 +60,8 @@ variable {R : Frame.Run.Node → Option Frame.Run.Node → Prop} [LoglessStep R]
   {nd : Frame.Run.Node} {ctx : CallContext} {M : Memory} {W : World}
 
 /-- The walk from the first tree of WETH9: calldata shorter than four bytes goes to the
-fallback, and other calldata to the tree that the comparisons send its first four bytes to. -/
+fallback, and other calldata to the tree that the comparisons send its first four bytes to. The
+word at 0x40 of the memory is then the free memory pointer of solc, 0x60. -/
 theorem dispatch {sel : Bytes} (take : ctx.calldata.take 4 = sel) (four : sel.length = 4)
     (small : (Bytes.toU256 sel).toNat < 2 ^ 32)
     (hs : SFunc.RunPrefix cert nd t_0000_c0 none) (hc : nd.start.context = ctx)
@@ -68,9 +69,10 @@ theorem dispatch {sel : Bytes} (take : ctx.calldata.take 4 = sel) (four : sel.le
     (hw : nd.start.state.world = W)
     (short : ∀ x, U256.ltCheck (Nat.toU256 ctx.calldata.length) (Bytes.toU256 [0x04]) ≠ 0 →
       SFunc.RunPrefix cert x t_00af_c0 none → R x none)
-    (body : ∀ x M', SFunc.RunPrefix cert x
+    (body : ∀ x, SFunc.RunPrefix cert x
         (Selector.follow cert (Bytes.toU256 sel) comparisons) none → x.start.context = ctx →
-      x.start.state.stack = [Bytes.toU256 sel] → x.start.state.memory.ByteEq M' →
+      x.start.state.stack = [Bytes.toU256 sel] → x.start.state.memory.ByteEq
+        (M.write (Bytes.toU256 [0x40]).toNat (Bytes.toU256 [0x60]).toBytes) →
       x.start.state.world = W → R x none) : R nd none := by
   -- PUSH1 60, PUSH1 40, MSTORE, PUSH1 04, CALLDATASIZE, LT, PUSH2 00af, JUMPI
   unfold t_0000_c0 at hs
@@ -82,7 +84,7 @@ theorem dispatch {sel : Bytes} (take : ctx.calldata.take 4 = sel) (four : sel.le
     iterate 7 step_spine_input
     rw [Selector.word_div take four small] at hst
     exact Selector.arrive (t := comparisons) hs hc hst hm hw fun x run cx st mem w =>
-      body x _ run cx st mem w
+      body x run cx st mem w
   · exact fun x less run _ _ _ _ => short x less run
 
 /-- From the first tree of WETH9 to the end of the frame every instruction is plain when the
@@ -93,7 +95,7 @@ theorem plain_chain (selected : QuietTransfer.Selected ctx.calldata)
   rcases selected with take | take <;>
     exact dispatch take rfl (by decide +kernel) hs hc hst (fun _ => rfl) rfl
       (fun _ _ => Quiet.Chain.of_region reached_plain fallback_plain)
-      fun _ _ run _ _ _ _ => Quiet.Chain.of_region reached_plain
+      fun _ run _ _ _ _ => Quiet.Chain.of_region reached_plain
         (selected_plain _ (by simp only [List.mem_cons, true_or, or_true])) run
 
 /-! ## The theorem -/

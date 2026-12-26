@@ -19,7 +19,7 @@ walk comes to a STOP or a RETURN.
   returns, the walk goes on behind the call.
 * `Ends.enter`: a call of a helper that the walk goes into.
 * `Ends.sstore`, `Ends.log`: the two instructions that Blanc's walking lemmas leave out.
-* `Ends.return_`: the end of a walk at a RETURN.
+* `Ends.return_`, `Ends.revert`: the end of a walk.
 
 Nothing here mentions a contract.
 -/
@@ -82,6 +82,11 @@ theorem dead {entries : List Nat} (all : Region.closed fails c entries = true)
     Ends P nd none :=
   Region.walk (R := fun x => Ends P x none) all (fun _ _ _ => back)
     (fun _ op last => of_fails last op) run free fun _ h => by cases h
+
+/-- REVERT, the end of the arm of a `require` that fails: nothing to show. -/
+theorem revert (hs : SFunc.RunPrefix c nd (.last .revert) out) : Ends P nd out := by
+  cases hs with
+  | cut hop last | last hop _ last _ => exact of_fails last (by rw [Region.op, hop]; rfl)
 
 /-- A call of a helper in a region without STOP, RETURN and SELFDESTRUCT. If the helper
 returns, the walk goes on behind the call, with its results on the stack in place of its
@@ -187,5 +192,6 @@ theorem return_ {off size : U256} {rest : List U256}
 #print axioms sstore
 #print axioms log
 #print axioms return_
+#print axioms revert
 
 end Ends
