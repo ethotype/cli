@@ -1,5 +1,7 @@
 import Target
 
+set_option maxRecDepth 8192
+
 def evaluate (primary _secondary expected : Nat) : Bool :=
   decide (expected ≠ 0 ∧ primary = expected)
 

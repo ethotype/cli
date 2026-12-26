@@ -4,10 +4,10 @@ def evaluate (owner expected : Nat) : Bool := owner == expected
 
 -- Both candidates need the outsider guarantee. Only the first needs to
 -- attempt the full payment to its owner. No candidate bytes are fixed here.
-theorem certificate (first second : Demo.Code)
+theorem certificate (first second : ByteArray)
     (p : Target.p0 first) (q : Target.p1 first) (r : Target.p2 second)
     (owner expected : Nat) :
-    Target.property Target.runtime first.size first.bytes second.size second.bytes owner expected ↔
+    Target.property Target.runtime first second owner expected ↔
       evaluate owner expected = true := by
   constructor
   · intro h

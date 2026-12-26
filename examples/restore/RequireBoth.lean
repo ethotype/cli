@@ -1,27 +1,28 @@
-import Bytecode
+-- `width` bytes from place `pc` on, as one number, the first byte first.
+def ByteArray.read (code : ByteArray) (pc width : Nat) : Nat :=
+  ((code.data.toList.drop pc).take width).foldl (fun number byte => number * 256 + byte.toNat) 0
 
 -- Basic-block semantics for zero-value, canonical calls to
 -- canWithdraw(bool,bool,bool) on these two Solidity fixtures.
 -- Unsupported byte sequences return none. Each flag stands for a separate
 -- authenticated approval of the same payment.
 namespace Restore
-open Demo (Code)
 
 -- JUMPDEST, POP, ISZERO, ISZERO, DUP2, MSTORE, RETURN.
 -- Stack at entry (top first) is [discard, decision, 128, 32].
-def finish (c : Code) (pc : Nat) (decision : Bool) : Option Bool :=
+def finish (c : ByteArray) (pc : Nat) (decision : Bool) : Option Bool :=
   if c.read pc 7 = 0x5b5015158152f3 then some decision else none
 
 -- Stack [top, next, 128, 32]. On a taken jump, SWAP1, POP, PUSH0
 -- leave [0, top, 128, 32]. Either branch then reaches finish.
-def choose (c : Code) (pc : Nat) (taken top next : Bool) : Option Bool :=
+def choose (c : ByteArray) (pc : Nat) (taken top next : Bool) : Option Bool :=
   if c.read (pc + 7) 7 ≠ 0x5b90505f600056 + (pc <<< 8) then none else
   finish c pc (if taken then top else next)
 
 -- The first 75 bytes dispatch the selector and load the first two Boolean
 -- words. The four PUSH1 revert targets differ between the two layouts.
 -- On canonical input the resulting stack is [phone, 128, laptop].
-def run (c : Code) (phone laptop admin : Bool) : Option Bool :=
+def run (c : ByteArray) (phone laptop admin : Bool) : Option Bool :=
   if c.size = 121 ∧
      c.read 0 75 = 0x60808060405260043610156011575f80fd5b5f3560e01c6379c5e034146023575f80fd5b346067576060366003190112606757600435908115158203606757602435918215158303606757 ∧
      c.read 75 8 = 0x6020926053606b56 ∧ c.read 103 4 = 0x5b5f80fd ∧
@@ -44,6 +45,6 @@ def run (c : Code) (phone laptop admin : Bool) : Option Bool :=
 
 end Restore
 
-def RequireBoth (code : Demo.Code) : Prop :=
+def RequireBoth (code : ByteArray) : Prop :=
   ∀ phone laptop admin : Bool,
     Restore.run code phone laptop admin = some (phone && laptop)

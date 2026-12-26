@@ -7,4 +7,7 @@ def evaluate (chainId slot0 implementation : Nat) : Bool :=
 theorem certificate (chainId slot0 implementation : Nat) :
     Target.property Target.runtime chainId slot0 implementation ↔
       evaluate chainId slot0 implementation = true := by
-  simp [Target.property, Target.runtime, evaluate, and_assoc]
+  unfold Target.property
+  -- The kernel computes the size and the number of the bytes. The rest is about the inputs.
+  refine (and_iff_right (by decide +kernel)).trans ((and_iff_right (by decide +kernel)).trans ?_)
+  simp [evaluate, and_assoc]

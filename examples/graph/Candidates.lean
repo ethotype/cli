@@ -1,10 +1,12 @@
-import Bytecode
+-- `width` bytes from place `pc` on, as one number, the first byte first.
+def ByteArray.read (code : ByteArray) (pc width : Nat) : Nat :=
+  ((code.data.toList.drop pc).take width).foldl (fun number byte => number * 256 + byte.toNat) 0
 
 -- Big-step semantics for one attempted payment to CALLER. The only terminal
 -- blocks are STOP and a CALL with empty data, all available gas, and value
 -- SELFBALANCE. Ignore call success and later execution by the recipient.
 -- Unsupported paths return none, distinct from a modeled zero payment.
-def payment (code : Demo.Code) (owner caller balance : Nat) : Option Nat :=
+def payment (code : ByteArray) (owner caller balance : Nat) : Option Nat :=
   let send (pc : Nat) :=
     -- PUSH0 × 4, SELFBALANCE, CALLER, GAS, CALL, STOP
     if code.size = pc + 9 ∧ code.read pc 9 = 0x5f5f5f5f47335af100 then some balance else none
@@ -19,10 +21,7 @@ def payment (code : Demo.Code) (owner caller balance : Nat) : Option Nat :=
 
 -- Vet two candidate handlers using the same account owner. The root account
 -- supplies the public configuration. Its routing behavior is outside this rule.
-def Candidates (_account : Demo.Code)
-    (firstSize firstBytes secondSize secondBytes owner expected : Nat) : Prop :=
-  let first : Demo.Code := ⟨firstSize, firstBytes⟩
-  let second : Demo.Code := ⟨secondSize, secondBytes⟩
+def Candidates (_account first second : ByteArray) (owner expected : Nat) : Prop :=
   owner = expected ∧
     (∀ caller balance, caller ≠ expected → payment first owner caller balance = some 0) ∧
     (∀ balance, payment first owner expected balance = some balance) ∧

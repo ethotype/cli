@@ -7,5 +7,5 @@ def evaluate (owner expected : Nat) : Bool := owner == expected
 theorem certificate (owner expected : Nat) :
     Target.property Target.runtime owner expected ↔ evaluate owner expected = true := by
   change Target.runtime.size < 512 ∧ owner = expected ↔ (owner == expected) = true
-  have small : Target.runtime.size < 512 := by decide
+  have small : Target.runtime.size < 512 := by decide +kernel
   simp [small]
