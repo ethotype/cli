@@ -10,6 +10,8 @@ once a field has another type or another place. A library for the proofs of such
 under the same names, and proofs with it are checked like a wallet checks them: for both verdicts, with inputs,
 with one library on another, with two rules that bring the same type, and from the layers that a check kept.
 A table that is written by hand, with the name of its type worked out here, has a proof without a library.
+The example in docs/authoring.md is followed to its end. `ethotype build` refuses a rule that brings a type,
+because a project has no model that such a proof could rest on, and takes the same type in the project's model.
 
 Then what must never be a PASS. A library that declares the name of a type of the rule for another shape, with
 one more constructor, or with anything else under such a name. A model that declares such a name. A table whose
@@ -469,7 +471,7 @@ VECTORS = {
 HOME = None
 
 
-def run(*args, cwd, status=(0,), settings=None):
+def run(*args, cwd, status=(0,), settings=None, program=(ETHOTYPE,)):
     # No test asks anyone for a block. What a copy lacks is in no cache, and no gateway answers here. The user
     # of these tests has a home of their own, so the layers that a check keeps are those of this test alone.
     env = dict(os.environ, **LEAN, HOME=str(HOME), TMPDIR=str(HOME.parent / "tmp"),
@@ -477,7 +479,7 @@ def run(*args, cwd, status=(0,), settings=None):
     for name in ("IPFS_PATH", "ETHOTYPE_BLOCKS", "PCC_BLOCKS", "ETHOTYPE_NO_CACHE", "PCC_NO_CACHE"):
         env.pop(name, None)
     env.update(settings or {})
-    done = subprocess.run([ETHOTYPE, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=600)
+    done = subprocess.run([*program, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=600)
     assert done.returncode in status, (args, done.returncode, done.stdout[-500:], done.stderr[-1500:])
     return done
 
@@ -870,6 +872,8 @@ def main(work):
     state = dict(work=work, world=world, tables=tables, rows=rows, layer=layer, proofs=proofs, fits=fits, others=others,
                  pair=[name for name, _, _ in brought["Mutual"][0][1]])
     refused = libraries(**state) + preambles(**state) + by_hand(work)
+    projects(work)
+    documented(work / "documented")
     print(f"{count} hashes compared, {len(tables)} rules with types of their own and {len(proofs)} proofs checked, "
           f"and {refused} libraries, models and tables refused")
 
@@ -905,6 +909,69 @@ def by_hand(work):
         (check, work / "copy-void", work / "three.hex", work / "void.zlib", "UNKNOWN"),
         (check, work / "copy-void", work / "three.hex", work / "hand.zlib", "UNKNOWN"))
     return 2
+
+
+def projects(work):
+    """No project can have a rule that brings a type: its proof needs a library, and so a model in several parts."""
+    def build(name, model, rule, status):
+        folder = work / name
+        folder.mkdir()
+        (folder / "Mine.lean").write_text(model)
+        (folder / "Three.lean").write_text(rule)
+        (folder / "ethotype.toml").write_text(
+            ('model = "Mine.lean"\n' if model else "") + '[properties]\nthree = "Three.lean"\n')
+        done = run("build", cwd=folder, status=(status,))
+        built = (folder / ".ethotype-build.json").exists()
+        assert built == (status == 0), (name, done.stdout, done.stderr[-600:])
+        assert built or "a library needs a model in several parts" in done.stderr, done.stderr[-600:]
+
+    fits = "structure Fits (code : ByteArray) (n : Nat) : Prop where\n  sized : code.size = n\n  small : n < 10\n"
+    rule = "def Three (code : ByteArray) : Prop := Fits code 3\n"
+    sized = "def Mine.sized (code : ByteArray) (n : Nat) : Prop := code.size = n\n"
+    together(
+        (build, "bare-project", "", fits + rule, 2),
+        (build, "own-project", sized, "import Mine\n" + fits.replace("code.size = n", "Mine.sized code n") + rule, 2),
+        # With the type in the model, the rule brings nothing.
+        (build, "type-project", "import Bytecode\n" + fits, "import Mine\n" + rule, 0))
+
+
+def documented(folder):
+    """Do what docs/authoring.md says about rules with types of their own: write each file that its section shows,
+    under the name in the first line, and run the commands. Then ask like a wallet, with the rule on the model
+    that the tools name for it."""
+    text = (ROOT / "docs/authoring.md").read_text().split("\n## Rules with types of their own\n")[1].split("\n## ")[0]
+    folder.mkdir()
+    commands = []
+    for block in text.split("\n```")[1::2]:
+        kind, code = block.split("\n", 1)
+        if kind == "lean":
+            name = code.split("\n", 1)[0].removeprefix("-- ")
+            assert name.endswith(".lean") and "/" not in name, name
+            (folder / name).write_text(code + "\n")
+        else:
+            assert kind == "sh", kind
+            commands.append(code)
+    (folder / "bin").mkdir()
+    (folder / "bin/ethotype").symlink_to(ETHOTYPE)
+    said = run("\n".join(commands), cwd=folder, program=("sh", "-euc"),
+               settings={"PATH": f"{folder}/bin:{os.environ['PATH']}"}).stdout
+    assert said.endswith("PASS\nPASS\n"), said
+    # docs/ipfs.md shows the beginning of this very table, with some rows left out.
+    quoted = (ROOT / "docs/ipfs.md").read_text().split("\n```\npredicate-v3\n")[1].split("\n```")[0]
+    rows = iter((folder / "three.expr").read_text().split("\n"))
+    assert all(line in rows for line in quoted.split("\n") if line != "…"), quoted
+    # An empty file beside the table says that the rule links the author's model. Without that it has another root.
+    model = Layer((folder / "model.ndjson").read_bytes())
+    library = Layer((folder / "lemmas.ndjson").read_bytes(), model)
+    table, proof = (folder / "three.expr").read_bytes(), folder / "proof.zlib"
+    proof.write_bytes(zlib.compress((folder / "proof.pcc").read_bytes(), 9))
+    copy, linked = folder / "copy", (folder / "three.expr.model").exists()
+    save_copy(copy, "rule", table, *([model.blocks] if linked else []))
+    store = folder / "blocks"
+    store.mkdir()
+    for name, data in library.files().items():
+        (store / name).write_bytes(data)
+    check(copy, folder / "runtime.hex", proof, "PASS", settings={"ETHOTYPE_BLOCKS": str(store)})
 
 
 def refuse(work, world, name, reason, library=None, lean=None, table="Three", large="plain", proof=None, tables=None):

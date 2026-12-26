@@ -142,8 +142,16 @@ A rule about plain bytes takes scalar inputs like any other rule. It takes no `c
 A rule about plain bytes can use a structure or an inductive type that its own file declares. Its table then begins with `predicate-v3` and [brings the type](ipfs.md#rules-that-bring-types) under a name that is the SHA-256 of its shape.
 
 ```lean
+-- Model.lean
+def Model.Sized (code : ByteArray) (n : Nat) : Prop := code.size = n
+```
+
+```lean
+-- Three.lean
+import Model
+
 structure Fits (code : ByteArray) (n : Nat) : Prop where
-  sized : code.size = n
+  sized : Model.Sized code n
   small : n < 10
 
 def Three (code : ByteArray) : Prop := Fits code 3
@@ -151,13 +159,39 @@ def Three (code : ByteArray) : Prop := Fits code 3
 
 The table has none of the names `Fits`, `mk`, `sized` and `small`. Another author who writes the same structure with other names gets the same table and the same CID. That holds for the term that Lean makes of your source. A tactic inside a rule can look at names while it makes one: `simp [Nat.add_comm]` puts summands in the order of their names, for example, so its proof differs after a renaming, and with it the table. This is so for every kind of rule table. Keep proofs out of the statement of a rule where you can. `lean-export --author` writes your names to `TABLE.names`, a file beside the table that is no part of the rule. A type with universe parameters cannot be brought yet, and types that refer to each other are named together, in the order in which you declare them.
 
-A proof of such a rule needs a [library](#proofs-with-a-library), and the file of the library declares the types once more, under any names. Write the library with `--for TABLE` before `--define-library`: your types that have the shapes of the rule's types are then written as those, with their constructors and recursors. In a proof, `Target.property` is the rule with your types, so a theorem about your own structure proves it.
+A proof of such a rule needs a [library](#proofs-with-a-library), and so the rule needs a model in several parts. `ethotype.toml` cannot name such a model yet, so `ethotype build` refuses the rule. If you want to stay with `ethotype build`, declare the type in the file of [your own definitions](#bring-your-own-definitions). The rule then names it as a part of the model, under your name for it.
+
+The file of the library declares the types once more, under any names. Write the library with `--for TABLE` before `--define-library`: your types that have the shapes of the rule's types are then written as those, with their constructors and recursors. In a proof, `Target.property` is the rule with your types, so a theorem about your own structure proves it.
+
+```lean
+-- Lemmas.lean
+import Model
+
+structure Lemmas.Fits (code : ByteArray) (n : Nat) : Prop where
+  sized : Model.Sized code n
+  small : n < 10
+
+theorem Lemmas.fits (code : ByteArray) (h : code.size = 3) : Lemmas.Fits code 3 := ⟨h, by decide⟩
+```
+
+```lean
+-- Proof.lean
+import Target
+import Lemmas
+
+theorem certificate : Target.property Target.runtime := Lemmas.fits _ (by decide)
+```
 
 ```sh
+echo 60f400 > runtime.hex
+ethotype lean-export --define-large Model.lean model.ndjson
 ethotype lean-export --large Model.lean model.ndjson --author Three.lean three.expr
 ethotype lean-export --large Model.lean model.ndjson --for three.expr --define-library Lemmas.lean lemmas.ndjson Lemmas.fits
 ethotype lean-export --large Model.lean model.ndjson --library Lemmas.lean lemmas.ndjson three.expr runtime.hex Proof.lean proof.pcc
+ethotype lean-check --large model.ndjson --library lemmas.ndjson verify three.expr runtime.hex proof.pcc
 ```
+
+Each of the last two commands prints PASS. The rule must use something of your model, as `Fits` uses `Model.Sized` here. `lean-export --author` then writes the empty file `three.expr.model`, which says that the root of the rule links your model. Without that file the rule links the model that comes with Ethotype, as every rule does that needs no other, and a wallet refuses a proof with a library for it.
 
 A library on such a library finds the types below it and needs no `--for` for them. A type that the model or a library below declares under its own name is never a type of the rule, even if it has the same shape.
 
