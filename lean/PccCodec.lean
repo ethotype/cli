@@ -321,7 +321,11 @@ def bring (env : Kernel.Environment) (types : Brought) : Except String (Kernel.E
     | throw s!"kernel rejected the type {first.name}"
   let some family := Family.find next first.name | throw s!"{first.name} is no type without universe parameters"
   family.certified
-  return (next, added env next)
+  -- `meet` compares these with a library, so none may be missing.
+  let infos := added env next
+  let names := types.types.flatMap fun type => [type.name, type.name ++ `rec] ++ type.ctors.map (·.name)
+  unless names.all fun n => infos.any (·.name == n) do throw s!"the kernel did not add all of {first.name}"
+  return (next, infos)
 
 -- Tiny postfix language for wallet builds. The extractor is only a hint.
 -- Reconstruct the evaluator from the exact string being shipped, then

@@ -161,6 +161,9 @@ partial def canon (base producer : Environment) (members : List Name) (e : Expr)
     | .proj n i x =>
       let name ← if members.contains n || (← shared base producer n) then pure n else canonical base producer n
       pure <| .proj name i (← sub x)
+    -- A tactic or a default value of a field is a hint for those who write a term. It is not in the shape, and the
+    -- tactic is in Lean under the name of its field.
+    | .app (.app (.const ``autoParam _) x) _ | .app (.app (.const ``optParam _) x) _ => sub x
     | .app f x => pure <| e.updateApp! (← sub f) (← sub x)
     | .lam _ t b _ => pure <| e.updateLambdaE! (← sub t) (← sub b)
     | .forallE _ t b _ => pure <| e.updateForallE! (← sub t) (← sub b)
@@ -213,7 +216,10 @@ partial def canonical (base producer : Environment) (n : Name) : Shape Name := d
   -- A type that uses itself inside another type has further recursors, which the kernel names after the first type.
   for i in [1:first.numNested + 1] do
     shaped := shaped.insert (.str first.name s!"rec_{i}") (.str (names.headD first.name) s!"rec_{i}")
-  let brought := (← get).brought.push { params := first.numParams, types := rows.toList }
+  -- Two types of the author with one shape are one type of the rule, which brings it once.
+  let mut brought := (← get).brought
+  unless brought.any (·.types.head?.map (·.name) == names.head?) do
+    brought := brought.push { params := first.numParams, types := rows.toList }
   modify fun s => { s with shaped, brought, display }
   let some name := shaped.find? n | throw <| IO.userError s!"{n} is no part of the type {first.name} that a rule can name"
   return name

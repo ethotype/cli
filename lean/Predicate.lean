@@ -193,7 +193,9 @@ def readRule (env : Kernel.Environment) (path : String) : IO Rule := do
     value := body, hints := .abbrev, safety := .safe }
   let .ok checked := env.addDeclCore 5000000 8192 decl none
     | throw <| IO.userError "kernel rejected predicate"
-  discard <| (audit checked `_pcc.predicate).run {}
+  -- A type that the rule brings and does not use is read like the others.
+  let types := brought.flatMap fun (_, infos) => infos.map (·.name)
+  discard <| (do audit checked `_pcc.predicate; types.forM (audit checked)).run {}
   return { term := body, inputs, env, brought }
 
 def readPredicate (env : Kernel.Environment) (path : String) : IO (Expr × Inputs) := do

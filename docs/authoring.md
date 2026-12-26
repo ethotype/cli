@@ -149,7 +149,7 @@ structure Fits (code : ByteArray) (n : Nat) : Prop where
 def Three (code : ByteArray) : Prop := Fits code 3
 ```
 
-The table has none of the names `Fits`, `mk`, `sized` and `small`. Another author who writes the same structure with other names gets the same table and the same CID. `lean-export --author` writes your names to `TABLE.names`, a file beside the table that is no part of the rule. A type with universe parameters cannot be brought yet, and types that refer to each other are named together, in the order in which you declare them.
+The table has none of the names `Fits`, `mk`, `sized` and `small`. Another author who writes the same structure with other names gets the same table and the same CID. That holds for the term that Lean makes of your source. A tactic inside a rule can look at names while it makes one: `simp [Nat.add_comm]` puts summands in the order of their names, for example, so its proof differs after a renaming, and with it the table. This is so for every kind of rule table. Keep proofs out of the statement of a rule where you can. `lean-export --author` writes your names to `TABLE.names`, a file beside the table that is no part of the rule. A type with universe parameters cannot be brought yet, and types that refer to each other are named together, in the order in which you declare them.
 
 A proof of such a rule needs a [library](#proofs-with-a-library), and the file of the library declares the types once more, under any names. Write the library with `--for TABLE` before `--define-library`: your types that have the shapes of the rule's types are then written as those, with their constructors and recursors. In a proof, `Target.property` is the rule with your types, so a theorem about your own structure proves it.
 
@@ -159,7 +159,7 @@ ethotype lean-export --large Model.lean model.ndjson --for three.expr --define-l
 ethotype lean-export --large Model.lean model.ndjson --library Lemmas.lean lemmas.ndjson three.expr runtime.hex Proof.lean proof.pcc
 ```
 
-A library on such a library finds the types below it and needs no `--for` for them. If two of your types have the same shape, both are the type of the rule, and `Target.property` names the first of them by its name.
+A library on such a library finds the types below it and needs no `--for` for them. If two of your types have the same shape, both are one type of the rule. `Target.property` then says for both of them the one whose name comes first in the alphabet, so a proof may have to build the other one anew.
 
 ## Proofs with a library
 
