@@ -236,12 +236,13 @@ in `Blanc/Lift/SpinePrefixStep.lean`.
 
 ## Check them over IPFS
 
-**What is published was cut from the older model.** The blocks, the CIDs, the sizes and the times in
-this section belong to the examples as they are at commit `ef762d3`, with Blanc
+**What is published was cut from the older model.** The blocks, the CIDs and the sizes in this section
+belong to the examples as they are at commit `ef762d3`, with Blanc
 `251128de090c5b14c655d9be5dfbc7dd35076a92`, Jaune `730aae6533a986edcc02910ca33216bf3da37f3f` and
-Lean 4.36.0. Nothing has been published from the present model. The commands below use the published
-blocks and do not read this folder, so the move changes nothing for them. They were not run again
-for it.
+Lean 4.36.0. Nothing has been published from the present model: its blocks are in
+[the next section](#the-blocks-of-the-present-model). The commands below use the published blocks and
+do not read this folder. They need a program that checks with Lean 4.36.0, such as Ethotype's branch
+`full-model` at that commit. They were not run again after the move.
 
 ```sh
 catalog=bafkreic6wbnjd4s6sqeu7u3k32oh24s6yv2kmnd626ilpxm6hdfhs36gym
@@ -311,34 +312,97 @@ and it is slow the first time.
 The first catalog, `bafkreigbi3enjwiw6pnhklwo5up3zavjqjfqlcewwgljuocqpliyymtlgu`, with three
 rules and the index of the first three proofs, stays pinned and still works.
 
+How these blocks are cut, what a check of them costs and how to make them again is in the README of
+this folder at commit `ef762d3`, whose `export.py` writes them. The files of this folder no longer do.
+
+## The blocks of the present model
+
+**Not published yet.** `export.py` makes these blocks and `measure.py` checks them, both on one machine
+and without a network. A build of this branch reads them. No release does, and the CIDs change once
+more if a format or the model changes before the release.
+
+| What | CID | Size |
+| --- | --- | --- |
+| Rule `quiet-transfer` | `bafyreigck3lfi3z4b4ek36kqzyqlqpnnxjskpl24cehnm23sgfqfccmaoq` | table of 2,498 bytes |
+| Rule `manager-only-entry` | `bafyreib3pwps2dbeppqdrqd2u65f2lxp3mqztusyaxxiamwcfe52myqb74` | table of 4,671 bytes |
+| Rule `exact-transfer` | `bafyreibhextraql6cxblt6qma255hwof2vqnxvin5a5xjkzowlxu6g6tgm` | table of 5,527 bytes |
+| Rule `signer-only-payment` | `bafyreic3aio6lgbrsnqaen43xrrz2zuzzwcg3ugbqm6466otcwmvbrjkou` | table of 6,265 bytes |
+| Model | `bafyreifxvpn7duvt4fhk4b7637ngaymcnk4f7o3qplfrv6qjtzw7neyffm` | 8.3 MB of text in 8 blocks, 1.3 MB compressed |
+| General library | `bafyreieabp7wgu5zwlrmondpx3lut5cmrw47yvp7ndk6wit5tvr4ii2vs4` | 56.7 MB of text in 14 blocks, 8.9 MB compressed |
+| Certificate of WETH9 | `bafyreigi2yb2kbu7dog32x5jpwzwf2rqmbgi46lyjsx2abzrnptkf2ll6y` | 537 KB of text in 1 block, 89 KB compressed |
+| Theorems about WETH9 | `bafyreiedaxihnflrexdmjmh422cqru772uvel2svnjiv7mc55bhxlc2ixq` | 1.3 MB of text in 2 blocks, 223 KB compressed |
+| Certificate of WETHHook | `bafyreidrhw7nmpczidzs4n6sojb5cfnfu2wxmdiujxb4genrsfgvmwscta` | 920 KB of text in 1 block, 147 KB compressed |
+| Theorems about WETHHook | `bafyreibelesbkj7nb642pxgtoiyteb2eno6nmnj4wngktmmvuuhd6psry4` | 718 KB of text in 1 block, 125 KB compressed |
+| Certificate of DAI | `bafyreifqpfl3qkmhgywnxnmszwatahu4u6nvidqyh4n3n3nitkrqbevewu` | 999 KB of text in 1 block, 158 KB compressed |
+| Theorems about DAI | `bafyreihsv6c5mpwwoycvlryftkhq5s563nuizunfsclyyulwnqn256xxcm` | 1.9 MB of text in 2 blocks, 312 KB compressed |
+| Certificate of the account | `bafyreiazhihosaihp4jrv6qj5q6lyozkssqi2bmjqe5eafcuy4euloxefu` | 62 KB of text in 1 block, 11 KB compressed |
+| Theorems about the account | `bafyreigc6xubcxje6be4oo42by4wjipyocdfjk756ekflomo4hbp7myuqa` | 816 KB of text in 1 block, 140 KB compressed |
+| Index of the six proofs | `bafyreiha74nwwz3tbhu4xmddjydgedfnrwlfims7kwfxphdyvttc7ti6cy` | |
+| The proofs | six blocks, see `unpublished.json` | tables of 2,640 to 6,778 bytes |
+
+That is 57 blocks and 11.4 MB.
+
+The CIDs of the proofs, too, are in `unpublished.json`. `unpublished.toml` is the catalog for these
+rules. On the day of publication both take the place of `published.json` and `catalog.toml`.
+
 ### How it is cut
 
-**The model has no rule in it.** It is what Jaune's module `Jaune.ExecChronology` defines and
-everything that needs: 1,598 definitions, 135 families of types and the 767 theorems that
-definitions rest on. Lean's own `Init` and `Std` are left out, because the checker has them.
-No file of this folder is in the model.
+**The model has no rule in it.** It is what Jaune's module `Jaune.FrameRun.Views` defines and
+everything that needs: 1,751 definitions, 166 families of types and the 784 theorems that definitions
+rest on. Lean's own `Init` and `Std` are left out, because the checker has them. No file of this
+folder and nothing of Blanc is in the model. It is the module that all four rules import, so a rule
+that compiles with this import alone finds its words in the model. Two rules use a constant that is no
+part of it, and their tables have it written out: `Address.toNat` in `manager-only-entry`, and the
+`casesOn` of `Frame.Entry` in `signer-only-payment`.
 
 **A rule is a table over the model**, a few thousand bytes. It names definitions of the model
 and of Lean. Its own definitions, like `Selected` and `Covered`, are written out in it. So a
 new rule needs no new model, and its CID does not depend on the other rules.
 
-**A table cannot declare a type.** `rules/ExactTransfer.lean` groups its conditions in the
-structures `Paid` and `Untouched`, and a structure is a type. `rules/ExactTransferTerm.lean`
-states the same rule with the conditions joined by `∧` and proves
-`exactTransferTerm_iff : ExactTransferTerm code ↔ ExactTransfer code`. The table is that term.
-A new rule should be written as one term from the start. `python3 table.py MODULE NAME` says
-whether a rule fits.
+**A rule can bring types.** `rules/ExactTransfer.lean` groups its conditions in the structures `Paid`
+and `Untouched`. A structure is a type, and the table begins with `predicate-v3` and declares both. They
+have no names of ours there but the hash of their shape, so whoever renames a field gets the same rule.
+The author's names are in `work/rules/exact-transfer.expr.names`, beside the table. The other three rules
+declare no type.
 
-**The theorems are in libraries, one on the other.** The general library rests on the model.
-It holds what the first three proofs use from Mathlib, Jaune, Blanc and `lib/`, 2,427
-declarations with the proofs of the theorems. The names it starts from are in `general.roots`.
-Each contract has a library of its own on the general one: its bytes, its certificate, its
-theorems and whatever else they need that the general library lacks. A proof is a table of a
-few thousand bytes that names the library of its contract. So a proof for another contract
-adds one library and one proof, and nothing that is published changes. DAI and the account
-were added that way: the model, the general library, the libraries for WETH9 and WETHHook and
-the first three proofs kept their CIDs. The library for the account is large, because the
-proof for the account uses parts of Blanc that the first three proofs do not.
+**The theorems are in libraries, one on the other**, in three layers on the model.
+
+1. The general library: what the names in `general.roots` need from Mathlib, Jaune, Blanc, `lib/` and
+   `rules/`, with the proofs of the theorems. These are 1,780 theorems, 959 definitions and 35 families
+   of types.
+2. For each contract a library with its bytes, the lifting certificate and the kernel's check of it. It
+   starts from one name, `cert_check`. All of it follows from the bytes: the lifter writes it, and no
+   author has a hand in it.
+3. For each contract a library with the theorems that say that it satisfies its rules, and with the
+   lemmas that lead there. This is what an author writes.
+
+The second layer is large when the contract is large, and an author cannot change that. The third one
+is the author's to keep small. A proof is a table that names the third library. So a proof for another
+contract adds two libraries and one table, and nothing that is there changes.
+
+**What is in the general library** decides whether that works, because its CID is in every library
+above it. `python3 export.py --roots` chooses the names in `general.roots`:
+
+- What the check of a certificate uses from outside the folder of its contract. The lifter writes the
+  same few theorems of Blanc for every contract.
+- Every theorem of the kit that proofs walk through a lifted contract with: the lemmas for single
+  instructions in `Blanc/Lift/SpinePrefixStep.lean`, and the files in `lib/` that proofs share. That
+  includes lemmas which no proof here uses.
+- Whatever else the proofs of at least two contracts use.
+
+What only one contract uses is in the library of that contract. The words of a rule are there, too,
+unless a theorem of the kit speaks about them: so `manager-only-entry` can change without a change to the
+general library. The library is written from modules that import no contract. It has the types that
+`exact-transfer` brings, under the names of their shapes.
+
+Blanc's theorem about a whole execution, `lift_sound_spine`, is not in it. The `Lifted.lean` of each contract
+uses it, and none of the six proofs does. A proof that needs it brings 2.2 MB more in its own library.
+
+AdaptiveCurveIrm shows whether another contract fits. It has a certificate and no proof, see
+[below](#adaptivecurveirm-has-a-certificate-and-no-rule). Its library of the second layer rests on this
+general library and declares nothing but its bytes and its certificate. The
+names in `general.roots` come out the same when this contract is left out of the choice. The program's checker
+says PASS for a rule that every contract satisfies, with this library under the proof, in 56 seconds.
 
 **A rule with inputs** has in the head of its table where the checker takes each input from.
 `signer-only-payment` has two: `storage:0`, the word in storage slot 0 of the account, and
@@ -346,85 +410,128 @@ proof for the account uses parts of Blanc that the first three proofs do not.
 inputs and has an evaluator that says for which inputs the rule holds. So one proof answers
 PASS for the right signer and FAIL for any other.
 
-### What a check costs
+### How a rule reads when it is printed
 
-Measured on one machine with other work running.
+`ethotype show CID` prints the term, and the term is all that a check is about. For these rules it is
+hard to read. The lines are what `lean-check inspect` prints:
 
-| Check | Time | Memory |
+| Rule | Table | Lines |
 | --- | --- | --- |
-| `quiet-transfer` for WETH9 | 55 s | 2.0 GB |
-| `exact-transfer` for WETH9 | 43 s | 2.0 GB |
-| `manager-only-entry` for WETHHook | 87 s | 2.3 GB |
-| `exact-transfer` for DAI | 84 s | 2.4 GB |
-| `signer-only-payment` for the account | 27 s | 1.9 GB |
+| `quiet-transfer` | 2,498 bytes | 100 |
+| `manager-only-entry` | 4,671 bytes | 252 |
+| `exact-transfer` | 5,527 bytes | 696 |
+| `signer-only-payment` | 6,265 bytes | 752 |
 
-The program allows a check with libraries 150 seconds of processor time, 8,192 MB and 240
-seconds in all. The kernel has a budget of steps for each layer.
+- There is no notation. `a ∧ b` is `And a b`, `=` is `Eq`, `<` is `instLTNat.lt`, and a selector is
+  `List.cons 169 (List.cons 5 …)` and not `[0xa9, 0x05, …]`.
+- Our definitions have lost their names. Each use of `Covered` is its text once more, as a function that
+  is applied, and bound variables are called `a`, `a_1`, `a_2`.
+- Numbers are decimal. The pool manager's address is `22154441650658625721468672576359056`.
+- The two types of `exact-transfer` are `Rule.t` and 64 hexadecimal digits, and their fields have no names.
+- Each rule is printed twice, the second time with every implicit argument. The program does that when a
+  symbol could hide an unusual meaning. Here these are the power in `2 ^ 256`, which is that of Mathlib's
+  `Monoid`, and every byte of a selector, which is a number as a `UInt8`.
 
-| Layer | Steps of the kernel | Budget |
-| --- | --- | --- |
-| Model | 1,892,089 | 20,000,000 |
-| General library | 7,439,015 | 120,000,000 |
-| Library for WETH9 | 15,528,855 | 120,000,000 |
-| Library for WETHHook | 45,520,661 | 120,000,000 |
-| Library for DAI | 45,419,393 | 120,000,000 |
-| Library for the account | 5,735,396 | 120,000,000 |
+So read the rule in `rules/`, and use the table to see that it is this rule: `export.py` makes the same
+table, byte for byte, from the file. `ethotype show --print Jaune.enter CID` prints a definition of the
+model. It does not print a type, such as `Jaune.Frame.Run`: read those in Jaune's source.
 
-Most of the time for WETHHook and for DAI goes into the library of the contract: the kernel
-decides the certificate for 6,257 and for 7,904 bytes there. A check of DAI used 77 to 85
-seconds of processor time. The time grows with the size of the bytecode and with what the
-bytecode does. No larger contract has been measured, and a much larger one may not fit the
-limit of 150 seconds.
+### What it costs
 
-Through the public gateways, the first check of a contract also fetches its blocks. For DAI
-one run took 114 seconds in all for `quiet-transfer`, and 84 seconds for the next rule. For
-the account the first check took 67 seconds and the next one 27.
+| Layer | Text | Blocks | Compressed | Steps | Processor time | Memory |
+| --- | --- | --- | --- | --- | --- | --- |
+| Model | 8,321,614 | 8 | 1,276,462 | 1,965,252 | 3.5 s | 1.5 GB |
+| General library | 56,740,140 | 14 | 8,887,308 | 17,424,760 | 22.1 s | 1.7 GB |
+| Certificate of WETH9 | 537,384 | 1 | 88,526 | 25,487,301 | 34.8 s | 2.1 GB |
+| Theorems about WETH9 | 1,334,822 | 2 | 223,215 | 288,962 | 0.5 s | 2.1 GB |
+| Certificate of WETHHook | 920,333 | 1 | 147,292 | 41,305,898 | 52.5 s | 2.3 GB |
+| Theorems about WETHHook | 718,393 | 1 | 124,666 | 470,160 | 0.5 s | 2.3 GB |
+| Certificate of DAI | 999,497 | 1 | 158,093 | 62,449,454 | 80.8 s | 2.5 GB |
+| Theorems about DAI | 1,885,533 | 2 | 312,161 | 337,599 | 0.6 s | 2.5 GB |
+| Certificate of the account | 62,170 | 1 | 11,429 | 747,321 | 0.8 s | 1.7 GB |
+| Theorems about the account | 815,679 | 1 | 139,899 | 279,871 | 0.3 s | 1.7 GB |
+| Certificate of AdaptiveCurveIrm | 702,530 | 1 | 114,737 | 24,005,589 | 27.4 s | 1.9 GB |
+| Proof of `quiet-transfer` for WETH9 | 2,642 | 1 | 1,179 | 60,201 | | |
+| Proof of `exact-transfer` for WETH9 | 3,392 | 1 | 1,496 | 60,916 | | |
+| Proof of `manager-only-entry` for WETHHook | 4,836 | 1 | 1,907 | 118,076 | | |
+| Proof of `quiet-transfer` for DAI | 2,640 | 1 | 1,174 | 148,772 | | |
+| Proof of `exact-transfer` for DAI | 3,390 | 1 | 1,496 | 149,427 | | |
+| Proof of `signer-only-payment` for the account | 6,778 | 1 | 2,835 | 204,025 | | |
 
-The times above are for a program that does all of this work in every check. The branch now
-keeps what it has checked: a check that ends with an answer leaves the model and the
-libraries as compiled Lean modules under `~/.cache/ethotype-lean`, in a folder that only the
-user can change, and a later check imports them. With that, the first check of a contract
-took 52 to 70 seconds, and every later check of any of these rules 3 to 4 seconds and 1.7 GB.
-Whoever can write into that folder decides the answers, as with the checker's own compiled
-modules.
+Text and compressed size are in bytes. "Steps" is what Lean's kernel counts while it checks a layer or
+the theorem of a proof. The program allows 20,000,000 for the model, 120,000,000 for each library and
+5,000,000 for a proof. Processor time is what a layer adds to the layers below it. Memory is the most
+that the process had, with the layers below. The text of a proof is its table.
+
+The certificate decides what a contract costs: 6,400 to 8,800 steps for each byte of these five, and
+about 10 milliseconds for each byte of the four larger ones. The libraries that an author writes are cheap
+beside it. DAI uses half of the steps that a library may have, and its check 91 to 96 of the 150 seconds of
+processor time that a check may have. If larger contracts go on like that, the time ends between 12,000
+and 13,000 bytes and the steps at about 15,000. No contract of that size has been tried.
+
+A check as a user sees it, with a new home for each of the six:
+
+| Check | First | Processor time | Memory | Later | Processor time | Memory |
+| --- | --- | --- | --- | --- | --- | --- |
+| `quiet-transfer` for WETH9 | 55 s | 54 s | 2.1 GB | 3.1 s | 3.0 s | 1.5 GB |
+| `exact-transfer` for WETH9 | 56 s | 55 s | 2.1 GB | 3.3 s | 3.2 s | 1.5 GB |
+| `manager-only-entry` for WETHHook | 76 s | 75 s | 2.3 GB | 3.6 s | 3.3 s | 1.5 GB |
+| `quiet-transfer` for DAI | 98 s | 96 s | 2.6 GB | 3.2 s | 3.1 s | 1.5 GB |
+| `exact-transfer` for DAI | 92 s | 91 s | 2.6 GB | 3.2 s | 3.2 s | 1.5 GB |
+| `signer-only-payment` for the account | 32 s | 32 s | 1.7 GB | 3.1 s | 3.0 s | 1.5 GB |
+
+The first check compiles the program's own Lean modules, lets the kernel go through the model and three
+libraries, and leaves them as compiled Lean modules under `~/.cache/ethotype-lean`, in a folder that only
+the user can change. A later check imports them. It still reads the rule and has the kernel check the
+proof. Whoever can write into that folder decides the answers. Lean itself was installed already, and the
+blocks came from a folder: a user without Lean downloads it first, about 700 MB, and fetches the blocks.
+Both tables are from a machine with other work on it, so a time can be half as long again in another run.
+The program allows a check with libraries 150 seconds of processor time, 8,192 MB and 240 seconds in all.
 
 ### Make the blocks again
 
-These steps are for the older model. They need a checkout of commit `ef762d3` with its model
-folder, `~/.cache/ethotype-full-model/owner-evm`:
-
 ```sh
+cargo build --release                    # in the checkout of Ethotype that this folder is in
+cd examples/full-model
 python3 build.py
-ETHOTYPE_SOURCE=/path/to/ethotype-on-full-model python3 export.py
+python3 export.py                        # needs an empty place: see ETHOTYPE_FULL_MODEL_EXPORT
+python3 measure.py checks                # check all of it from the blocks, needs Foundry's anvil and cast
+python3 measure.py layers                # count the steps of each layer
 ```
 
-`export.py` needs `target/release/ethotype` built in that checkout. It writes the model, the
-tables, the libraries and the proofs, lets the program's checker read every proof again from
-the files, cuts everything into blocks and compares the CIDs with `published.json`. For the
-rule with inputs the checker answers twice: PASS for inputs that the evaluator accepts and
-FAIL for inputs that it refuses. With all four contracts a run takes about 18 minutes. The
-blocks and `manifest.json` go to `~/.cache/ethotype-full-model/export/blocks`. The formats are
-written a second time in Ethotype's `tests/integration/formats.py`, and `export.py` takes the
-CIDs from there, not from the program. A second run on the same compiled files gave the same
-CIDs. A run from a model that was built again from source has not been tried.
+`export.py` writes the model, the tables, the libraries and the proofs, lets the program's checker read
+every proof again from the files, cuts everything into blocks and compares the CIDs with
+`unpublished.json`. For the rule with inputs the checker answers twice: PASS for inputs that the
+evaluator accepts and FAIL for inputs that it refuses. With all five contracts one run took 34 minutes and
+another 23, and Lean needs more than 4 GB for some steps. The blocks and `manifest.json` go to
+`~/.cache/ethotype-full-model/export-437/blocks`. The formats are written a second time in Ethotype's
+`tests/integration/formats.py`, and `export.py` takes the CIDs from there, not from the program.
 
-The catalog is made by `ethotype publish catalog catalog.toml`. `catalog.toml` has the four
-property CIDs, their descriptions and the index. The descriptions are the publisher's words.
+A second run gave the same 57 blocks, byte for byte. It used another copy of this folder at another
+place, compiled all of it again there, one module at a time, and chose the names in `general.roots` again.
+Both runs used the same built model of Jaune and Blanc.
+
+`measure.py checks` runs `ethotype check` with nothing but the folder of blocks. The same by hand, for
+one proof:
+
+```sh
+export ETHOTYPE_BLOCKS=~/.cache/ethotype-full-model/export-437/blocks
+export ETHOTYPE_GATEWAYS=none ETHOTYPE_NOTICES=none
+ethotype check bafyreigck3lfi3z4b4ek36kqzyqlqpnnxjskpl24cehnm23sgfqfccmaoq weth9/weth9.hex \
+  --proof bafkreibitqizgukohxly3zaxboxgm5p6yyfpt7r5o4pyyx432swcapnbcu
+# PASS
+```
+
+It also asks about each contract with one changed byte, and about WETH9 with one changed byte in the
+library that holds its certificate. All of that is UNKNOWN.
+
+For another contract, add its line to `CONTRACTS` in `export.py` and run it without `--roots`. The general
+library and everything else then keep their CIDs. `--roots` can change the general library, and with it
+every library and every proof.
+
+The catalog is made by `ethotype publish catalog unpublished.toml`, which publishes it. The file has the
+four property CIDs, their descriptions and the index. The descriptions are the publisher's words.
 Nobody proves that they match the rules.
-
-To publish from the present model, these things have to change first:
-
-- `MODEL` in `export.py` is `Jaune.ExecChronology`. That module is gone. What the rules import is
-  `Jaune.FrameRun.Views`.
-- `general.roots` names theorems of Blanc and of `lib/` that no longer exist.
-- The program checks with Lean 4.36.0. The model here is for 4.37.1, and the program has to use the
-  Lean that the blocks are written with.
-- Every CID changes, and with them `published.json` and `catalog.toml`: the rules are other terms
-  over another model.
-- Three constants that the rules name are not among what `Jaune.FrameRun.Views` defines and what
-  that needs: `Address.toNat` in `manager-only-entry`, and the `casesOn` and the `rec` of
-  `Frame.Entry` in `signer-only-payment`. The model has to be cut a little wider, or the tables
-  have to write them out.
 
 ## The certificate for WETH9
 
@@ -1298,6 +1405,8 @@ entries, 1,825 nodes, 1 loop and no external call, and Lean's kernel accepts the
 (`irm/Check.lean`). `irm/Lifted.lean` has the same three facts as for the other contracts.
 
 No rule is proved for this contract, and none is stated here that would be about a rate model.
+`export.py` writes a library with its certificate all the same, to see that it fits on the general library:
+see [How it is cut](#how-it-is-cut).
 
 ## The certificate for the account
 

@@ -28,66 +28,83 @@ import export
 
 HERE, OUT, PROGRAM = export.HERE, export.OUT, export.PROGRAM
 WORK, BLOCKS = OUT / "work", OUT / "blocks"
-ACCOUNT = "0x00000000000000000000000000000000000acc01"
+# The account of signer-only-payment, and the same with one changed byte.
+ACCOUNT, CHANGED = "0x00000000000000000000000000000000000acc01", "0x00000000000000000000000000000000000acc02"
 SIGNER, OTHER = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8", "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"
 
-# The kernel stops at a budget of steps, so the least budget that is enough is the number of steps.
 STEPS = """import Predicate
 import PccModel
 open Lean PCC
 
-/-- The least budget with which this is true. -/
-def least (enough : Nat → IO Bool) : IO Nat := do
+/-- What the kernel has counted on this thread. It stops at a budget, so this is the least budget with which it
+    still accepts a small theorem. -/
+def counted (env : Kernel.Environment) : IO Nat := do
+  let one := mkRawNatLit 1
+  let type := mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) one one
+  let value := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Nat) one
+  let decl := Declaration.thmDecl { name := `_probe, levelParams := [], type, value }
   let mut (low, high) := (0, 4000000000)
   while high - low > 1 do
     let mid := (low + high) / 2
-    if ← enough mid then high := mid else low := mid
+    if (env.addDeclCore mid.toUSize 8192 decl none).toOption.isSome then high := mid else low := mid
   return high
 
-/-- What the kernel has counted on this thread, which is what a small theorem needs now. -/
-def counted (env : Kernel.Environment) : IO Nat :=
-  let one := mkRawNatLit 1
-  let eq := mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) one one
-  let refl := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Nat) one
-  let decl := Declaration.thmDecl { name := `_probe, levelParams := [], type := eq, value := refl }
-  least fun budget => return (env.addDeclCore budget.toUSize 8192 decl none).toOption.isSome
+/-- What Linux says about this process: its processor time in hundredths of a second, and the most memory that it
+    has had, in kB. -/
+def spent : IO (Nat × Nat) := do
+  let fields := (← IO.FS.readFile "/proc/self/stat").splitOn " "
+  let some peak := (← IO.FS.lines "/proc/self/status").find? (·.startsWith "VmHWM:") | throw <| IO.userError "no peak"
+  return (fields[13]!.toNat! + fields[14]!.toNat!, ((peak.splitOn " ").filterMap (·.toNat?)).headD 0)
 
-/-- The theorem of a proof as `Verify.lean` states it, and the steps that the kernel spends on it. -/
-def proofSteps (model top : Kernel.Environment) (predicate runtime proof : String) : IO Nat := do
+/-- The steps that the kernel spends on a declaration. The thread has to do something else first: what it does not
+    wait for is computed by the thread that starts it, and counted there. -/
+def stepsOf (env : Kernel.Environment) (decl : Declaration) : IO Nat := do
+  let checking ← IO.asTask (prio := .dedicated) do
+    let small ← counted env
+    match env.addDeclCore 4000000000 8192 decl none with
+    | .ok env => return (← counted env) - small
+    | .error _ => throw <| IO.userError "the kernel rejects it"
+  IO.ofExcept (← IO.wait checking)
+
+/-- The steps for the statement of a proof, as `Verify.lean` writes it, and for the proof. -/
+def proofSteps (model top : Kernel.Environment) (predicate runtime proof : String) : IO String := do
   let rule ← readRule model predicate
   let subject := bytesTerm (← readRuntime runtime (empty := true))
   let (header, rows) ← readTable proof proofBytes
   let some terms := decode rows (some subject) proofRows | throw <| IO.userError "invalid proof"
   let some value := terms.back? | throw <| IO.userError "empty proof"
   let policy := mkApp rule.term subject
-  let type ← if rule.inputs.count == 0 then pure policy else do
+  let count := rule.inputs.count
+  let type ← if count == 0 then pure policy else do
     let some row := (header.splitOn " ").getLast?.bind (·.toNat?) | throw <| IO.userError "no evaluator"
-    pure (evaluationGoal policy terms[row]! rule.inputs.count)
-  let env ← meet top rule
-  let decl := Declaration.thmDecl { name := `_proof, levelParams := [], type, value }
-  least fun budget => do
-    let checking ← IO.asTask (prio := .dedicated) do
-      return (env.addDeclCore budget.toUSize 8192 decl none).toOption.isSome
-    IO.ofExcept (← IO.wait checking)
+    pure (evaluationGoal policy terms[row]! count)
+  let statement := Declaration.defnDecl {
+    name := `_statement, levelParams := [], type := bindInputs count (mkSort .zero),
+    value := policy, hints := .abbrev, safety := .safe }
+  let theorem_ := Declaration.thmDecl { name := `_proof, levelParams := [], type, value }
+  return s!"{← stepsOf rule.env statement} {← stepsOf (← meet top rule) theorem_}"
 
 /-- args: the model and libraries from the lowest one upwards, then for each proof `/ RULE RUNTIME PROOF`.
-    Prints the steps of the uppermost layer and of each proof. Each layer is loaded on a thread of its own, as in
-    the checker, with a budget that none reaches. -/
+    Prints for each layer the steps, the processor time and the most memory until then, and the steps for each
+    proof. Each layer is loaded on a thread of its own, as in the checker, with a budget that none reaches. -/
 def main (args : List String) : IO Unit := do
   let (model :: libraries) :: proofs := args.splitOn "/" | throw <| IO.userError "usage"
   initSearchPath (← findSysroot)
   let load := fun (below : Kernel.Environment) path added => do
+    let (before, _) ← spent
     let loading ← IO.asTask (prio := .dedicated) do
-      let (env, declared) ← Model.load below path 4000000000 4000000000 (rests := true) (added := added)
-      return (env, declared.size, ← counted env)
-    IO.ofExcept (← IO.wait loading)
-  let (model, names, steps) ← load (← Model.base).toKernelEnv model false
-  let mut (top, names, steps) := (model, names, steps)
-  for path in libraries do (top, names, steps) ← load top path true
-  IO.println s!"{steps} {names}"
+      let (env, _) ← Model.load below path 4000000000 4000000000 (rests := true) (added := added)
+      let (after, peak) ← spent
+      return (env, s!"{← counted env} {after - before} {peak}")
+    let (env, line) ← IO.ofExcept (← IO.wait loading)
+    IO.println line
+    return env
+  let model ← load (← Model.base).toKernelEnv model false
+  let mut top := model
+  for path in libraries do top ← load top path true
   for proof in proofs do
     let [predicate, runtime, table] := proof | throw <| IO.userError "usage"
-    IO.println s!"{← proofSteps model top predicate runtime table}"
+    IO.println (← proofSteps model top predicate runtime table)
 """
 
 
@@ -115,9 +132,16 @@ def new_folder(name):
     return folder
 
 
+def changed(contract):
+    """The bytes of a contract with another last byte."""
+    code = bytearray(export.runtime(contract))
+    code[-1] ^= 1
+    return bytes(code)
+
+
 @contextmanager
 def chain(folder, tools):
-    """A local chain with the account, whose storage slot 0 holds SIGNER. Yields its URL."""
+    """A local chain with the two accounts, whose storage slot 0 holds SIGNER. Yields its URL."""
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
@@ -132,8 +156,11 @@ def chain(folder, tools):
                 if not cast("eth_chainId"):
                     break
                 time.sleep(0.1)
+            word = "0x" + SIGNER[2:].lower().zfill(64)
             for call in (["anvil_setCode", ACCOUNT, "0x" + export.runtime("account").hex()],
-                         ["anvil_setStorageAt", ACCOUNT, "0x0", "0x" + SIGNER[2:].lower().zfill(64)], ["anvil_mine"]):
+                         ["anvil_setCode", CHANGED, "0x" + changed("account").hex()],
+                         ["anvil_setStorageAt", ACCOUNT, "0x0", word], ["anvil_setStorageAt", CHANGED, "0x0", word],
+                         ["anvil_mine"]):
                 if cast(*call):
                     raise SystemExit(f"the local chain refuses {call[0]}")
             yield url
@@ -144,22 +171,20 @@ def chain(folder, tools):
 
 def wallet(folder, blocks, **more):
     """What `ethotype check` runs with: a new home, the folder of blocks, no gateway, no notices."""
-    environment = {"PATH": os.environ["PATH"], "HOME": str(folder / "home"),
-                   "ELAN_HOME": os.environ.get("ELAN_HOME", str(Path.home() / ".elan")), "ETHOTYPE_BLOCKS": str(blocks),
-                   "ETHOTYPE_GATEWAYS": "none", "ETHOTYPE_NOTICES": "none", **more}
-    return environment
+    return {"PATH": os.environ["PATH"], "HOME": str(folder / "home"),
+            "ELAN_HOME": os.environ.get("ELAN_HOME", str(Path.home() / ".elan")), "ETHOTYPE_BLOCKS": str(blocks),
+            "ETHOTYPE_GATEWAYS": "none", "ETHOTYPE_NOTICES": "none", **more}
 
 
 def ask(environment, folder, rule, subject, proof, expected, *more):
-    """One `ethotype check`. Returns its seconds, processor time and memory."""
+    """One `ethotype check` that has to give this answer. Returns its seconds, processor time and memory."""
     said, why, seconds, processor, peak = measured(
         [PROGRAM, "check", rule, subject, "--proof", proof, *more], folder, environment, statuses=(0, 1, 2))
     verdict = said.split()[0] if said else "?"
     if verdict != expected:
         raise SystemExit(f"{verdict} and not {expected}:\n{said}\n{why}")
     if verdict == "UNKNOWN":
-        reason = [line for line in f"{said}\n{why}".split("\n") if line.strip() and not line.startswith("\t")]
-        print("    " + "\n    ".join(reason[:6]))
+        print("    " + said.split("\n")[0])
     return seconds, processor, peak
 
 
@@ -182,13 +207,13 @@ def other_library(folder, found):
                 (store / key).write_bytes(data)
         return f.cid(listed, f.DAG)
 
-    # The last digit of the first number of the certificate that is long enough to be one of its constants.
+    # The last digit of the first number in the text.
     text = (WORK / "weth9-certificate.ndjson").read_bytes()
-    number = re.search(rb'"natVal":"([0-9]+)"', text) or re.search(rb'"natVal":([0-9]+)', text)
+    number = re.search(rb'"natVal":"([0-9]+)"', text)
     at = number.end(1) - 1
-    changed = text[:at] + bytes([text[at] ^ 1]) + text[at + 1:]
-    print(f"    changed: {text[number.start():number.end()].decode()} to {changed[number.start():number.end()].decode()}")
-    lower = library(found["libraries"]["general"], changed)
+    other = text[:at] + bytes([text[at] ^ 1]) + text[at + 1:]
+    print(f"    {text[number.start():number.end()].decode()} is now {other[number.start():number.end()].decode()}")
+    lower = library(found["libraries"]["general"], other)
     top = library(lower, (WORK / "weth9.ndjson").read_bytes())
     proof = (WORK / "proofs/quiet-transfer-weth9/proof.pcc").read_bytes()
     packed = zlib.compress(proof.replace(found["libraries"]["weth9"].encode(), top.encode()), 9)
@@ -216,22 +241,21 @@ def checks(found):
             if signer:
                 ask(environment, here, proof["property"], subject, proof["proof"], "FAIL", "--input", f"signer={OTHER}")
                 print(f"{name}: FAIL for another signer")
-            # The last byte of the code, in the home that has kept every layer of the right contract.
-            code = bytearray(export.runtime(contract))
-            code[-1] ^= 1
-            (here / "changed.hex").write_text(code.hex())
-            if not signer:
-                print(f"{name} with one changed byte of the contract: UNKNOWN")
-                ask(environment, here, proof["property"], here / "changed.hex", proof["proof"], "UNKNOWN")
+            # In the home that has kept every layer for the right contract.
+            print(f"{name} with one changed byte of the contract")
+            (here / "changed.hex").write_text(changed(contract).hex())
+            subject = CHANGED if signer else here / "changed.hex"
+            ask(environment, here, proof["property"], subject, proof["proof"], "UNKNOWN", *more)
     print("quiet-transfer/weth9 with one changed byte of the certificate library")
     here = folder / "changed-library"
     here.mkdir()
     (here / "home").mkdir(mode=0o700)
     store, proof = other_library(here, found)
     ask(wallet(here, store), here, found["rules"]["quiet-transfer"], HERE / "weth9/weth9.hex", proof, "UNKNOWN")
-    print("\n| Check | First | Processor | Memory | Later | Processor | Memory |\n| --- | --- | --- | --- | --- | --- | --- |")
+    print("\n| Check | First | Processor | Memory | Later | Processor | Memory |\n" + "| --- " * 7 + "|")
     for name, first, later in rows:
-        print(f"| `{name.split('/')[0]}` for {name.split('/')[1]} | {first[0]:.0f} s | {first[1]:.0f} s | {first[2]:.1f} GB "
+        rule, contract = name.split("/")
+        print(f"| `{rule}` for {contract} | {first[0]:.0f} s | {first[1]:.0f} s | {first[2]:.1f} GB "
               f"| {later[0]:.1f} s | {later[1]:.1f} s | {later[2]:.1f} GB |")
 
 
@@ -242,41 +266,31 @@ def layers(found):
     environment["LEAN_PATH"] = str(OUT / "checker")
     f = export.formats()
 
-    def run(names, proofs=()):
-        """Load these layers. Returns the lines about the uppermost one and the proofs, processor time and memory."""
-        tables = [part for name in proofs for part in
-                  ("/", *(WORK / "proofs" / name.replace("/", "-") / file for file in ("predicate.expr", "runtime.hex", "proof.pcc")))]
-        said, _, _, processor, peak = measured(["lean", "-j1", "-s", "65536", "--run", "Steps.lean",
-                                                *(WORK / f"{name}.ndjson" for name in names), *tables], folder, environment)
-        return said.split("\n"), processor, peak
-
-    print("| What | Text | Parts | Compressed | Steps | Processor | Memory |\n| --- | --- | --- | --- | --- | --- | --- |")
-
-    def row(name, text, parts, steps, processor, peak):
-        print(f"| {name} | {len(text):,} | {len(parts)} | {sum(map(len, parts)):,} | {int(steps):,} "
-              f"| {processor:.1f} s | {peak:.1f} GB |", flush=True)
-
-    def layer(names, below):
-        """The row of the uppermost layer. Its processor time is what this run takes more than the one below."""
-        lines, processor, peak = run(names)
-        text = (WORK / f"{names[-1]}.ndjson").read_bytes()
-        row(names[-1], text, f.large_blocks(text), lines[0].split()[0], processor - below, peak)
-        return processor
-
-    model = layer(["model"], 0)
-    general = layer(["model", "general"], model)
+    print("| What | Text | Parts | Compressed | Steps | Processor | Memory |\n" + "| --- " * 7 + "|")
+    seen = set()
     for contract, listed in export.CONTRACTS.items():
-        lower = ["model", "general", f"{contract}-certificate"]
-        certificate = layer(lower, general)
-        if listed:
-            layer([*lower, contract], certificate)
-    for contract, listed in export.CONTRACTS.items():
-        names = [f"{rule}/{contract}" for rule, *_ in listed]
-        if names:
-            lines, *_ = run(["model", "general", f"{contract}-certificate", contract], names)
-            for name, steps in zip(names, lines[1:], strict=True):
-                table = (WORK / "proofs" / name.replace("/", "-") / "proof.pcc").read_bytes()
-                print(f"| proof `{name}` | {len(table):,} | 1 | {len(zlib.compress(table, 9)):,} | {int(steps):,} | | |", flush=True)
+        names = ["model", "general", f"{contract}-certificate", *([contract] if listed else [])]
+        proofs = [f"{rule}/{contract}" for rule, *_ in listed]
+        folders = [WORK / "proofs" / proof.replace("/", "-") for proof in proofs]
+        tables = [part for proof in folders
+                  for part in ("/", *(proof / file for file in ("predicate.expr", "runtime.hex", "proof.pcc")))]
+        said, *_ = measured(["lean", "-j1", "-s", "65536", "--run", "Steps.lean",
+                             *(WORK / f"{name}.ndjson" for name in names), *tables], folder, environment)
+        lines = said.split("\n")
+        for name, line in zip(names, lines):
+            if name in seen:
+                continue
+            seen.add(name)
+            steps, hundredths, peak = map(int, line.split())
+            text = (WORK / f"{name}.ndjson").read_bytes()
+            parts = f.large_blocks(text)
+            print(f"| {name} | {len(text):,} | {len(parts)} | {sum(map(len, parts)):,} | {steps:,} "
+                  f"| {hundredths / 100:.1f} s | {peak / 1e6:.1f} GB |", flush=True)
+        for proof, where, line in zip(proofs, folders, lines[len(names):], strict=True):
+            statement, steps = map(int, line.split())
+            table = (where / "proof.pcc").read_bytes()
+            print(f"| proof `{proof}` | {len(table):,} | 1 | {len(zlib.compress(table, 9)):,} "
+                  f"| {steps:,}, and {statement:,} for its statement | | |", flush=True)
 
 
 if __name__ == "__main__":

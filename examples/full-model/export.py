@@ -233,7 +233,7 @@ class Export:
 
     def __init__(self):
         if not PROGRAM.exists():
-            raise SystemExit(f"{PROGRAM} is missing. Build it with cargo build --release, or name a checkout in ETHOTYPE_SOURCE")
+            raise SystemExit(f"{PROGRAM} is missing. Run cargo build --release, or name a checkout in ETHOTYPE_SOURCE")
         if OUT.exists():
             raise SystemExit(f"{OUT} is there already. Name a new folder in ETHOTYPE_FULL_MODEL_EXPORT")
         self.mods, self.own, self.work = OUT / "checker", OUT / "own", OUT / "work"
