@@ -251,6 +251,13 @@ Lean trusts a module that it imports. The kernel does not see its declarations a
 
 Two checks can need the same model or library at the same time before it is kept. Then one of them lets the kernel go through the text, and the other one waits for the module. It waits for a third of the time that it has left at most, which is 80 of the 240 seconds of a check. After that it lets the kernel go through the text as well and keeps nothing. A check that waited that long still has 160 seconds, which is more than the processor time that it may use. After a check that had its answer and no module to keep, nobody waits for that model or library any more.
 
+The modules do not stay for ever. Each one has the time of the last check that used it. A check that ends with an answer removes the modules that no check has used for 30 days, of every version of the checker. If all modules together take more than 4 GB, it then removes those that were used longest ago until they fit. A library goes before the model or library that it rests on, because it is of no use without it.
+
+- Ethotype looks only at the folders `~/.cache/ethotype-lean/<checker>/layers-…/<CID>` that are yours alone, and at what an interrupted check left beside them. It removes the module and the file with its CID and SHA-256, and then the folder if it is empty. It follows no link and removes nothing else, whatever the folder holds.
+- It skips a model or library that a check is writing at that moment, and one that a check has used since it looked.
+- A check that has its modules keeps them: it has its own names of the files, which stay when the kept ones go.
+- Nothing here ends a check or changes its answer. What cannot be removed stays. A module that is gone is like one that was never kept: the kernel goes through the text again, and the module is written again.
+
 The SHA-256 finds damage. It cannot find a module that somebody wrote on purpose and stored with its SHA-256. So the folder is [something that you trust](assumptions.md#what-runs-on-your-machine), like the program itself. With `ETHOTYPE_NO_CACHE=1` Ethotype reads and writes nothing there. The modules [take disk space](install.md#checked-models-and-libraries) until you delete them.
 
 [Rebuild and check the exported definitions](../tools/exit-model/README.md) with the pinned QED reader. QED checks the reconstructed declaration hashes and axiom sets at build time. The CID identifies an exact encoding, so changing serialization or compression can change it. Wallets compare the property to the reviewed model locally and can check a runtime without downloading the exported definitions, Rust or QED.

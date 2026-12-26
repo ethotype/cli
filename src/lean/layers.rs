@@ -11,6 +11,10 @@
 //! CID and its SHA-256, and a check gets a module only if it is still what was written. That finds a damaged file
 //! and one that was moved to another layer. It finds no file that somebody wrote together with its record, and
 //! nothing could: whoever can write there can write a module. The private folder is what keeps a wrong one out.
+//!
+//! The modules are large, so they do not stay for ever. A check that ends with an answer removes the layers that
+//! no check has used for a month, and beyond a limit for all of them those that were used least recently, see
+//! `trim`. A layer that is gone is replayed by the next check that needs it, like one that was never kept.
 use super::{Limit, Log, modules};
 use crate::{
     content::{Codec, hex, sha256, valid},
@@ -20,14 +24,18 @@ use crate::{
 use std::{
     ffi::OsString,
     fs::{self, File},
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// The files of a layer in its folder.
 const MODULE: &str = "module.olean";
 const RECORD: &str = "record";
+/// A layer that no check has used for so long is removed.
+const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// The bytes that the kept layers of all checkers may take together. One library takes 10 to 60 MB.
+const MOST: u64 = 4 << 30;
 
 /// The Lean module of a layer. A CID has small letters and digits only, so this is one name for Lean and for the
 /// file system. Another layer has another CID, and no module of Lean or of the checker has such a name.
@@ -89,6 +97,10 @@ pub struct Staged {
     pub kept: u64,
     root: PathBuf,
     builds: Vec<Build>,
+    /// The CIDs of these layers, if they are kept at all.
+    cids: Vec<String>,
+    /// The folder with the folders of all checkers, where layers are removed after the check.
+    cache: Option<PathBuf>,
 }
 
 /// The folder of the layers that this checker has replayed with these limits. Other limits could refuse a layer.
@@ -127,6 +139,109 @@ fn take(root: &Path, cid: &str, work: &Path) -> Option<u64> {
     same.map(|data| data.len() as u64)
 }
 
+/// Note that a check uses these layers now, which rest on each other in this order. The record of a layer has
+/// the time of its last use. A layer is of no use without those below it, so it is a little older than the one
+/// below and goes before it.
+fn mark(root: &Path, cids: &[String]) {
+    let now = SystemTime::now();
+    for (depth, cid) in cids.iter().enumerate() {
+        // Never through a link. A read-only disk is no reason to end a check.
+        let record = File::options().write(true).custom_flags(libc::O_NOFOLLOW).open(root.join(cid).join(RECORD));
+        if let (Ok(record), Some(time)) = (record, now.checked_sub(Duration::from_millis(depth as u64))) {
+            let _ = record.set_modified(time);
+        }
+    }
+}
+
+/// A folder with a module of a layer, as it is on the disk.
+#[derive(Debug)]
+struct Kept {
+    folder: PathBuf,
+    /// The file that a check locks while it replays this layer to keep it.
+    lock: PathBuf,
+    used: SystemTime,
+    size: u64,
+}
+
+/// When a layer was last used, and the size of its files. Without a record, the folder is as old as it is itself.
+fn state(folder: &Path) -> Option<(SystemTime, u64)> {
+    let file = |name: &str| fs::symlink_metadata(folder.join(name)).ok().filter(|info| info.is_file());
+    let (module, record) = (file(MODULE), file(RECORD));
+    let used = match &record {
+        Some(record) => record.modified().ok()?,
+        None => fs::symlink_metadata(folder).ok()?.modified().ok()?,
+    };
+    Some((used, module.map_or(0, |info| info.len()) + record.map_or(0, |info| info.len())))
+}
+
+/// The private folders in a folder whose names pass, with these names.
+fn folders(parent: &Path, pass: impl Fn(&str) -> bool) -> Vec<(PathBuf, String)> {
+    let entries = fs::read_dir(parent).into_iter().flatten().flatten();
+    let named = entries.filter_map(|entry| Some((entry.path(), entry.file_name().into_string().ok()?)));
+    named.filter(|(path, name)| pass(name) && modules::private(path)).collect()
+}
+
+/// The layer that a folder in the folder of the layers belongs to: the folder of a kept layer has its CID as
+/// its name, and the folder that a check writes one in has six more characters after `.tmp`.
+fn layer_of(name: &str) -> Option<&str> {
+    let cid = name.split_once(".tmp").map_or(name, |(cid, rest)| if rest.len() == 6 { cid } else { "" });
+    valid(cid, Codec::Dag).then_some(cid)
+}
+
+/// Every layer in the cache, of every checker and for every set of limits: `cache/KEY/layers-…/CID`. The cache
+/// and each folder on the way must be a plain directory of this user that nobody else can use. Anything else is
+/// not looked into, so nothing outside of these folders is ever listed here.
+fn stock(cache: &Path) -> Vec<Kept> {
+    let mut found = vec![];
+    if !modules::private(cache) {
+        return found;
+    }
+    let key = |name: &str| name.len() == 64 && name.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+    for (checker, _) in folders(cache, key) {
+        for (layers, _) in folders(&checker, |name| name.starts_with("layers-")) {
+            for (folder, name) in folders(&layers, |name| layer_of(name).is_some()) {
+                let lock = layer_of(&name).map(|cid| layers.join(format!("{cid}.lock")));
+                if let (Some(lock), Some((used, size))) = (lock, state(&folder)) {
+                    found.push(Kept { folder, lock, used, size });
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Remove one layer: its two files, and then its folder if that is empty. A check that replays this layer holds
+/// its lock, so nothing is removed then, and nothing if a check has kept or used the layer since it was listed.
+/// A check that reads the layer at this moment finds it whole or not at all, see `take`, and it has its own name
+/// of a module that it compared. Returns the bytes that are gone.
+fn remove(layer: &Kept) -> u64 {
+    let Ok(Some(_lock)) = modules::lock_within(&layer.lock, Duration::ZERO) else { return 0 };
+    if !modules::private(&layer.folder) || state(&layer.folder) != Some((layer.used, layer.size)) {
+        return 0;
+    }
+    // Without its record no check takes the module.
+    let _ = fs::remove_file(layer.folder.join(RECORD));
+    let _ = fs::remove_file(layer.folder.join(MODULE));
+    let _ = fs::remove_dir(&layer.folder);
+    layer.size.saturating_sub(state(&layer.folder).map_or(0, |(_, left)| left))
+}
+
+/// Remove the layers that no check has used for so long, and then those that were used least recently, until
+/// all that are left take at most so many bytes. This looks at the layers of every checker in the cache, also
+/// of versions that are not in use any more. Nothing here is an error for a check: what cannot be removed stays.
+fn trim(cache: &Path, now: SystemTime, unused: Duration, most: u64) {
+    let mut layers = stock(cache);
+    layers.sort_by_key(|layer| layer.used);
+    let mut total: u64 = layers.iter().map(|layer| layer.size).sum();
+    for layer in &layers {
+        let old = now.duration_since(layer.used).is_ok_and(|age| age > unused);
+        if !old && total <= most {
+            break;
+        }
+        total -= remove(layer);
+    }
+}
+
 /// Remove what an interrupted check left of a layer. Only the holder of its lock writes such folders.
 fn sweep(root: &Path, prefix: &str) {
     for entry in fs::read_dir(root).into_iter().flatten().flatten() {
@@ -147,11 +262,13 @@ fn sweep(root: &Path, prefix: &str) {
 /// that a replay needs, and nothing here ends a check.
 pub fn stage(checker: Option<&Path>, cids: &[String], work: &Path, log: &mut Log, limit: Limit) -> Staged {
     let known = cids.iter().all(|cid| valid(cid, Codec::Dag));
+    // Every check that uses the cache tidies it afterwards, also one without layers.
+    let cache = checker.and_then(Path::parent).map(Path::to_path_buf);
     let Some(root) = checker.filter(|_| known && !cids.is_empty()).and_then(|checker| root(checker, log)) else {
         let sources = vec![Source::Replay(None); cids.len()];
-        return Staged { sources, kept: 0, root: PathBuf::new(), builds: vec![] };
+        return Staged { sources, kept: 0, root: PathBuf::new(), builds: vec![], cids: vec![], cache };
     };
-    let mut staged = Staged { sources: vec![], kept: 0, root, builds: vec![] };
+    let mut staged = Staged { sources: vec![], kept: 0, root, builds: vec![], cids: cids.to_vec(), cache };
     let until = Instant::now() + patience(limit);
     // Whether every layer so far is a module in work, and whether every other one gets a module.
     let (mut whole, mut kept) = (true, true);
@@ -183,15 +300,32 @@ pub fn stage(checker: Option<&Path>, cids: &[String], work: &Path, log: &mut Log
         staged.sources.push(Source::Replay(out));
         staged.builds.extend(build.map(|(folder, lock)| Build { cid: cid.clone(), folder, _lock: lock }));
     }
+    // The modules that the check got are in use from now on, whatever its answer will be.
+    let taken = staged.sources.iter().take_while(|source| matches!(source, Source::Kept(_))).count();
+    mark(&staged.root, &cids[..taken]);
     staged
 }
 
 impl Staged {
     /// Keep the modules that Lean wrote. Call this after a check that ended with an answer, and after no other:
     /// then every layer passed its replay within the limits of that check. A module that could not be written or
-    /// kept ends this without an error, also for the layers above it, which would import it.
+    /// kept ends this without an error, also for the layers above it, which would import it. Then remove the
+    /// layers that have not been used for long, or that are too many, see `trim`.
     pub fn keep(self) {
-        for build in self.builds {
+        self.keep_until(SystemTime::now(), UNUSED, MOST);
+    }
+
+    fn keep_until(mut self, now: SystemTime, unused: Duration, most: u64) {
+        self.write();
+        // The layers of this check are the newest now, the lowest one last. Their locks are free again.
+        mark(&self.root, &self.cids);
+        if let Some(cache) = &self.cache {
+            trim(cache, now, unused, most);
+        }
+    }
+
+    fn write(&mut self) {
+        for build in std::mem::take(&mut self.builds) {
             let (file, entry) = (build.folder.path().join(MODULE), self.root.join(&build.cid));
             let note = self.root.join(unkept(&build.cid));
             if !sys::present(&file) {
@@ -222,7 +356,10 @@ impl Staged {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::{
+        os::unix::fs::{PermissionsExt, symlink},
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     const MODEL: &str = "bafyreidatr7kwzwkvuopryeylioar2ww45g3tsb3f2optln2caix7fuuiu";
     const LIBRARY: &str = "bafyreih5suffbdg5qchvbfslb7wpfwzawvk7mtwnefw3fzhp77evlsiodu";
@@ -288,6 +425,369 @@ mod tests {
 
     fn module_of(cid: &str) -> Option<Vec<u8>> {
         Some(format!("module of {cid}").into_bytes())
+    }
+
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    /// The bytes of a layer of these tests: its module and its record.
+    const SIZE: u64 = 69 + 125;
+
+    /// A cache with the folders of two checkers, as the wallet makes them.
+    fn two_checkers() -> (TempDir, PathBuf, PathBuf) {
+        let cache = TempDir::new().unwrap();
+        let checker = |key: &str| {
+            let folder = cache.path().join(key.repeat(64));
+            fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+            folder
+        };
+        let (first, second) = (checker("a"), checker("0"));
+        (cache, first, second)
+    }
+
+    /// Say that the layer in this folder was last used so long before now.
+    fn used(folder: &Path, now: SystemTime, ago: Duration) {
+        let file = if folder.join(RECORD).exists() { folder.join(RECORD) } else { folder.to_path_buf() };
+        File::open(file).unwrap().set_modified(now - ago).unwrap();
+    }
+
+    fn last_use(folder: &Path) -> SystemTime {
+        fs::metadata(folder.join(RECORD)).unwrap().modified().unwrap()
+    }
+
+    /// Every name below a folder, and what a file there holds or a link leads to.
+    fn tree(folder: &Path) -> Vec<String> {
+        let mut found = vec![];
+        let mut entries: Vec<_> = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect();
+        entries.sort();
+        for path in entries {
+            let info = fs::symlink_metadata(&path).unwrap();
+            let name = path.display().to_string();
+            if info.is_dir() {
+                found.push(format!("{name}/ {:o}", info.permissions().mode() & 0o777));
+                found.extend(tree(&path));
+            } else if info.is_symlink() {
+                found.push(format!("{name} -> {}", fs::read_link(&path).unwrap().display()));
+            } else {
+                found.push(format!("{name} = {}", String::from_utf8_lossy(&fs::read(&path).unwrap())));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_layer_that_no_check_uses_goes_after_a_month() {
+        let (cache, checker, other) = two_checkers();
+        let (cache, checker, other) = (cache.path(), checker.as_path(), other.as_path());
+        let all = [MODEL, LIBRARY, UPPER];
+        let started = SystemTime::now();
+        assert_eq!(check(checker, &all, &[], true), [None, None, None]);
+        assert_eq!(check(other, &[MODEL, LIBRARY], &[], true), [None, None]);
+        let root = layers(checker);
+        // A check that has kept its layers has used them now, each a little before the one below.
+        let times = all.map(|cid| last_use(&root.join(cid)));
+        assert!(times[0] >= started && times[0] <= SystemTime::now());
+        assert_eq!([times[1], times[2]], [1, 2].map(|depth| times[0] - Duration::from_millis(depth)));
+        // Nothing goes before its time.
+        let whole = tree(cache);
+        let now = SystemTime::now();
+        trim(cache, now + 29 * DAY, UNUSED, MOST);
+        assert_eq!(tree(cache), whole);
+        assert_eq!(UNUSED, 30 * DAY);
+        // Every check that gets a layer uses it, also one without an answer. Each check with an answer removes
+        // what is old then: here the library that only the first check used.
+        for cid in all {
+            used(&root.join(cid), now, 40 * DAY);
+        }
+        used(&layers(other).join(LIBRARY), now, 31 * DAY);
+        assert_eq!(check(checker, &[MODEL, LIBRARY], &[], false), [module_of(MODEL), module_of(LIBRARY)]);
+        assert_eq!((names(checker), names(other)), (cids(&[UPPER, MODEL, LIBRARY]), cids(&[MODEL, LIBRARY])));
+        assert!(
+            last_use(&root.join(LIBRARY)) >= now - Duration::from_secs(1)
+                && last_use(&root.join(UPPER)) < now - 39 * DAY
+        );
+        // The layers of another checker go too, and a check without layers looks as well.
+        assert_eq!(check(checker, &[], &[], true), [None; 0]);
+        assert_eq!((names(checker), names(other)), (cids(&[MODEL, LIBRARY]), cids(&[MODEL])));
+        // The locks stay, and a layer that is gone is replayed and kept like one that never was.
+        assert!(folder(checker).contains(&format!("{UPPER}.lock")));
+        assert_eq!(check(checker, &all, &[], true), [module_of(MODEL), module_of(LIBRARY), None]);
+        assert_eq!(check(checker, &all, &[], true), all.map(module_of));
+        // After a month without a check, everything goes with the first one.
+        trim(cache, SystemTime::now() + 31 * DAY, UNUSED, MOST);
+        assert_eq!((names(checker), names(other)), (vec![], vec![]));
+        // A clock that went back makes nothing old.
+        check(checker, &all, &[], true);
+        let whole = tree(cache);
+        trim(cache, SystemTime::now() - 365 * DAY, UNUSED, MOST);
+        assert_eq!(tree(cache), whole);
+    }
+
+    #[test]
+    fn beyond_the_limit_the_layers_used_longest_ago_go_first() {
+        let (cache, checker, other) = two_checkers();
+        let (cache, checker, other) = (cache.path(), checker.as_path(), other.as_path());
+        let all = [MODEL, LIBRARY, UPPER];
+        check(checker, &all, &[], true);
+        check(other, &[MODEL, LIBRARY], &[], true);
+        let (root, now) = (layers(checker), SystemTime::now());
+        let sizes: Vec<_> = stock(cache).iter().map(|layer| layer.size).collect();
+        assert_eq!(sizes, [SIZE; 5]);
+        // Within the limit nothing goes, whatever its age below a month.
+        used(&layers(other).join(MODEL), now, 29 * DAY);
+        used(&layers(other).join(LIBRARY), now, DAY);
+        let whole = tree(cache);
+        trim(cache, now, UNUSED, 5 * SIZE);
+        assert_eq!(tree(cache), whole);
+        // One byte less, and the layer that was used longest ago goes, of whichever checker. Its folder stays
+        // if it holds something else, and what went still counts: no other layer goes for it.
+        let (oldest, notes) = (layers(other).join(MODEL), layers(other).join(MODEL).join("notes"));
+        fs::write(&notes, "mine").unwrap();
+        trim(cache, now, UNUSED, 5 * SIZE - 1);
+        assert_eq!((names(checker), names(other)), (cids(&[UPPER, MODEL, LIBRARY]), cids(&[MODEL, LIBRARY])));
+        assert_eq!(fs::read_dir(&oldest).unwrap().count(), 1);
+        fs::remove_file(&notes).unwrap();
+        fs::remove_dir(&oldest).unwrap();
+        // Then the next one.
+        trim(cache, now, UNUSED, 3 * SIZE);
+        assert_eq!((names(checker), names(other)), (cids(&[UPPER, MODEL, LIBRARY]), vec![]));
+        // A library goes before the layers that it rests on, which the same check used.
+        trim(cache, now, UNUSED, 2 * SIZE);
+        assert_eq!(names(checker), [MODEL, LIBRARY]);
+        trim(cache, now, UNUSED, 2 * SIZE - 1);
+        assert_eq!(names(checker), [MODEL]);
+        // The layers that a check has used since stay, also if another one was used after them before.
+        check(checker, &all, &[], true);
+        for (cid, hours) in [(MODEL, 3), (LIBRARY, 3), (UPPER, 2)] {
+            used(&root.join(cid), now, hours * DAY / 24);
+        }
+        assert_eq!(check(checker, &[MODEL, LIBRARY], &[], false), [module_of(MODEL), module_of(LIBRARY)]);
+        trim(cache, SystemTime::now(), UNUSED, 2 * SIZE);
+        assert_eq!(names(checker), [MODEL, LIBRARY]);
+        // A check keeps what it replays, and then the limit holds again. Its own layers are the newest.
+        check(other, &[MODEL, LIBRARY], &[], true);
+        used(&layers(other).join(MODEL), now, DAY / 24);
+        used(&layers(other).join(LIBRARY), now, DAY / 24);
+        used(&root.join(LIBRARY), now, DAY / 12);
+        let work = TempDir::new().unwrap();
+        let staged = stage(Some(checker), &cids(&[MODEL, UPPER]), work.path(), &mut Log::quiet(), Limit::seconds(5));
+        let Source::Replay(Some((_, file))) = &staged.sources[1] else { panic!("{:?}", staged.sources) };
+        fs::write(file, format!("module of {UPPER}")).unwrap();
+        staged.keep_until(SystemTime::now(), UNUSED, 2 * SIZE);
+        assert_eq!((names(checker), names(other)), (cids(&[UPPER, MODEL]), vec![]));
+        // Without room for any layer, a check still gets what is kept, and keeps nothing after its answer.
+        let work = TempDir::new().unwrap();
+        let staged = stage(Some(checker), &cids(&all), work.path(), &mut Log::quiet(), Limit::seconds(5));
+        assert_eq!(staged.sources[0], Source::Kept(module(MODEL)));
+        for source in &staged.sources[1..] {
+            let Source::Replay(Some((_, file))) = source else { panic!("{:?}", staged.sources) };
+            fs::write(file, "module").unwrap();
+        }
+        staged.keep_until(SystemTime::now(), UNUSED, 0);
+        assert_eq!(names(checker), [""; 0]);
+        assert_eq!(fs::read(work.path().join(format!("Layer_{MODEL}.olean"))).ok(), module_of(MODEL));
+        assert_eq!(MOST, 4 * 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn only_whole_layers_that_nobody_writes_are_removed() {
+        let (cache, checker, other) = two_checkers();
+        let (cache, checker, other) = (cache.path(), checker.as_path(), other.as_path());
+        let all = [MODEL, LIBRARY, UPPER];
+        check(checker, &all, &[], true);
+        let root = layers(checker);
+        let later = SystemTime::now() + 31 * DAY;
+        // Another check replays the library on the model at this moment, and Lean is writing its module. A check
+        // that was interrupted long ago left its folder of the upper library.
+        let work = TempDir::new().unwrap();
+        fs::remove_dir_all(root.join(LIBRARY)).unwrap();
+        let staged = stage(Some(checker), &cids(&[MODEL, LIBRARY]), work.path(), &mut Log::quiet(), Limit::seconds(5));
+        let Source::Replay(Some((_, file))) = &staged.sources[1] else { panic!("{:?}", staged.sources) };
+        fs::write(file, "half a mod").unwrap();
+        let building = file.parent().unwrap().to_path_buf();
+        let left = root.join(format!("{UPPER}.tmpAbc123"));
+        fs::DirBuilder::new().mode(0o700).create(&left).unwrap();
+        fs::write(left.join(MODULE), "half a module").unwrap();
+        // Everything else in the cache that is no layer: the modules of the checker, the locks, a note, folders
+        // with other names, and layers that are not below a checker of this cache.
+        let plain =
+            |path: PathBuf| fs::DirBuilder::new().recursive(true).mode(0o700).create(&path).map(|()| path).unwrap();
+        let layer = |folder: PathBuf| {
+            let folder = plain(folder);
+            fs::write(folder.join(MODULE), "module").unwrap();
+            fs::write(folder.join(RECORD), "record").unwrap();
+            folder
+        };
+        fs::write(checker.join("Verify.olean"), "checker").unwrap();
+        fs::write(cache.join(".lock"), "").unwrap();
+        fs::write(root.join(format!("{UPPER}.unkept")), "").unwrap();
+        let outside = TempDir::new().unwrap();
+        let far = layer(outside.path().join("b".repeat(64)).join(LAYERS).join(MODEL));
+        let stay = [
+            layer(cache.join(MODEL)),
+            layer(cache.join(LAYERS).join(MODEL)),
+            layer(cache.join("tmpAbc123").join(LAYERS).join(MODEL)),
+            layer(cache.join("A".repeat(64)).join(LAYERS).join(MODEL)),
+            layer(cache.join("c".repeat(63)).join(LAYERS).join(MODEL)),
+            layer(checker.join(MODEL)),
+            layer(checker.join("layer").join(MODEL)),
+            layer(checker.join("other").join(LAYERS).join(MODEL)),
+            layer(root.join(MODEL).join(LIBRARY)),
+            layer(root.join("Verify")),
+            layer(root.join(&MODEL[..58])),
+            layer(root.join(MODEL.to_uppercase())),
+            layer(root.join(format!("{MODEL}.tmp"))),
+            layer(root.join(format!("{MODEL}.tmpAbc1234"))),
+            layer(root.join(format!("{MODEL}.lock.tmpAbc123"))),
+            layer(root.join(format!("x.tmp{MODEL}"))),
+        ];
+        // A link to a checker, to its layers and to a layer, and folders that others can read.
+        symlink(outside.path().join("b".repeat(64)), cache.join("b".repeat(64))).unwrap();
+        symlink(far.parent().unwrap(), other.join(LAYERS)).unwrap();
+        symlink(&far, plain(cache.join("d".repeat(64)).join(LAYERS)).join(MODEL)).unwrap();
+        let open = [
+            layer(cache.join("e".repeat(64)).join(LAYERS).join(MODEL)),
+            layer(cache.join("f".repeat(64)).join(LAYERS).join(MODEL)),
+            layer(cache.join("1".repeat(64)).join(LAYERS).join(MODEL)),
+        ];
+        fs::set_permissions(&open[0], fs::Permissions::from_mode(0o750)).unwrap();
+        fs::set_permissions(open[1].parent().unwrap(), fs::Permissions::from_mode(0o705)).unwrap();
+        fs::set_permissions(open[2].parent().unwrap().parent().unwrap(), fs::Permissions::from_mode(0o770)).unwrap();
+        // A file in the place of a layer, and one that somebody put into a layer.
+        fs::write(root.join(LIBRARY), "file").unwrap();
+        fs::write(root.join(UPPER).join("notes"), "mine").unwrap();
+        for folder in stay.iter().chain(&open).chain([&far]) {
+            assert!(folder.join(RECORD).is_file());
+        }
+
+        let (before, apart) = (tree(cache), tree(outside.path()));
+        trim(cache, later, UNUSED, 0);
+        // The model and the upper library of the first check are gone, and what was left of the interrupted
+        // one: their modules and records, and the folder unless it holds something else. Here the model holds
+        // a folder and the library a file.
+        let mut gone = vec![
+            format!("{} = module of {MODEL}", root.join(MODEL).join(MODULE).display()),
+            format!("{} = {}", root.join(MODEL).join(RECORD).display(), record(MODEL, &module_of(MODEL).unwrap())),
+            format!("{} = module of {UPPER}", root.join(UPPER).join(MODULE).display()),
+            format!("{} = {}", root.join(UPPER).join(RECORD).display(), record(UPPER, &module_of(UPPER).unwrap())),
+            format!("{}/ 700", left.display()),
+            format!("{} = half a module", left.join(MODULE).display()),
+        ];
+        let after = tree(cache);
+        let mut removed: Vec<_> = before.iter().filter(|entry| !after.contains(entry)).cloned().collect();
+        removed.sort();
+        gone.sort();
+        assert_eq!(removed, gone);
+        assert!(after.iter().all(|entry| before.contains(entry)));
+        assert_eq!(tree(outside.path()), apart);
+        assert!(root.join(MODEL).join(LIBRARY).join(RECORD).is_file() && building.join(MODULE).is_file());
+
+        // The check that was writing ends, and its layer is kept. Then it can go like the others.
+        fs::write(building.join(MODULE), format!("module of {LIBRARY}")).unwrap();
+        staged.keep_until(SystemTime::now(), UNUSED, MOST);
+        assert!(names(checker).contains(&LIBRARY.to_string()) && !sys::present(&building));
+        let lock = modules::lock_within(&root.join(format!("{LIBRARY}.lock")), Duration::ZERO).unwrap().unwrap();
+        trim(cache, later, UNUSED, 0);
+        assert!(root.join(LIBRARY).join(RECORD).is_file());
+        drop(lock);
+        trim(cache, later, UNUSED, 0);
+        assert!(!sys::present(&root.join(LIBRARY)));
+
+        // A cache that others can use is not looked into.
+        check(checker, &[LIBRARY], &[], true);
+        fs::set_permissions(cache, fs::Permissions::from_mode(0o750)).unwrap();
+        let whole = tree(cache);
+        trim(cache, later, UNUSED, 0);
+        assert_eq!(tree(cache), whole);
+        fs::set_permissions(cache, fs::Permissions::from_mode(0o700)).unwrap();
+        trim(cache, later, UNUSED, 0);
+        assert_ne!(tree(cache), whole);
+        // Nor is there anything to do without a cache, or in a folder that is none.
+        trim(&cache.join("absent"), later, UNUSED, 0);
+        trim(&checker.join("Verify.olean"), later, UNUSED, 0);
+    }
+
+    #[test]
+    fn a_check_has_its_modules_whatever_is_removed_meanwhile() {
+        let (cache, checker, _) = two_checkers();
+        let (cache, checker) = (cache.path(), checker.as_path());
+        let all = [MODEL, LIBRARY, UPPER];
+        check(checker, &all, &[], true);
+        let root = layers(checker);
+        let later = SystemTime::now() + 31 * DAY;
+        // A check got its modules, and another one removes these layers before Lean reads them.
+        let work = TempDir::new().unwrap();
+        let staged = stage(Some(checker), &cids(&all), work.path(), &mut Log::quiet(), Limit::seconds(5));
+        assert_eq!(staged.sources, all.map(|cid| Source::Kept(module(cid))));
+        trim(cache, later, UNUSED, MOST);
+        assert_eq!(names(checker), [""; 0]);
+        for cid in all {
+            let given = fs::read(work.path().join(format!("Layer_{cid}.olean"))).unwrap();
+            assert_eq!(Some(given), module_of(cid));
+        }
+        // Its answer is no reason to keep them again, and nothing fails.
+        staged.keep();
+        assert_eq!(names(checker), [""; 0]);
+        assert_eq!(check(checker, &all, &[], true), [None, None, None]);
+
+        // A layer that a check has used since the list was made stays, and so does one that was replaced.
+        let listed = stock(cache);
+        assert_eq!(listed.len(), 3);
+        let model = listed.iter().find(|layer| layer.folder == root.join(MODEL)).unwrap();
+        used(&root.join(MODEL), later, Duration::ZERO);
+        assert!(remove(model) == 0 && root.join(MODEL).join(MODULE).is_file());
+        used(&root.join(MODEL), model.used, Duration::ZERO);
+        fs::write(root.join(MODEL).join(MODULE), "a longer module than before, of another check").unwrap();
+        assert!(remove(model) == 0 && root.join(MODEL).join(MODULE).is_file());
+        // A layer whose record is gone is half removed: no check takes it, and the next removal ends that.
+        let upper = listed.iter().find(|layer| layer.folder == root.join(UPPER)).unwrap();
+        fs::remove_file(root.join(UPPER).join(RECORD)).unwrap();
+        assert_eq!(remove(upper), 0);
+        assert_eq!(check(checker, &[MODEL, LIBRARY, UPPER], &[], false), [None, None, None]);
+        used(&root.join(UPPER), SystemTime::now(), 31 * DAY);
+        trim(cache, SystemTime::now(), UNUSED, MOST);
+        assert_eq!(names(checker), [MODEL, LIBRARY]);
+
+        // Many checks at once take, keep and remove the same layers. Each gets a whole module or none.
+        let (taken, replayed) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let (taken, replayed) = (&taken, &replayed);
+        std::thread::scope(|scope| {
+            for thread in 0..6 {
+                scope.spawn(move || {
+                    for round in 0..60 {
+                        let work = TempDir::new().unwrap();
+                        let staged =
+                            stage(Some(checker), &cids(&all), work.path(), &mut Log::quiet(), Limit::seconds(0));
+                        for (cid, source) in all.iter().zip(&staged.sources) {
+                            match source {
+                                Source::Kept(name) => {
+                                    let given = fs::read(work.path().join(format!("{name}.olean"))).unwrap();
+                                    assert_eq!(Some(given), module_of(cid));
+                                    taken.fetch_add(1, Ordering::Relaxed);
+                                }
+                                Source::Replay(Some((_, file))) => {
+                                    fs::write(file, format!("module of {cid}")).unwrap();
+                                    replayed.fetch_add(1, Ordering::Relaxed);
+                                }
+                                Source::Replay(None) => {}
+                            }
+                        }
+                        // Every third check finds everything old, or no room at all.
+                        let (now, most) = match (thread + round) % 3 {
+                            0 => (later, MOST),
+                            1 => (SystemTime::now(), SIZE),
+                            _ => (SystemTime::now(), MOST),
+                        };
+                        staged.keep_until(now, UNUSED, most);
+                    }
+                });
+            }
+        });
+        let (taken, replayed) = (taken.load(Ordering::Relaxed), replayed.load(Ordering::Relaxed));
+        assert!(taken > 0 && replayed > 3, "{taken} taken, {replayed} replayed");
+        // What is left is whole, and a check gets it.
+        let rest = names(checker);
+        assert!(rest.iter().all(|name| all.contains(&&name[..])), "{rest:?}");
+        check(checker, &all, &[], true);
+        assert_eq!(check(checker, &all, &[], true), all.map(module_of));
     }
 
     #[test]

@@ -226,7 +226,9 @@ For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. etho
     page.paragraph(
         "~/.cache/ethotype-lean",
         "Compiled installed modules, and each model in several parts and each library that the kernel has \
-         checked. Proofs and verdicts are checked on each run. Delete the folder to get its space back.",
+         checked. Proofs and verdicts are checked on each run. A kept model or library goes when no check \
+         has used it for 30 days, and the ones used longest ago go when all take more than 4 GB. Delete the \
+         folder to get all of its space back.",
     );
     page.raw(".SH EXAMPLES\n.SS Offline proof");
     page.literal(TUTORIAL.split_once("\n\n").map_or("", |(_, text)| text));

@@ -332,16 +332,18 @@ def main(work):
 
     # The parts below have users of their own, so that they can run side by side.
     users = {name: user(work, name, home, cold) for name, cold in (
-        ("failures", True), ("derived", True), ("open", False), ("off", False), ("forged", False))}
+        ("failures", True), ("derived", True), ("open", False), ("off", False), ("forged", False), ("unused", False))}
     sorry_tool = ("lean-check", plain[0], plain[2], "--library", "sorry.ndjson", "verify", "three.expr", "three.hex", "sorry.pcc")
-    counts = together(
+    *counts, removed = together(
         (damage, home, stack, two_layers, three, files["pass"], cold[0]),
         (failures, work, users["failures"], world, low, top, table, copy, three, files, two_layers, answer_free),
         (without, work, users["open"], users["off"], user(work, "new"), low, sorry, rows, cold, show, shown[2], sorry_tool),
         (forged, work, users["forged"], low, sorry, rows[9], one, files, sorry_tool),
-        (derived, users["derived"], text["other"], copy, table_else, three, files["else"]))
+        (derived, users["derived"], text["other"], copy, table_else, three, files["else"]),
+        (unused, users["unused"], stack, (mixed, world_else), two_layers, one, three, files))
     print(f"{len(rows)} answers are the same with a new cache and with what it left, 3 of them also without one. "
-          f"{sum(counts)} damaged, moved, forged, failed and interrupted layers changed no answer")
+          f"{sum(counts)} damaged, moved, forged, failed and interrupted layers changed no answer. "
+          f"{removed} layers that no check had used for a month were removed")
 
 
 def damage(home, stack, folder, code, proof, answer):
@@ -466,6 +468,45 @@ def forge(home, low, sorry):
     module = (entry / MODULE).read_bytes()
     (entry / RECORD).write_text(f"{sorry.cid} {sha256(module).hexdigest()}\n")
     return entry, module
+
+
+def unused(home, stack, others, two_layers, one, code, files):
+    """The kept layers do not stay for ever. A check that ends with an answer removes those that no check has used
+    for 30 days, also the ones of another model. A check that needs one of them later has its answer all the same:
+    the kernel goes through the text again."""
+    world, low, top = stack
+    everything = {layer.cid for layer in (*stack, *others)}
+
+    def age(days):
+        then = time.time() - days * 24 * 60 * 60
+        for cid in kept(home)[0]:
+            os.utime(layers(home) / cid / RECORD, (then, then))
+
+    def used(layer):
+        return time.time() - (layers(home) / layer.cid / RECORD).stat().st_mtime
+
+    assert kept(home) == (everything, set()), kept(home)
+    modules = {layer.cid: whole(home, layer) for layer in stack}
+    # A day before that, everything stays. The check uses the model and the lower library, and that is noted.
+    age(29)
+    check(home, one, code, files["single"], "PASS")
+    assert kept(home) == (everything, set()), kept(home)
+    assert used(world) < 3600 and used(low) < 3600 and used(top) > 28 * 24 * 3600, [used(layer) for layer in stack]
+    # A day after it, the check still gets the modules that it needs, and they stay. The others go.
+    age(31)
+    check(home, one, code, files["single"], "PASS")
+    assert kept(home) == ({world.cid, low.cid}, set()), kept(home)
+    assert [whole(home, layer) for layer in (world, low)] == [modules[world.cid], modules[low.cid]]
+    # Only the folders of the layers went. Their locks stay, and so does the compiled checker.
+    left = {path.name for path in layers(home).iterdir()}
+    locks = {name for name in left if name.endswith(".lock")}
+    assert left - locks == {world.cid, low.cid} and locks >= {f"{cid}.lock" for cid in everything}, left
+    assert len(list(layers(home).parent.glob("*.olean"))) > 3, list(layers(home).parent.iterdir())
+    # The upper library is checked again and kept like one that never was.
+    check(home, two_layers, code, files["pass"], "PASS")
+    assert kept(home) == ({layer.cid for layer in stack}, set()), kept(home)
+    assert whole(home, low) == modules[low.cid] and whole(home, top) != modules[top.cid]
+    return len(others) + 1
 
 
 def without(work, opened, off, new, low, sorry, rows, cold, show, shown, sorry_tool):

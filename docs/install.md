@@ -59,7 +59,7 @@ Ethotype trusts the certificate authorities that Mozilla trusts, not those of yo
 
 Ethotype [keeps each model in several parts and each library that the kernel has checked](ipfs.md#checked-once-then-kept) in `~/.cache/ethotype-lean`, beside the compiled Lean files of the checker, which take 6 MB. Later checks then take seconds and not a minute. A kept model or library takes about two thirds of the size of its text. For the proof of a real wallet contract that is 5 MB for the model and 62 MB for the library.
 
-Nothing removes these files. Every model and library that you check adds its own, and a version of Ethotype with other Lean files starts a new folder there and leaves the old one. Delete `~/.cache/ethotype-lean` when you want the space back. That is safe at any time: the next check compiles and checks again what it needs. To keep nothing there at all, set `ETHOTYPE_NO_CACHE=1`.
+Ethotype removes a kept model or library that no check has used for 30 days. If all of them together take more than 4 GB, it removes those that were used longest ago until they fit, a library before the model that it rests on. A check does this after its answer, and it [removes nothing but the two files of such a model or library and their folder](ipfs.md#checked-once-then-kept). The next check that needs one of them lets the kernel go through its text again. A version of Ethotype with other Lean files starts a new folder. The compiled Lean files of the old version stay, and what the old version kept goes after its 30 days. Delete `~/.cache/ethotype-lean` when you want all of the space back. That is safe at any time: the next check compiles and checks again what it needs. To keep nothing there at all, set `ETHOTYPE_NO_CACHE=1`.
 
 ## Temporary files
 
