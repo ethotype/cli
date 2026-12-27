@@ -17,7 +17,7 @@ use std::{
     path::Path,
     process::Command,
     sync::Mutex,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const MAX_INDEXES: usize = 32;
@@ -115,14 +115,26 @@ fn keep_with(data: &[u8], kubo: Kubo) -> Result<(String, Option<Error>)> {
 
 /// Read one raw or DAG-CBOR block and check it against its CID.
 pub fn get(key: &str, limit: usize) -> Result<Vec<u8>> {
-    // An indexer that the user has named beside a node can have a proof that nobody else has yet.
-    if use_kubo() && gateway::has_more() {
-        let folder = |codec, limit| gateway::given(key, codec, limit);
-        let found = get_with(key, limit, &folder, None, &|args, data, _| kubo(args, data, 15));
-        return found.or_else(|err| gateway::more(key, limit).ok_or(err)).map_err(ours);
-    }
+    let block = fetch(key, limit)?;
+    gateway::follow(key, &block);
+    Ok(block)
+}
+
+fn fetch(key: &str, limit: usize) -> Result<Vec<u8>> {
     let gateway = |codec, limit| gateway::read(key, codec, limit);
     let folder = |codec, limit| gateway::given(key, codec, limit);
+    // An indexer that the user has named beside a node can have a proof that nobody else has yet. It hears of nothing
+    // but what it lists itself, and only if the node does not have it at hand.
+    if use_kubo() && gateway::is_listed(key) {
+        let codec = if valid(key, Codec::Dag) { Codec::Dag } else { Codec::Raw };
+        if let Some(block) = folder(codec, limit).map_err(ours)? {
+            return Ok(block);
+        }
+        let near = get_with(key, limit, &folder, None, &|args, data, _| kubo(args, data, 3));
+        if let Some(block) = near.ok().or_else(|| gateway::from_lister(key, codec, limit)) {
+            return Ok(block);
+        }
+    }
     get_with(key, limit, &folder, if use_kubo() { None } else { Some(&gateway) }, &kubo).map_err(ours)
 }
 
@@ -191,18 +203,22 @@ pub fn indexes(chosen: Option<&str>, sources: &Sources) -> Result<Vec<String>> {
     Ok(found)
 }
 
-/// What this command has read, or why it could not.
-static READ: Mutex<BTreeMap<String, Result<Listing>>> = Mutex::new(BTreeMap::new());
+/// What this command has read, or when and why it could not.
+static READ: Mutex<BTreeMap<String, (Instant, Result<Listing>)>> = Mutex::new(BTreeMap::new());
+/// A list that could not be read is tried again after this time. The next search of a check comes sooner.
+const AGAIN: Duration = Duration::from_secs(10);
 
 /// Everything that one source lists. A search looks into it on this machine, so nobody learns which rule and contract it
 /// is about. A check with many premises searches often, and still reads each list once.
 pub fn listing(source: &str) -> Result<Listing> {
     let known = || gateway::locked(&READ);
-    if let Some(read) = known().get(source) {
+    if let Some((at, read)) = known().get(source)
+        && (read.is_ok() || at.elapsed() < AGAIN)
+    {
         return read.clone();
     }
     let read = read(source);
-    known().insert(source.into(), read.clone());
+    known().insert(source.into(), (Instant::now(), read.clone()));
     read
 }
 
@@ -242,7 +258,8 @@ fn indexer(address: &str) -> Result<Listing> {
     let folder = cache::directory("indexers");
     let document = indexer_with(folder.as_deref(), &format!("{host}.document"), &ask)?;
     // What it lists, it also has. So a proof is there before any gateway has found it.
-    gateway::also(host);
+    let listed = document.proofs.iter().flat_map(|proof| [Some(&proof.proof), proof.library.as_ref()]);
+    gateway::also(host, listed.flatten().cloned());
     Ok(document.into())
 }
 

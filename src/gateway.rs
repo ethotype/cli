@@ -4,10 +4,10 @@ use crate::{
     cache,
     content::{Codec, cid, valid},
     error::{Error, Result},
-    http, invalid, need, sys,
+    http, invalid, need, property_dag, sys,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::Path,
     sync::{Arc, Mutex, MutexGuard, Once, mpsc},
@@ -146,6 +146,8 @@ impl Memory {
 static BROUGHT: Mutex<BTreeMap<String, Arc<[u8]>>> = Mutex::new(BTreeMap::new());
 /// Services that have the blocks which they list. A gateway may not have found those yet.
 static ALSO: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// What they list, by CID.
+static LISTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 pub fn locked<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(|broken| broken.into_inner())
@@ -163,23 +165,33 @@ pub fn bring(blocks: &[Vec<u8>]) {
     }
 }
 
-/// Ask this host for a block too, after the gateways.
-pub fn also(host: &str) {
+/// Ask this host for a block too, after the gateways. It has these blocks and what they link.
+pub fn also(host: &str, listed: impl Iterator<Item = String>) {
     let mut also = locked(&ALSO);
     if !also.iter().any(|known| known == host) {
         also.push(host.into());
     }
+    locked(&LISTED).extend(listed);
 }
 
-pub fn has_more() -> bool {
-    !locked(&ALSO).is_empty()
+pub fn is_listed(key: &str) -> bool {
+    locked(&LISTED).contains(key)
 }
 
-/// A verified block from one of these hosts alone, without any gateway.
-pub fn more(key: &str, limit: usize) -> Option<Vec<u8>> {
+/// A verified block that one of these hosts lists, without asking any gateway.
+pub fn from_lister(key: &str, codec: Codec, limit: usize) -> Option<Vec<u8>> {
     let (hosts, wanted) = (locked(&ALSO).clone(), key.to_string());
-    let codec = if valid(key, Codec::Dag) { Codec::Dag } else { Codec::Raw };
     race(&hosts, key, HEAD_START, Arc::new(move |host| fetch(host, &wanted, codec, limit)), &|| ()).ok()
+}
+
+/// Whoever lists a library also has what it links.
+pub fn follow(key: &str, block: &[u8]) {
+    if valid(key, Codec::Dag)
+        && is_listed(key)
+        && let Some((below, parts)) = property_dag::library(block)
+    {
+        locked(&LISTED).extend(parts.into_iter().chain([below]));
+    }
 }
 
 static MEMORY: Mutex<Memory> = Mutex::new(Memory(Vec::new()));
@@ -240,8 +252,9 @@ pub fn read(key: &str, codec: Codec, limit: usize) -> Result<Vec<u8>> {
     let folder = sys::setting("BLOCKS");
     let lacking = || lacking(folder.as_deref().map(Path::new), key, limit);
     let ask = || {
-        // Without gateways this is a service that the user has named.
-        let hosts = together(&hosts, &locked(&ALSO));
+        // Without gateways these are services that the user has named. They hear of nothing but what they list.
+        let more = if hosts.is_empty() && !is_listed(key) { vec![] } else { locked(&ALSO).clone() };
+        let hosts = together(&hosts, &more);
         need!(!hosts.is_empty(), "{}", unasked(key, &lacking()));
         let wanted = key.to_string();
         race(&hosts, key, HEAD_START, Arc::new(move |host| fetch(host, &wanted, codec, limit)), &over_limit)

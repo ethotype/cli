@@ -669,7 +669,7 @@ a4626279d82a58250001711220f8ebf0ac8fbb7f6bac8621ea4eb94d8ac840bf839cc45cde53c769
 
 **One encoding.** Every number and every length takes as few bytes as possible. The keys of a map are in order: a shorter one comes before a longer one, and two of the same length are in the order of their bytes. No key is there twice. `true`, `false` and `null` are the only simple values, a floating point number has 64 bits and is finite, and the only tag is 42, for a link. The document is level 0, what a list or a map holds is one level below it, and level 16 is the last one.
 
-**A reader refuses the whole document** if a field is missing or has a wrong type, order, length or spelling. It treats this one as a lookup that failed, so the last document that it has keeps counting. If only a copy is false, that ends its row and no other one.
+**A reader refuses the whole document** if a field is missing or has a wrong type, order, length or spelling. It treats this one as a lookup that failed, so the last document that it has keeps counting. A reader that uses a copy compares it with the block. If only a copy is false, that ends its row and no other one. A check by Ethotype takes these facts from the blocks alone, so a false copy cannot change its answer.
 
 **Unknown keys are ignored,** in the document and in a row, whatever value they have. Whoever writes a new document for the same name keeps them. So a later version can add something, on one condition: it may only add places to look. An old reader has the same verdicts then, or UNKNOWN because it finds less. Whatever can take a verdict away and is not described here needs `pcc-root-v3`, which an old reader refuses.
 

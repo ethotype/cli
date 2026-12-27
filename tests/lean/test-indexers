@@ -8,7 +8,6 @@ is asked in the end: not if a file here or another publisher has a good proof, a
 off, names other places or asks nobody about notices. What it sends is checked like everything else.
 """
 from contextlib import contextmanager
-from hashlib import sha256
 from http.server import ThreadingHTTPServer
 import json
 import os
@@ -27,6 +26,9 @@ from services import Handler, ethereum, named  # noqa: E402
 
 AUTHOR = {
     "ethotype.toml": """
+model = ["Words"]
+library = ["Facts"]
+
 [properties]
 short = "Short.lean"
 
@@ -35,11 +37,14 @@ code = "token.hex"
 proofs = ["Token.lean"]
 """,
     "token.hex": "0x600160020160ff\n",
-    "Short.lean": "def Short (code : ByteArray) : Prop := code.size < 9\n",
+    "Words.lean": "def Words.bytes (code : ByteArray) : Nat := code.size\n",
+    "Short.lean": "import Words\ndef Short (code : ByteArray) : Prop := Words.bytes code < 9\n",
+    "Facts.lean": "theorem Facts.small (n : Nat) (h : n < 8) : n < 9 := Nat.lt_succ_of_lt h\n",
     "Token.lean": """
 import Short
+import Facts
 import Ethotype.Token
-theorem Token.short : Short Token.code := by unfold Short; decide +kernel
+theorem Token.short : Short Token.code := Facts.small _ (by decide +kernel)
 """,
 }
 
@@ -126,12 +131,14 @@ def main():
             # Whoever has published the rule has its blocks.
             assert proof in service.blocks and rule not in service.blocks
 
-            # Somebody has published the rule. The proof is nowhere but at the indexer.
+            library = note["library"]
+            assert library in service.blocks
+
+            # Somebody has published the rule. The proof and its library are nowhere but at the indexer.
             for path in built.iterdir():
-                if path.name != proof:
+                if path.name not in service.blocks:
                     (work / "blocks" / path.name).write_bytes(path.read_bytes())
-            # The document of ethotype.eth always places some model. A check of a file asks for none.
-            place = {"chain": "eip155:1", "from": 0, "model": Link(cid(b"model", DAG))}
+            place = {"chain": "eip155:1", "from": 0, "model": Link(note["model"])}
             home = document_block(indexers=[address], places=[place])
             (work / "blocks" / cid(home, DAG)).write_bytes(home)
             records["ethotype.eth"] = named(cid(home, DAG))
@@ -143,16 +150,19 @@ def main():
                 other.env.update(more)
                 return other
 
+            def loaded():
+                """What the indexer was asked, which is its list and what is on it, and nothing else about the check."""
+                first, *more = service.asked()
+                keys = {line.removeprefix("GET /ipfs/").split("?")[0] for line in more}
+                assert first == "GET /document" and {proof, library} < keys <= set(service.blocks), (first, more)
+
             check = ("check", rule, "token.hex")
             one = wallet("one")
             said = one.run(*check)
             assert said.stdout.startswith("PASS ") and f"proof={proof} " in said.stdout, said
             assert f"Asking {address} for its proofs…" in said.stderr, said
             # One request for everything that the indexer lists. It hears of a proof when that is loaded.
-            asked = service.asked()
-            assert asked[0] == "GET /document" and all(proof in line for line in asked[1:]) and len(asked) > 1, asked
-            contract = sha256(bytes.fromhex(AUTHOR["token.hex"].strip().removeprefix("0x"))).hexdigest()
-            assert not any(rule in line or contract in line for line in asked), asked
+            loaded()
 
             # A new check has the proof, and asks only whether there is a new list.
             said = one.run(*check)
@@ -174,7 +184,8 @@ def main():
                 assert said.stdout.startswith("UNKNOWN ") and "Asking" not in said.stderr and not service.asked(), (name, said)
             # Their own choice of this one counts, also without a gateway.
             said = wallet("own", ETHOTYPE_INDEXES=address, ETHOTYPE_GATEWAYS="none").run(*check)
-            assert said.stdout.startswith("PASS ") and service.asked()[0] == "GET /document", said
+            assert said.stdout.startswith("PASS "), said
+            loaded()
 
             # With a node of one's own nobody else is asked, but the indexer that the user names, also for the proof itself.
             # This node has nothing.
@@ -186,8 +197,7 @@ def main():
             assert said.stdout.startswith("UNKNOWN ") and "Asking" not in said.stderr and not service.asked(), said
             said = wallet("node-own", ETHOTYPE_INDEXES=address, **node).run(*check)
             assert said.stdout.startswith("PASS ") and f"proof={proof} " in said.stdout, said
-            asked = service.asked()
-            assert asked[0] == "GET /document" and all(proof in line for line in asked[1:]) and len(asked) > 1, asked
+            loaded()
 
             # A good proof in this folder is enough.
             said = author.run("check", "short", "token.hex")

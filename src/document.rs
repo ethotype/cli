@@ -14,7 +14,7 @@ use crate::{
     index::is_digest,
     invalid, limits, need,
     notices::{self, List, Notice, utc},
-    property_dag::{self, Get},
+    property_dag::Get,
 };
 use std::{
     cmp::Reverse,
@@ -735,12 +735,13 @@ impl Page {
     }
 }
 
+#[cfg(test)]
 impl Rule {
-    /// Compare the copy with the block of the rule itself. A false copy ends this row and no other one.
+    /// Compare the copy with the block of the rule itself. A check reads the model from that block and never from here.
     pub fn agrees(&self, block: &[u8]) -> Result {
         let Self { name, rule, model, .. } = self;
         need!(cid(block, Codec::Dag) == *rule, "This is not the block of the rule {rule}");
-        let (linked, _) = property_dag::links(block)?;
+        let (linked, _) = crate::property_dag::links(block)?;
         need!(
             linked == *model,
             "The document of the publisher contradicts the rule {name}. The rule is on the model {linked} and not on {model}"
@@ -775,7 +776,8 @@ impl Proof {
         Ok(row)
     }
 
-    /// Compare the copies with the first line of the proof itself. A false copy ends this row and no other one.
+    /// Compare the copies with the first line of the proof itself. A check reads these facts there and never from here.
+    #[cfg(test)]
     pub fn agrees(&self, block: &[u8]) -> Result {
         let proof = &self.proof;
         need!(cid(block, Codec::Raw) == *proof, "This is not the block of the proof {proof}");

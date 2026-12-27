@@ -20,6 +20,8 @@ use std::{
 
 /// As many proofs as four documents list about the same rule and contract.
 const MAX_OFFERS: usize = 4 * document::TRIES;
+/// Proofs of one premise. They multiply with those of the others.
+const MAX_PREMISE: usize = 4;
 const MAX_STEPS: usize = 256;
 pub const MAX_REPLAYS: usize = 4;
 
@@ -103,14 +105,16 @@ impl Search<'_> {
                 let header = composition::unpack(block).and_then(|raw| Header::read(&raw, prop, code));
                 header.is_ok_and(|header| header.claim == Claim::Pass)
             };
+            let mut fetched = 0;
             offers(self.world, prop, code, None, &mut |block| {
+                fetched += 1;
                 if usable(&block) && !own.contains(&block) {
                     blocks.push(block);
                 }
-                Ok(blocks.len() < MAX_OFFERS)
+                Ok(blocks.len() < MAX_PREMISE && fetched < MAX_OFFERS)
             })?;
         } else {
-            blocks.extend(self.world.saved(prop, code).into_iter().take(MAX_OFFERS).map(|(_, block)| block));
+            blocks.extend(self.world.saved(prop, code).into_iter().take(MAX_PREMISE).map(|(_, block)| block));
         }
         Ok(self.cache.entry(key).or_insert(Rc::new(blocks)).clone())
     }
@@ -458,7 +462,7 @@ mod tests {
             offer(&mut world, "root", PROXY, &[], &index.to_string());
         }
         assert_eq!(candidates(&world, &[PROXY], 99).len(), MAX_REPLAYS);
-        assert_eq!(world.called("get"), 1 + MAX_OFFERS);
+        assert_eq!(world.called("get"), 1 + MAX_PREMISE);
         // A provider of many proofs without an end.
         for index in 0..MAX_STEPS + 50 {
             offer(&mut world, "target", IMPL, &[], &index.to_string());
@@ -472,12 +476,31 @@ mod tests {
         let mut world = world();
         // One that holds under a condition answers no premise.
         offer(&mut world, "target", PROXY, &["0:root"], "");
-        for index in 0..2 * MAX_OFFERS {
+        for index in 0..MAX_OFFERS - 1 {
             let conditional = proof_of(&key("root"), PROXY, &Header::new(Claim::If), &index.to_string());
             world.offer(&key("root"), PROXY, &conditional);
         }
         let good = offer(&mut world, "root", PROXY, &[], "");
         assert_eq!(candidates(&world, &[PROXY], 1)[0][0].0, good);
+        // Whoever lists them without an end does not keep a check busy.
+        offer(&mut world, "target", IMPL, &["0:right"], "");
+        world.calls.take();
+        for index in 0..2 * MAX_OFFERS {
+            let conditional = proof_of(&key("right"), IMPL, &Header::new(Claim::If), &index.to_string());
+            world.offer(&key("right"), IMPL, &conditional);
+        }
+        assert!(candidates(&world, &[IMPL], 1).is_empty());
+        assert_eq!(world.called("get"), 1 + MAX_OFFERS);
+
+        // Many proofs of two premises that Lean refuses leave room for one that needs none.
+        let mut world = super::tests::world();
+        offer(&mut world, "target", PROXY, &["0:root", "0:right"], "");
+        for index in 0..MAX_OFFERS {
+            offer(&mut world, "root", PROXY, &[], &index.to_string());
+            offer(&mut world, "right", PROXY, &[], &index.to_string());
+        }
+        let direct = offer(&mut world, "target", PROXY, &[], "direct");
+        assert_eq!(candidates(&world, &[PROXY], usize::MAX).last().unwrap(), &[(direct, vec![0])]);
 
         // A rule about two contracts, whose search has a budget. Later searches meet the same proofs before the new one.
         let rule = Rule::plain("pcc-rule-v1\ni code:storage:0\n");

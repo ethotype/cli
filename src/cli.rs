@@ -822,7 +822,7 @@ impl Plan<'_> {
             return Ok(key);
         };
         if let Some(folder) = world.pending() {
-            pending::add(&folder, domain, self.present.as_deref(), &key);
+            pending::add(&folder, domain, self.present.as_deref(), self.base.as_deref(), &key);
         }
         let present = self.present.as_deref();
         if present == Some(&key) {
@@ -2738,27 +2738,27 @@ mod tests {
                 "{err}"
             );
             assert!(err.contains(&format!("Compared with {first}:\n")), "{err}");
-            let has = |key: &str, name: &str| sent(&world, key).rules.iter().any(|rule| rule.name == name);
-            assert!(has(&second, "a") && has(&second, "b"));
-            // The same thing again, whichever of them the domain names in the meantime.
+            let has = |world: &Fake, key: &str, name: &str| sent(world, key).rules.iter().any(|rule| rule.name == name);
+            assert!(has(&world, &second, "a") && has(&world, &second, "b"));
+            // The same thing again, whichever of them the domain names in the meantime. DNS can show the first one late.
             assert_eq!(publish(&world, &project, domain, &[]).0, second);
+            world.domains.insert(domain.into(), first.clone());
+            let (again, err) = publish(&world, &project, domain, &[]);
+            assert!(again == second && err.contains(&format!("Starting from {second}, which")), "{err}");
+            match &present {
+                Some(key) => world.domains.insert(domain.into(), key.clone()),
+                None => world.domains.remove(domain),
+            };
             // The user can start from what the domain names, or from nothing.
             let named = present.clone().unwrap_or("none".into());
             let (other, err) = publish(&world, &project, domain, &["--on", &named]);
-            assert!(!err.contains("Starting from") && !has(&other, "b"), "{err}");
+            assert!(!err.contains("Starting from") && !has(&world, &other, "b"), "{err}");
             assert_eq!(sent(&world, &other).replaced.is_empty(), present.is_none());
-            // Now that one is the last. DNS can show any of the others first, and nothing of the last one gets lost.
-            for key in [&first, &second] {
-                world.domains.insert(domain.into(), key.clone());
-                let (_, err) = publish(&world, &project, domain, &[]);
-                assert!(err.contains(&format!("Starting from {other}, which")) && !err.contains("WARNING"), "{err}");
-            }
-            // A domain that names one from somewhere else was changed there.
-            let foreign = Document { rules: rows(&[("theirs", term())]), ..Document::default() };
-            let foreign = world.block(&foreign.raw().unwrap(), Codec::Dag);
-            world.domains.insert(domain.into(), foreign.clone());
+            // Now that one is the last, and it is not built on the second one. A domain that names the second one can have a
+            // warning that this one lacks, so the new document starts from there.
+            world.domains.insert(domain.into(), second.clone());
             let (_, err) = publish(&world, &choice, domain, &[]);
-            let warning = format!("WARNING {domain} names {foreign}, and that is not what you have published");
+            let warning = format!("WARNING {domain} names {second}, and that is not what you have published");
             assert!(err.contains(&warning) && err.contains(&format!("add --on {other}\n")), "{err}");
             // As soon as the domain names the last one, nothing is pending.
             let (last, _) = publish(&world, &project, domain, &[]);

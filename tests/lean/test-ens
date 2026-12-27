@@ -289,7 +289,7 @@ def main():
             memory = work / "home/cache/ethotype/documents"
             kept = memory / "document.eth.document"
             assert memory.stat().st_mode & 0o777 == 0o700
-            assert json.loads(kept.read_bytes()) == {"documents": [new], "present": present}, kept.read_bytes()
+            assert json.loads(kept.read_bytes()) == {"documents": [present, new], "present": present}, kept.read_bytes()
             keep((work / "node" / new).read_bytes(), DAG)
             more = ("catalog", "more.toml", "--domain", "document.eth")
             another = {"old": "lean:4.0.0", "kind": "outdated", "reason": "Another one."}
