@@ -28,7 +28,7 @@ Ethotype requests [raw IPFS blocks](https://docs.ipfs.tech/reference/http/gatewa
 
 Gateway operators can see your IP address and requested identifiers. Configure up to four comma-separated HTTPS origins with `ETHOTYPE_GATEWAYS` to replace the defaults, or `none` to [ask no gateway](#blocks-from-a-folder). Each origin must serve `/ipfs/<cid>?format=raw` directly. Ethotype keeps up to 64 MiB of downloaded blocks in `$XDG_CACHE_HOME/ethotype/blocks`, normally `~/.cache/ethotype/blocks`, and checks each one against its CID again before use. What a domain names is looked up each time. The folder shows which rules and proofs you looked at. You can delete it at any time, or set `ETHOTYPE_NO_CACHE=1` to disable reuse.
 
-For local or private data, set `IPFS_PATH` to the Kubo repository before running Ethotype. This setting and `LIBP2P_FORCE_PNET=1` disable all gateway requests, including fallback on a miss, and those to the indexers of `ethotype.eth`. They leave the block folder unused. Publishing always uses the node you configure this way. Both settings are about IPFS alone. A check still asks [Ethereum services](install.md#online-checks) for the notices of `ethotype.eth`, unless you set `ETHOTYPE_NOTICES`. They are public ones unless `ENS_RPC_URL` names yours, also if `ETH_RPC_URL` does.
+For local or private data, set `IPFS_PATH` to the Kubo repository before running Ethotype. This setting and `LIBP2P_FORCE_PNET=1` disable all gateway requests, including fallback on a miss, and those to the indexers of `ethotype.eth`. They leave the folder of downloaded blocks unused. Publishing always uses the node you configure this way. Both settings are about IPFS alone. A check still asks [Ethereum services](install.md#online-checks) for the notices of `ethotype.eth`, unless you set `ETHOTYPE_NOTICES`. They are public ones unless `ENS_RPC_URL` names yours, also if `ETH_RPC_URL` does.
 
 ## Blocks from a folder
 
@@ -218,7 +218,7 @@ A model of the whole EVM is large. It is one text in up to sixteen parts, cut [i
 
 A proof about a real contract in a model of the whole EVM needs many theorems that no rule mentions. A proof table is too small for them, and the model is not their place: the model says what a rule means, so every line of it wants a reader. A [library](format.md#libraries) holds them. It is more text of the same kind, with theorems and the definitions that only proofs use, and a proof names it by its CID. It rests on the model or on another library. A proof can need up to four libraries, one on the other.
 
-The wallet fetches the libraries like the blocks of a model, from [a folder that it is given](#blocks-from-a-folder), the gateways, its block folder or Kubo. A [saved copy](saving.md) of a rule does not hold them.
+The wallet fetches the libraries like the blocks of a model, from [a folder that it is given](#blocks-from-a-folder), its folder of downloaded blocks, the gateways or Kubo. A [saved copy](saving.md) of a rule does not hold them.
 
 A library cannot change a question. The checker fixes the rule and the statement about the contract on the model alone, before it reads any library. A library declares only names that are new. The kernel checks each of its declarations, and the checker reads everything that a proof uses, down to the axioms. [The format](format.md#how-a-check-works) has the whole order of work.
 
