@@ -25,7 +25,7 @@ ethotype check wallet.winterlock.app/expected-safe-implementation 0x4f29aA4c299e
 
 The last command asks about one Safe account on Ethereum mainnet: does it run the implementation that you expect? The expected address goes in `--input`, here the released Safe 1.4.1. Ethotype reads the account from the chain, finds the proof and checks it. The answer is PASS while the account points at that implementation. [More about this example](examples/safe/README.md)
 
-For a contract that is not on a chain, give a file with its runtime bytecode as hex in place of the address. Set `ETH_RPC_URL` to use your own node or another chain, and [`ENS_RPC_URL`](docs/install.md#online-checks) to look up names with your own node. Add `--json` for scripts.
+For a contract that is not on a chain, give a file with its runtime bytecode as hex in place of the address. Set `ETH_RPC_URL` to use your own node or another chain. There the answer can be UNKNOWN, because the [model of a rule describes certain chains](docs/notices.md#when-a-notice-speaks-against-a-check). Set [`ENS_RPC_URL`](docs/install.md#online-checks) to look up names with your own node. Add `--json` for scripts.
 
 | Verdict | Meaning | Exit code |
 |---|---|---|

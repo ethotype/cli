@@ -3,7 +3,7 @@
 Lean checks a proof against the model that the rule links. Nothing checks that the model describes Ethereum correctly, and a published model cannot be corrected, because its CID follows from its content. Two things can make a correct proof say something untrue:
 
 - The model is found wrong.
-- The model, or the rules on it, describe a chain only up to some fork. After the next fork a contract can run in another way than they say.
+- The model, or the rules on it, describe a chain only up to some fork. After the next fork a contract can run in another way than they say. Another chain can differ from the start.
 
 So a publisher can say this in a list of notices. A check reads the lists and answers UNKNOWN where a notice speaks against the model of its rule. **A notice can only take a verdict away.** It never makes a PASS or a FAIL, never chooses a proof and never changes what a rule means.
 
@@ -56,9 +56,11 @@ A list maps the CID of a model to notices. Only the notices under the CID of the
 | Kind | Says | Speaks against |
 |---|---|---|
 | `wrong` | The model is wrong. | Every check of a rule on this model, of an address or of a file. |
-| `covers` | The model describes the chain with the number `chain` only before the Unix time `until`. | A check of a deployed address, if the service answers `eth_chainId` with `chain` and the block that the check read has a `timestamp` of `until` or later. |
+| `covers` | The model describes the chain with the number `chain`, only before the Unix time `until`, and no chain that no such notice names. | A check of a deployed address on that chain, if the block that the check read has a `timestamp` of `until` or later. Also a check on a chain that no `covers` notice about this model names. |
 
-A `covers` notice says nothing about a check on another chain, and nothing about a check of a runtime file, which reads no chain. One second before `until` it has no effect on any check, and the check does not even ask which chain this is. From `until` on, what cannot be found out counts against the model: if the service does not say which chain it serves, or the block has no time, the answer is UNKNOWN.
+So the first `covers` notice about a model limits it to the chains that are named. The notices of all lists that a check reads count together: if one of them names chain 1 and another one chain 10, the model describes both. A testnet and a local chain need a notice too. For your own tests on such a chain, [accept the model](#accept-a-model-in-spite-of-a-notice). Without any `covers` notice about a model, nobody has said which chains it describes, and a check does not hold that against it.
+
+The number of the chain is what the service answers to `eth_chainId`. A `covers` notice says nothing about a check of a runtime file, which reads no chain. What cannot be found out counts against the model: if the service does not say which chain it serves, or the block has no time, the answer is UNKNOWN.
 
 The time is the time of the block that the check read, not the time of your clock. A publisher who wants to warn earlier writes an earlier time.
 

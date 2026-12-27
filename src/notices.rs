@@ -76,7 +76,8 @@ const TURN: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 250 }
 pub enum Notice {
     /// The model is known to be wrong.
     Wrong { reason: String },
-    /// The model describes the chain with this number only before this Unix time.
+    /// The model describes the chain with this number, only before this Unix time. It describes no chain that no
+    /// notice of this kind names.
     Covers { chain: u64, until: u64, reason: String },
     /// A notice that this version cannot read: a kind from a later version, or a known kind with other fields. It
     /// counts against the model. `whole` is the notice as it was published, so that the list keeps its bytes.
@@ -165,21 +166,29 @@ impl Notice {
     }
 
     /// Whether the notice speaks against a check that read this chain at a block of this time. `chain` gives None
-    /// for a runtime file, which reads no chain. The answer is a sentence about this check to add to the notice,
-    /// and None if the notice does not speak against it. What cannot be found out counts against the model, if the
-    /// answer depends on it: a block before the time of the notice is described, whatever its chain is.
-    fn against<'a>(&self, chain: &dyn Fn() -> Option<&'a Result<U256>>, time: Option<u64>) -> Option<String> {
+    /// for a runtime file, which reads no chain. `named` are the chains that all notices about the model name. The
+    /// answer is a sentence about this check to add to the notice, and None if the notice does not speak against it.
+    /// What cannot be found out counts against the model.
+    fn against<'a>(
+        &self,
+        named: &[u64],
+        chain: &dyn Fn() -> Option<&'a Result<U256>>,
+        time: Option<u64>,
+    ) -> Option<String> {
         let Self::Covers { chain: covered, until, .. } = self else { return Some(String::new()) };
-        if time.is_some_and(|time| time < *until) {
-            return None;
+        let read = match chain()? {
+            Err(err) => return Some(format!(" Which chain this check read could not be found out. {err}")),
+            Ok(read) => read,
+        };
+        if *read != U256::from(*covered) {
+            // The notice about that chain decides, if there is one.
+            return (!named.iter().any(|chain| *read == U256::from(*chain)))
+                .then(|| format!(" This check read chain {read}, and no notice says that the model describes it."));
         }
-        match chain()? {
-            Err(err) => Some(format!(" Which chain this check read could not be found out. {err}")),
-            Ok(read) if *read != U256::from(*covered) => None,
-            Ok(_) => Some(match time {
-                Some(time) => format!(" This block has the time {}.", utc(time)),
-                None => " The service did not say which time this block has.".into(),
-            }),
+        match time {
+            Some(time) if time < *until => None,
+            Some(time) => Some(format!(" This block has the time {}.", utc(time))),
+            None => Some(" The service did not say which time this block has.".into()),
         }
     }
 }
@@ -847,13 +856,17 @@ impl Scope<'_> {
             *report = (!unread.is_empty()).then(|| Report { model, unread, ..Report::default() });
             return Ok(Effect::Stands);
         }
-        // Asked once, and only for a notice whose time has come. A runtime file is of no chain.
+        let named: Vec<u64> = found
+            .iter()
+            .filter_map(|(_, notice)| if let Notice::Covers { chain, .. } = notice { Some(*chain) } else { None })
+            .collect();
+        // Asked once, and only for a notice about a chain. A runtime file is of no chain.
         let read = OnceCell::new();
         let chain = || snapshot.address.as_ref().map(|_| read.get_or_init(|| world.observe(snapshot, "chainid")));
         let accepted = self.watch.accepted.contains(&model);
         let (mut notices, mut against) = (vec![], vec![]);
         for (source, notice) in found {
-            let said = notice.against(&chain, snapshot.time);
+            let said = notice.against(&named, &chain, snapshot.time);
             let text = format!("{source}: {}{}", notice.text(), said.as_deref().unwrap_or_default());
             let line = match &said {
                 Some(_) if !accepted => {
@@ -1018,7 +1031,7 @@ mod tests {
             // It speaks against every check, also one of a runtime file or of another chain.
             let other = Ok(U256::from(5));
             for (chain, time) in [(None, None), (Some(&other), Some(0)), (Some(&Ok(U256::from(1))), Some(0))] {
-                assert_eq!(unread.against(&|| chain, time).as_deref(), Some(""));
+                assert_eq!(unread.against(&[1], &|| chain, time).as_deref(), Some(""));
             }
             let text = unread.text();
             assert!(text.contains("Update Ethotype") && text.chars().all(content::printable), "{text}");
@@ -1032,7 +1045,7 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_about_a_chain_counts_from_its_time() {
+    fn a_notice_about_a_chain_counts_from_its_time_and_on_chains_that_nobody_names() {
         let (mainnet, base) = (Ok(U256::from(1)), Ok(U256::from(8453)));
         let failed = Err(invalid!("eth_chainId failed"));
         let notice = covers(AMSTERDAM);
@@ -1043,27 +1056,33 @@ mod tests {
             (Some(&mainnet), Some(AMSTERDAM), true),
             (Some(&mainnet), Some(AMSTERDAM + 1), true),
             (Some(&mainnet), Some(u64::MAX), true),
-            // Another chain has its own forks. A runtime file is of no chain.
-            (Some(&base), Some(AMSTERDAM), false),
-            (Some(&base), None, false),
+            // Nobody says that the model describes another chain, at any time. A runtime file is of no chain.
+            (Some(&base), Some(0), true),
+            (Some(&base), Some(AMSTERDAM), true),
+            (Some(&base), None, true),
             (None, None, false),
             (None, Some(AMSTERDAM), false),
             // What cannot be found out counts against the model.
             (Some(&mainnet), None, true),
             (Some(&failed), Some(AMSTERDAM), true),
             (Some(&failed), None, true),
-            // Before the time it makes no difference which chain this is.
-            (Some(&failed), Some(AMSTERDAM - 1), false),
+            (Some(&failed), Some(AMSTERDAM - 1), true),
         ] {
-            assert_eq!(notice.against(&|| chain, time).is_some(), against, "{chain:?} {time:?}");
+            assert_eq!(notice.against(&[1], &|| chain, time).is_some(), against, "{chain:?} {time:?}");
             // A model that is wrong is wrong everywhere.
-            assert_eq!(wrong().against(&|| chain, time).as_deref(), Some(""));
+            assert_eq!(wrong().against(&[1], &|| chain, time).as_deref(), Some(""));
         }
-        // Nobody is asked for the chain then, and never for a model that is wrong.
-        assert_eq!(notice.against(&|| panic!("asked"), Some(AMSTERDAM - 1)), None);
-        assert!(wrong().against(&|| panic!("asked"), None).is_some());
-        let said = notice.against(&|| Some(&mainnet), Some(AMSTERDAM + 11)).unwrap();
+        // Another notice names that chain, so it decides about it, and this one has nothing to say.
+        for time in [None, Some(0), Some(AMSTERDAM)] {
+            assert_eq!(notice.against(&[1, 8453], &|| Some(&base), time), None);
+            assert!(notice.against(&[1, 5], &|| Some(&base), time).is_some());
+        }
+        // Nobody is asked for the chain because of a model that is wrong.
+        assert!(wrong().against(&[], &|| panic!("asked"), None).is_some());
+        let said = notice.against(&[1], &|| Some(&mainnet), Some(AMSTERDAM + 11)).unwrap();
         assert_eq!(said, " This block has the time 2027-01-26T00:00:11Z.");
+        let said = notice.against(&[1], &|| Some(&base), Some(0)).unwrap();
+        assert_eq!(said, " This check read chain 8453, and no notice says that the model describes it.");
         assert_eq!(
             notice.text(),
             "The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM."
@@ -1970,13 +1989,21 @@ mod tests {
                 (Some(1), Some(999), None),
                 (Some(1), Some(1000), Some(" This block has the time 1970-01-01T00:16:40Z.")),
                 (Some(1), Some(1001), Some(" This block has the time 1970-01-01T00:16:41Z.")),
-                // Another chain has its own forks.
-                (Some(8453), Some(1001), None),
+                // Nobody says that the model describes another chain, before the time or after it.
+                (
+                    Some(8453),
+                    Some(1001),
+                    Some(" This check read chain 8453, and no notice says that the model describes it."),
+                ),
+                (
+                    Some(8453),
+                    Some(0),
+                    Some(" This check read chain 8453, and no notice says that the model describes it."),
+                ),
                 // What the service does not say counts against the model.
                 (Some(1), None, Some(" The service did not say which time this block has.")),
                 (None, Some(1000), Some(" Which chain this check read could not be found out. Cannot observe chainid")),
-                // Unless the answer does not depend on it. A service that fails then takes no verdict away.
-                (None, Some(999), None),
+                (None, Some(999), Some(" Which chain this check read could not be found out. Cannot observe chainid")),
             ] {
                 on_chain(&mut world, chain, time);
                 world.calls.take();
@@ -1990,8 +2017,6 @@ mod tests {
                             err.lines().last(),
                             Some(&*format!("Notice from {notice} It does not speak against this check."))
                         );
-                        // Before the time of a notice the check asks the service for nothing more than without it.
-                        assert!(time >= Some(1000) || world.called("observe") == 0);
                         continue;
                     };
                     let expected = format!(
@@ -2087,13 +2112,14 @@ mod tests {
             Empty,
             Wrong,
             Covers,
+            Elsewhere,
             Later,
             Broken,
             Absent,
             Other,
         }
 
-        const STATES: [State; 12] = [
+        const STATES: [State; 13] = [
             State::Offline,
             State::Silent,
             State::NoRecord,
@@ -2102,6 +2128,7 @@ mod tests {
             State::Empty,
             State::Wrong,
             State::Covers,
+            State::Elsewhere,
             State::Later,
             State::Broken,
             State::Absent,
@@ -2116,6 +2143,10 @@ mod tests {
                     State::Empty => world.block(&List::default().raw(), Codec::Raw),
                     State::Wrong => listed(world, &model(), vec![wrong()]),
                     State::Covers => listed(world, &model(), vec![covers(1000)]),
+                    State::Elsewhere => {
+                        let notice = Notice::Covers { chain: 5, until: LAST_TIME, reason: "Chain 5.".into() };
+                        listed(world, &model(), vec![notice])
+                    }
                     State::Later => world.block(json::canonical(&later).as_bytes(), Codec::Raw),
                     State::Broken => world.block(b"PASS source=runtime proof=x", Codec::Raw),
                     State::Absent => cid(b"nobody has this block", Codec::Raw),
@@ -2139,11 +2170,13 @@ mod tests {
                 }
             }
 
-            /// Whether a source in this state speaks against a check of a block with this time, or of a file.
-            fn against(self, time: Option<u64>) -> bool {
+            /// Whether a source in this state speaks against a check of a block of chain 1 with this time, or of a
+            /// file, beside a source in another state.
+            fn against(self, beside: State, time: Option<u64>) -> bool {
                 match self {
                     State::Wrong | State::Later => true,
                     State::Covers => time.is_some_and(|time| time >= 1000),
+                    State::Elsewhere => time.is_some() && beside != State::Covers,
                     _ => false,
                 }
             }
@@ -2235,7 +2268,7 @@ mod tests {
                         }
                         on_chain(&mut world, Some(1), time.or(Some(5000)));
                         let accepted = option.get(1) == Some(&ours.as_str());
-                        let spoken = of_domain.against(time) || of_default.against(time);
+                        let spoken = of_domain.against(of_default, time) || of_default.against(of_domain, time);
                         let rule = format!("{DOMAIN}/rule");
                         let args = [&["check", &rule, target][..], option, &["--json"][..usize::from(round % 3 == 1)]]
                             .concat();
@@ -2258,8 +2291,9 @@ mod tests {
                     let accepted = option.get(1) == Some(&ours.as_str());
                     let args =
                         [&["check", &prop, target][..], option, &["--json"][..usize::from(round % 3 == 1)]].concat();
-                    let stands = accepted && state.against(time) && verdict != Unknown;
-                    compare(&mut world, verdict, &args, round % 3, state.against(time) && !accepted, stands);
+                    let spoken = state.against(State::Empty, time);
+                    let stands = accepted && spoken && verdict != Unknown;
+                    compare(&mut world, verdict, &args, round % 3, spoken && !accepted, stands);
                 }
             }
             assert!(round > 3000);

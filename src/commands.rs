@@ -433,8 +433,8 @@ pub static COMMANDS: [Command; 16] = [
             "Read a TOML file with one [[notices]] table for each notice, pin the list and a root that names it \
              on IPFS and print the CID of the root. A notice names a model by its CID, which ethotype show prints as Definitions, a \
              kind and a reason of one line. The kind wrong says that the model is wrong. The kind covers \
-             says that the model describes the chain with the number chain only before the Unix time \
-             until. A check that reads the list answers UNKNOWN where a notice speaks against the model \
+             says that the model describes the chain with the number chain, only before the Unix time \
+             until, and no chain that no such notice names. A check that reads the list answers UNKNOWN where a notice speaks against the model \
              of its rule. A notice never makes a PASS or a FAIL. A new list replaces the earlier one, \
              so keep every notice that still holds. Write notices = [] to withdraw all. ",
             domain!(),

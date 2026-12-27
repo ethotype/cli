@@ -214,6 +214,11 @@ def run_flow():
         passes(lab.wallet("check", first, addr)[0].removeprefix("exit ").removesuffix(f" property={prop}"))
         out, _ = lab.wallet("check", f"{key}/exit", addr, status=2)
         assert out == f"UNKNOWN block={block} {reason.replace(DOMAIN, key)}", out
+        # A list that names only another chain says that the model does not describe this one, whatever the time is.
+        alone, _ = lab.publish(elsewhere)
+        out, _ = lab.wallet("check", prop, addr, status=2, ETHOTYPE_NOTICES=alone)
+        assert f" This check read chain {chain}, and no notice says that the model describes it. To let" in out, out
+        passes(lab.wallet("check", prop, addr, "--accept-model", model, ETHOTYPE_NOTICES=alone)[0].rsplit(" ", 1)[0])
         # Whoever publishes other rules for the domain keeps its notices.
         new, changed = publish_rule(flow.community, "0", domain=DOMAIN)
         assert new != prop and lab.root(changed)["notices"] == lab.root(key)["notices"]
