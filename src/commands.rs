@@ -15,12 +15,18 @@ const COLUMN: usize = 23;
 
 macro_rules! property {
     () => {
-        "DOMAIN/NAME, CATALOG_CID/NAME, a property CID or a local name"
+        "DOMAIN/NAME, ROOT_CID/NAME, a property CID or a local name"
     };
 }
 macro_rules! exits {
     () => {
         "PASS 0 means proved. FAIL 1 means refuted. UNKNOWN 2 means no verdict. Usage errors exit 64."
+    };
+}
+macro_rules! domain {
+    () => {
+        "With --domain, read the present root of the domain first, keep in it what this command does not publish, and \
+         print the one record that names the new root. You set the record yourself. "
     };
 }
 macro_rules! publisher {
@@ -154,6 +160,8 @@ static ROOT: Command = Command {
 
 const PROPERTY: Arg = place("PROPERTY", property!());
 const TRACKED: Arg = place("DOMAIN/NAME", "Published property name");
+const DOMAIN: Arg = option("--domain", "DOMAIN", "Keep what else the domain publishes, and print its new record");
+const FIRST: Arg = flag("--first", "The domain has no record yet. Only needed if nothing proves that");
 const REVIEWED: Arg = option("--expect", "CID", "Require the reviewed property CID");
 
 pub static COMMANDS: [Command; 16] = [
@@ -168,14 +176,14 @@ pub static COMMANDS: [Command; 16] = [
     },
     Command {
         name: "list",
-        summary: "Find catalogs, fetched copies and local names",
-        usage: &["[DOMAIN_OR_CID | --all] [--json]"],
-        about: "Outside a project, browse the catalogs that you have read and your fetched copies offline. \
+        summary: "Find published rules, fetched copies and local names",
+        usage: &["[SOURCE | --all] [--json]"],
+        about: "Outside a project, browse the rules that you have read about and your fetched copies offline. \
                 Inside a project or fetched directory, list local names. \
-                Supply a domain or catalog CID to read it via HTTPS, or through your own IPFS node if IPFS_PATH is \
-                set. A listing alone does not download the rules.",
+                Supply a domain or the CID of a root to read its rules via HTTPS, or through your own IPFS node if \
+                IPFS_PATH is set. A listing alone does not download the rules.",
         args: &[
-            place("DOMAIN_OR_CID", "Refresh one catalog online").optional().exclusive(),
+            place("SOURCE", "DOMAIN or ROOT_CID, to read its rules online").optional().exclusive(),
             flag("--all", "Show the offline overview anywhere").exclusive(),
             flag("--json", "Print the selected view as JSON"),
         ],
@@ -188,7 +196,7 @@ pub static COMMANDS: [Command; 16] = [
         usage: &["[-h] [--print NAME] PROPERTY"],
         about: "Check and print the Lean expression, public inputs and property CID. \
                 Domain names use the network. A built or fetched short name works offline. \
-                A domain or catalog CID alone lists its rules. Definitions is the CID of the \
+                A domain or the CID of a root alone lists its rules. Definitions is the CID of the \
                 model of the rule. A line that starts with Notice is what a publisher says \
                 against this model. See ethotype help check.",
         args: &[
@@ -203,7 +211,7 @@ pub static COMMANDS: [Command; 16] = [
         name: "id",
         summary: "Print a property content identifier (CID)",
         usage: &["[-h] PROPERTY"],
-        about: "Print the property CID on stdout. A domain lookup reads the current catalog. \
+        about: "Print the property CID on stdout. A domain lookup reads the current rules. \
                 Inside a project, use a short name to identify the local version.",
         args: &[PROPERTY],
         examples: "ethotype id winterlock.app/right-to-exit\nethotype id right-to-exit",
@@ -235,28 +243,27 @@ pub static COMMANDS: [Command; 16] = [
         usage: &[
             "PROPERTY TARGET [OPTIONS] [--json]",
             "PROPERTY ADDRESS --also ADDRESS [OPTIONS]",
-            "CATALOG TARGET [--input NAME=VALUE]...
+            "RULES TARGET [--input NAME=VALUE]...
                       [--accept-model CID]...",
         ],
         about: concat!(
             "Check a contract on Ethereum mainnet or a file with its runtime bytecode. Proofs in this directory \
-             are tried first, then those that the catalog's proof indexes list. Set ETHOTYPE_INDEXES to \
-             search your own list of index CIDs or IPNS names before them. A rule given as a CID alone has \
-             no catalog. Then Ethotype looks in the indexes of the catalogs that you have read. Set \
+             are tried first, then those in the indexes that the publisher of the rule names. Set \
+             ETHOTYPE_INDEXES to search your own list of index CIDs or IPNS names before them. A rule given as a \
+             CID alone has no publisher. Then Ethotype looks in all indexes that it has read about. Set \
              ETH_RPC_URL to use your own RPC endpoint or another chain. Rules that read storage need an address. \
-             A proof holds in the model of its rule. The domain of the catalog and winterlock.app can publish \
+             A proof holds in the model of its rule. The publisher of the rule and winterlock.app can publish \
              a notice that a model is wrong, or that it describes a chain only before a time. Then PASS and \
              FAIL become UNKNOWN with the notice as the reason, unless --accept-model names the model. Set \
-             ETHOTYPE_NOTICES to domains or CIDs of lists of notices to read these and no others, or to none. ",
+             ETHOTYPE_NOTICES to domains or CIDs of roots to read their notices and no others, or to none. ",
             exits!()
         ),
-        more: "PROPERTY is DOMAIN/NAME, CATALOG_CID/NAME, a CID or a local name.\n\
+        more: "PROPERTY is DOMAIN/NAME, ROOT_CID/NAME, a CID or a local name.\n\
                TARGET is an address or a runtime file. OPTIONS are --input, --proof\n\
-               and --accept-model. CATALOG is DOMAIN, --local or --catalog CID.",
+               and --accept-model. RULES is DOMAIN, ROOT_CID or --local.",
         args: &[
             place("inputs", "").optional().takes(Takes::Several).hidden(),
             flag("--local", "Check all rules in ethotype.toml").exclusive(),
-            option("--catalog", "CID", "Check every rule in a fixed catalog").exclusive(),
             option("--proof", "CID_OR_FILE", "Use only this proof, for one property. A file has the proof block"),
             flag("--json", "Write one JSON verdict to stdout for one property and one target"),
             option("--input", "NAME=VALUE", "Public input in decimal or 0x hex. Repeat for distinct names")
@@ -279,11 +286,11 @@ pub static COMMANDS: [Command; 16] = [
         about: "In a new directory, create ethotype.toml and SizeLimit.lean. Edit the rule, then run ethotype prove. \
                 With RULE, create a project for proofs about a published rule. It gets the rule, the model that \
                 the rule is about, and the library that other proofs of the rule share if an index of its \
-                catalog leads to one. Theorems can import the library, and proofs that name it stay small. \
+                publisher leads to one. Theorems can import the library, and proofs that name it stay small. \
                 With --index instead, generate a secondary key on your own IPFS node, set in IPFS_PATH, and publish \
                 an empty IPNS index. Save its name for future updates and share it with readers.",
         args: &[
-            place("RULE", "Published rule as DOMAIN/NAME, CATALOG_CID/NAME or property CID").optional().exclusive(),
+            place("RULE", "Published rule as DOMAIN/NAME, ROOT_CID/NAME or property CID").optional().exclusive(),
             flag("--index", "Create a new IPNS proof index").exclusive(),
         ],
         examples: "ethotype init\nethotype init winterlock.app/right-to-exit\nindex=$(ethotype init --index)\nexport ETHOTYPE_PUBLISH_INDEX=\"$index\"\n\
@@ -297,7 +304,7 @@ pub static COMMANDS: [Command; 16] = [
         about: "Read ethotype.toml and compile its trusted Lean sources offline: the rules in [properties], and the \
                 theorems about each contract in [contracts.NAME]. Print every rule as its CID has it, and check \
                 every proof as a wallet does, from the blocks that would be published. They go to .ethotype, where \
-                ethotype check finds them. Show how much of each limit is used, and print the catalog CID. A project \
+                ethotype check finds them. Show how much of each limit is used, and print the CID of the root. A project \
                 with a lakefile is built by Lake. Nothing is published. Only compile code you trust.",
         more: "model lists the Lean modules with the definitions that rules can name, library\n\
                those with lemmas for all contracts. Either can be a published CID instead.\n\n  \
@@ -339,17 +346,18 @@ pub static COMMANDS: [Command; 16] = [
     },
     Command {
         name: "add",
-        summary: "Pin a catalog choice in ethotype.toml",
+        summary: "Pin a published rule in ethotype.toml",
         usage: &["[-h] [--expect CID] DOMAIN/NAME"],
         about: "Resolve DOMAIN/NAME online, check the rule and save its CID and update source. \
-                Only the reference is saved. Use ethotype fetch for an offline copy.",
+                Only the reference is saved. Use ethotype fetch for an offline copy. ROOT_CID/NAME works too, but \
+                then neither updates nor later notices of the publisher reach you.",
         args: &[TRACKED, REVIEWED],
         examples: "ethotype add winterlock.app/right-to-exit\nethotype show right-to-exit",
         ..EMPTY
     },
     Command {
         name: "outdated",
-        summary: "Compare saved choices with current catalogs",
+        summary: "Compare saved choices with what is published now",
         usage: &["[-h]"],
         about: "Read tracked domains online and print changes or removals. An empty result means \
                 no tracked choice changed. Leaves ethotype.toml unchanged.",
@@ -372,23 +380,22 @@ pub static COMMANDS: [Command; 16] = [
         name: "publish",
         summary: "Publish a project, a catalog or notices to IPFS",
         usage: &[
-            "[--expect CID] [--domain DOMAIN]",
-            "catalog [FILE] [--domain DOMAIN]",
-            "notices FILE [--domain DOMAIN]",
+            "[--expect CID] [--domain DOMAIN [--first]]",
+            "catalog [FILE] [--domain DOMAIN [--first]]",
+            "notices FILE [--domain DOMAIN [--first]]",
         ],
         about: concat!(
             "With no subcommand, pin all that the last ethotype build has checked: the rules, the model, the \
-             libraries, the proofs, an index of the proofs and the catalog. The catalog names the index, so whoever \
-             reads it finds the proofs. Its CID goes to stdout and is the one that build has printed. Nothing is \
-             compiled. If something has changed since then or has not passed, nothing is sent. Published data may \
-             be publicly retrievable. To add the proofs to an index with a stable name too, set \
-             ETHOTYPE_PUBLISH_INDEX to the name from ethotype init --index. ",
+             libraries, the proofs, an index of the proofs, the catalog of the rules and a root that names both. \
+             The CID of the root goes to stdout, and whoever has it finds the rules and the proofs. Nothing is \
+             compiled. If something has changed since the build or has not passed, nothing is sent. Published data \
+             may be publicly retrievable. ",
+            domain!(),
+            "To add the proofs to an index with a stable name too, set ETHOTYPE_PUBLISH_INDEX to the name from \
+             ethotype init --index. ",
             publisher!()
         ),
-        args: &[
-            option("--domain", "DOMAIN", "Print a DNS or ENS record on stderr. No domain changes are made"),
-            option("--expect", "CID", "Require a reviewed project catalog CID"),
-        ],
+        args: &[DOMAIN, FIRST, option("--expect", "CID", "Require the reviewed root that ethotype build has printed")],
         examples: "ethotype build\nethotype publish --domain example.org\nethotype help publish catalog",
         nested: "kind",
         ..EMPTY
@@ -396,38 +403,34 @@ pub static COMMANDS: [Command; 16] = [
     Command {
         name: "publish catalog",
         summary: "Pin a catalog of property CIDs",
-        usage: &["[-h] [--domain DOMAIN] [FILE]"],
+        usage: &["[-h] [--domain DOMAIN [--first]] [FILE]"],
         about: concat!(
             "For a collection of rules that others have published. Read a TOML catalog of existing CIDs, fetch and \
-             check the rules, pin the catalog and rules on IPFS and print the catalog CID. It needs no project and \
-             no build. ",
+             check the rules, pin the catalog, the rules and a root on IPFS and print the CID of the root. It needs \
+             no project and no build. The root also names the proofs in indexes, a list in the file. ",
+            domain!(),
             publisher!()
         ),
-        args: &[
-            place("FILE", "Catalog TOML (default ethotype.toml)").optional(),
-            option("--domain", "DOMAIN", "Print the DNS or ENS record on stderr without setting it"),
-        ],
+        args: &[place("FILE", "Catalog TOML (default ethotype.toml)").optional(), DOMAIN, FIRST],
         examples: "ethotype publish catalog choices.toml --domain example.org",
         ..EMPTY
     },
     Command {
         name: "publish notices",
         summary: "Pin a list of notices about models",
-        usage: &["[-h] [--domain DOMAIN] FILE"],
+        usage: &["[-h] [--domain DOMAIN [--first]] FILE"],
         about: concat!(
-            "Read a TOML file with one [[notices]] table for each notice, pin the list on IPFS and print \
-             its CID. A notice names a model by its CID, which ethotype show prints as Definitions, a \
+            "Read a TOML file with one [[notices]] table for each notice, pin the list and a root that names it \
+             on IPFS and print the CID of the root. A notice names a model by its CID, which ethotype show prints as Definitions, a \
              kind and a reason of one line. The kind wrong says that the model is wrong. The kind covers \
              says that the model describes the chain with the number chain only before the Unix time \
              until. A check that reads the list answers UNKNOWN where a notice speaks against the model \
              of its rule. A notice never makes a PASS or a FAIL. A new list replaces the earlier one, \
              so keep every notice that still holds. Write notices = [] to withdraw all. ",
+            domain!(),
             publisher!()
         ),
-        args: &[
-            place("FILE", "Notices TOML"),
-            option("--domain", "DOMAIN", "Print the DNS or ENS record on stderr without setting it"),
-        ],
+        args: &[place("FILE", "Notices TOML"), DOMAIN, FIRST],
         examples: "ethotype publish notices notices.toml --domain example.org",
         ..EMPTY
     },
@@ -456,6 +459,19 @@ impl Args {
 
     pub fn has(&self, name: &str) -> bool {
         self.get(name).is_some()
+    }
+
+    /// The command line as a shell reads it, the options last.
+    pub fn line(&self) -> String {
+        let mut line = self.command.program();
+        for positional in [true, false] {
+            for (name, value) in self.values.iter().filter(|(name, _)| name.starts_with('-') != positional) {
+                let flag = self.command.args.iter().any(|arg| arg.name == *name && arg.takes == Takes::Nothing);
+                line += &if positional { String::new() } else { format!(" {name}") };
+                line += &if flag { String::new() } else { format!(" {}", display::shell(value)) };
+            }
+        }
+        line
     }
 
     /// The value of an argument that the parser requires.

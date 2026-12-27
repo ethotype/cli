@@ -425,7 +425,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     const NOW: u64 = 1_800_000_000;
-    const DOMAIN: &str = "_dnslink.pcc.example.org.";
+    const DOMAIN: &str = "_dnslink.etho.example.org.";
 
     fn data(name: &str) -> Value {
         let path = format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -535,7 +535,7 @@ mod tests {
         replies: BTreeMap<(Name, u16), Vec<u8>>,
     }
 
-    const NAME: &str = "_dnslink.pcc.example.org";
+    const NAME: &str = "_dnslink.etho.example.org";
     const ZONE: &str = "example.org";
     const EVIL: &str = "evil.org";
     const BAD: &[u8] = b"\x03bad";
@@ -586,6 +586,8 @@ mod tests {
         vec![format!("{DOMAIN} TXT \"{value}\"")]
     }
 
+    /// The record of an earlier version, from the time before winterlock.app had one under etho. The name does not matter
+    /// here, and only real keys can sign another one.
     #[test]
     fn recorded_answer_from_the_real_root() {
         let recorded = data("dnssec-winterlock.json");

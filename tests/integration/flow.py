@@ -51,12 +51,14 @@ class Project:
         self.settings(f'\n[contracts.{name}]\ncode = "{name}.hex"\nproofs = {json.dumps([f"{file}.lean" for file in proofs])}\n')
 
     def publish(self, *options):
-        """Build without IPFS, unless a published rule has to come first, and publish what was built. Returns the catalog."""
+        """Build without IPFS, unless a published rule has to come first, and publish what was built. Returns the CID of
+        the root. For a domain that is the one with everything else that the domain publishes."""
         offline = {} if re.search('"bafy', (self.folder / "ethotype.toml").read_text()) else {"IPFS_PATH": "/nonexistent"}
         reviewed = self.run("build", **offline)
-        if self.run("publish", "--expect", reviewed, *options) != reviewed:
-            raise RuntimeError("The published catalog differs from the build")
-        return reviewed
+        root = self.run("publish", "--expect", reviewed, *options)
+        if root != reviewed and "--domain" not in options:
+            raise RuntimeError("The published root differs from the build")
+        return root
 
     def note(self):
         return json.loads((self.folder / ".ethotype/build.json").read_text())

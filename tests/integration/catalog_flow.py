@@ -1,30 +1,21 @@
-"""Private catalog test. DNS responses are fixtures. IPFS, EVM and Lean are real."""
-import os
-
+"""Private test of the rules that a domain publishes. DNS responses are fixtures. IPFS, EVM and Lean are real."""
 from chain import rpc
 from e2e import prove_exits, publish_rule
 from flow import expect_proof, fetch, runtime_digest, scenario
 from formats import ROOT, unpack
+from names import Names
 
 
 def run_flow():
     with scenario() as lab:
         addr = lab.addresses["DelayedExit"]
-        dns = lab.work / "delv"
-        dns.write_text("""#!/bin/sh
-set -eu
-test "$*" = '+nottl +noclass +nodnssec +trust -q _dnslink.pcc.example.org. -t TXT'
-echo '; fully validated'
-echo "_dnslink.pcc.example.org. TXT \\"dnslink=/ipfs/$TEST_RECORD\\""
-""")
-        dns.chmod(0o700)
-        for env in (lab.developer, lab.client):
-            env["PATH"] = str(lab.work) + os.pathsep + env["PATH"]
+        dns = Names(lab.work, lab.community, lab.developer, lab.client)
+        # The domain begins with a proof that it has no record. Each publication reads what is there before.
+        dns.answer("example.org", "")
 
         def publish(hours):
             prop, key = publish_rule(lab.community, hours, domain="example.org")
-            for env in (lab.developer, lab.client):
-                env["TEST_RECORD"] = key
+            dns.answer("example.org", f"signed {key}")
             return prop, key
 
         original, snapshot = publish("48")
@@ -45,7 +36,7 @@ echo "_dnslink.pcc.example.org. TXT \\"dnslink=/ipfs/$TEST_RECORD\\""
         proof = prove_exits(lab.developer, ref, lab.build, ["DelayedExit"])["DelayedExit"]
         block = rpc(lab.url, "eth_blockNumber")
 
-        def check_catalog(*args):
+        def check_all(*args):
             result = lab.wallet("check", *args, addr)
             label, details = result.split(" ", 1)
             verdict, prop = details.rsplit(" ", 1)
@@ -53,7 +44,7 @@ echo "_dnslink.pcc.example.org. TXT \\"dnslink=/ipfs/$TEST_RECORD\\""
             expect_proof(verdict, "PASS", block, proof, runtime_digest(runtime), url=lab.url)
             return result
 
-        print("Whole-domain check:", check_catalog("example.org"))
+        print("Whole-domain check:", check_all("example.org"))
         new, changed = publish("0")
         assert changed != snapshot
         assert lab.wallet("outdated") == f"{ref} {original} -> {new}"
@@ -61,8 +52,8 @@ echo "_dnslink.pcc.example.org. TXT \\"dnslink=/ipfs/$TEST_RECORD\\""
         assert original in lab.wallet("show", snapshot + "/exit")
         assert original in lab.wallet("show", "exit")
         assert "UNKNOWN" in lab.wallet("check", ref, addr, status=2)
-        check_catalog("--local")
-        check_catalog("--catalog", snapshot)
+        check_all("--local")
+        check_all(snapshot)
         lab.wallet("update", ref, "--expect", original, status=2)
         assert original in lab.wallet("list")
         assert new in lab.wallet("update", ref, "--expect", new)

@@ -30,6 +30,7 @@ pub mod notices;
 pub mod project;
 pub mod property_dag;
 pub mod resolver;
+pub mod root;
 pub mod shared;
 pub mod sys;
 pub mod toolchain;

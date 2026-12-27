@@ -1,10 +1,10 @@
 # Check a deployed contract from a property CID and an address
 
-[More examples](examples.md) · [Author a property](authoring.md) · [DNS and ENS catalogs](catalogs.md) · [The formats, byte for byte](format.md) · [The exit rule](https://github.com/johba37/proof-carrying-contracts/blob/35af92bce5e5a226d4bce829ecc0ef620926923a/docs/exit.md)
+[More examples](examples.md) · [Author a property](authoring.md) · [Publish under a domain](catalogs.md) · [The formats, byte for byte](format.md) · [The exit rule](https://github.com/johba37/proof-carrying-contracts/blob/35af92bce5e5a226d4bce829ecc0ef620926923a/docs/exit.md)
 
 **Can I switch implementations within 48 hours if the vendor disappears?**
 
-The wallet chooses the rule, reads the deployed runtime from its Ethereum node and checks a proof it discovers over IPFS. It finds the proof index of a publisher in their [catalog](catalogs.md#describe-the-rules-and-point-to-the-proofs). A property CID alone names no catalog, and none comes with Ethotype. So read the publisher's catalog once, or name the index in [`ETHOTYPE_INDEXES`](#proof-indexes).
+The wallet chooses the rule, reads the deployed runtime from its Ethereum node and checks a proof it discovers over IPFS. It finds the proof index of a publisher in the [root](catalogs.md) that their domain names. A property CID alone leads to no publisher, and none comes with Ethotype. So read the rules of the publisher once with `ethotype list`, or name the index in [`ETHOTYPE_INDEXES`](#proof-indexes).
 
 ```sh
 ethotype list winterlock.app    # once, to learn where its proofs are
@@ -41,12 +41,12 @@ ethotype check "$property" runtime.hex --proof "$proof_cid"
 
 Ethotype looks in this folder first for every block that it reads by a CID: a property, its rule and model, a library, a proof and the fixed snapshot of a proof index. It compares the bytes with the CID and with the size limit of the block, exactly as it does with the answer of a gateway. So the folder needs no trust, and a file in it may be a link. Nothing from it is copied into the folder of downloaded blocks.
 
-If the folder lacks a block, or the file under that name holds other bytes, Ethotype goes on as it does without the setting: to its downloaded blocks and then to the gateways, or to Kubo if `IPFS_PATH` is set. Kubo still resolves a proof index itself. A setting that names no folder is an error, and never a reason to ask a gateway.
+If the folder lacks a block, or the file under that name holds other bytes, Ethotype goes on as it does without the setting: to its downloaded blocks and then to the gateways, or to Kubo if `IPFS_PATH` is set. Kubo still looks up the IPNS name of a proof index. A setting that names no folder is an error, and never a reason to ask a gateway.
 
-A check also reads [notices about the model](notices.md) of its rule, by default from DNS. A service without a network names the list by its CID, puts the block into the same folder and gets a new one when the publisher changes it. `ETHOTYPE_NOTICES=none` reads no list.
+A check also reads [notices about the model](notices.md) of its rule, by default from DNS. A service without a network names a [root](format.md#roots) by its CID, puts this block and the list of notices that it names into the same folder, and gets new ones when the publisher changes them. `ETHOTYPE_NOTICES=none` reads no list.
 
 ```sh
-export ETHOTYPE_BLOCKS=/srv/blocks ETHOTYPE_GATEWAYS=none ETHOTYPE_NOTICES="$list_cid"
+export ETHOTYPE_BLOCKS=/srv/blocks ETHOTYPE_GATEWAYS=none ETHOTYPE_NOTICES="$root"
 ```
 
 `ETHOTYPE_GATEWAYS=none` lets Ethotype ask no gateway at all. A block that is neither in the folder nor among the downloaded blocks then ends the check at once with UNKNOWN, and the message names the block. A proof index under an IPNS name cannot be read without a gateway, so give such a service the CID of a snapshot in `ETHOTYPE_INDEXES`, or the proof itself.
@@ -59,9 +59,9 @@ A property can name storage slots, the deployed address, the chain ID and values
 ./tools/examples inputs
 ```
 
-The wallet asks its trusted RPC for the latest block hash and uses that hash with `requireCanonical` when reading code and storage. An unsupported RPC or missing input yields UNKNOWN. Each verified address result includes the block number and hash. Rules in one catalog check share that block and reuse repeated reads of the same slot. A new check starts with a fresh snapshot. The same proof can give a different verdict at a later block.
+The wallet asks its trusted RPC for the latest block hash and uses that hash with `requireCanonical` when reading code and storage. An unsupported RPC or missing input yields UNKNOWN. Each verified address result includes the block number and hash. The rules of one check share that block and reuse repeated reads of the same slot. A new check starts with a fresh snapshot. The same proof can give a different verdict at a later block.
 
-A public service has many machines. One of them names the latest block, and the next one may not have it yet. It then answers `hash is not currently canonical` or that the block is not found. Ethotype asks the same read again, up to three times with a quarter of a second between them. If the block stays unknown, a check of one rule or of one batch reads everything again at the block that is latest then, and does that once. So an answer never has values of two blocks, and the result names the block that it is about. The rules of a catalog check stay at their block. All these waits end three seconds after the first such answer. Then the answer is UNKNOWN, as it is for every other error of the RPC.
+A public service has many machines. One of them names the latest block, and the next one may not have it yet. It then answers `hash is not currently canonical` or that the block is not found. Ethotype asks the same read again, up to three times with a quarter of a second between them. If the block stays unknown, a check of one rule or of one batch reads everything again at the block that is latest then, and does that once. So an answer never has values of two blocks, and the result names the block that it is about. A check of all rules of a domain stays at its block. All these waits end three seconds after the first such answer. Then the answer is UNKNOWN, as it is for every other error of the RPC.
 
 ### Two kinds of proof for a rule with inputs
 
@@ -121,16 +121,16 @@ A catalog tells you which question to ask. A proof index tells you where to look
 
 ```mermaid
 flowchart LR
-    A["Property CID + runtime digest"] --> K["Lookup key"]
-    N["Optional publisher IPNS name"] --> I["Index snapshot CID"]
-    K --> I
+    N["Optional IPNS name of the publisher"] --> I["Snapshot of the index"]
+    A["Property CID"] --> I
+    R["SHA-256 of the runtime"] --> I
     I --> P["Proof CID"]
     P --> V["Local Lean verifier"]
 ```
 
-**Publish a project.** Run `ethotype build` and `ethotype publish` in [your project](authoring.md#publish-the-build), with `IPFS_PATH` set to any running Kubo node. Ethotype pins the proofs, an index of them and a catalog that names this index. Whoever has the catalog CID finds the proofs. To name a proof directly, pass its CID, which `build` prints, to `ethotype check` with `--proof CID`. No signing key is needed.
+**Publish a project.** Run `ethotype build` and `ethotype publish` in [your project](authoring.md#publish-the-build), with `IPFS_PATH` set to any running Kubo node. Ethotype pins the proofs, an index of them, the catalog and a root that names both. Whoever has the CID of the root finds the rules and the proofs. To name a proof directly, pass its CID, which `build` prints, to `ethotype check` with `--proof CID`. No signing key is needed.
 
-**Collect proofs under one name.** The index of a project is a fixed snapshot, so its catalog has a new CID with each new proof. For an index that keeps its name, create a secondary [IPNS name](https://docs.ipfs.tech/concepts/ipns/) once. Keep the printed name for future updates and share it with readers. The Kubo node holds the signing key. Keep that key on a node you control if you need exclusive control of updates.
+**Collect proofs under one name.** The index of a project is a fixed snapshot, so the root has a new CID with each new proof. The catalog keeps its CID. For an index that keeps its name, create a secondary [IPNS name](https://docs.ipfs.tech/concepts/ipns/) once. Keep the printed name for future updates and share it with readers. The Kubo node holds the signing key. Keep that key on a node you control if you need exclusive control of updates.
 
 ```sh
 # Publisher, once
@@ -146,21 +146,21 @@ export ETHOTYPE_INDEXES="$index"
 ethotype check "$property" runtime.hex
 ```
 
-Better, name the index in your [catalog](catalogs.md#describe-the-rules-and-point-to-the-proofs). Whoever checks a rule through the catalog then needs no setting. Ethotype searches the indexes in `ETHOTYPE_INDEXES` first, up to 32 sources separated by commas, then those of the catalog in use. Without the setting it also searches the indexes of every catalog it has read. This includes the indexes for any premises of a proof. No index comes with Ethotype. A check that knows none answers UNKNOWN and says that it needs a catalog or a proof file. Pinning a proof alone does not advertise it to all readers. A check with no verified answer returns UNKNOWN.
+Better, let the root of your domain name the index: write it as `indexes` into `ethotype.toml` or into [your list of rules](catalogs.md#describe-the-rules-and-point-to-the-proofs). Whoever checks a rule of your domain then needs no setting. Ethotype searches the indexes in `ETHOTYPE_INDEXES` first, up to 32 sources separated by commas, then those of the root in use. Without the setting it also searches the indexes of every root it has read. This includes the indexes for any premises of a proof. No index comes with Ethotype. A check that knows none answers UNKNOWN and says so. Pinning a proof alone does not advertise it to all readers. A check with no verified answer returns UNKNOWN.
 
 HTTPS readers resolve links locally in verified snapshots. For an IPNS name, the gateway must return the raw index at `/ipns/<name>?format=raw` with its CID in `X-Ipfs-Roots`. Ethotype checks the block against that CID and treats the name resolution as an untrusted hint. Use a fixed snapshot for a specific release or Kubo for signed IPNS resolution.
 
 Each update pins a new snapshot, replacing the mapping for that claim while preserving other entries. Prior snapshots remain pinned. Use one writer per name. Concurrent CLI processes sharing the same user state directory serialize updates. Ethotype only updates secondary keys it created, leaving the node's default IPNS name and mutable filesystem alone. Multiple publishers can share one Kubo daemon. Access to the daemon is privileged.
 
-The [format of an index](format.md#proof-indexes) is a map from a lookup key to a proof. The key is made of the property CID and the SHA-256 of the runtime, so for a lookup the reader resolves `/ipfs/<snapshot>/<key>`.
+The [format of an index](format.md#proof-indexes) is a map from the CID of a rule to the SHA-256 of each contract to a proof. Every tool that reads DAG-CBOR shows it, for example `ipfs dag get "$index"`. One index has up to 8,192 proofs. Each proof names its rule and its contract too, so anybody can make an index from proofs alone.
 
 ### Mirror a release
 
-Pin the snapshot of the index on any node. This retains the proofs through IPLD links. Pin the catalog and each property root too. A property root retains its rule and its model. Libraries are named by proofs in text, so pin each one that a proof names. A fixed snapshot survives a publisher going offline as long as a mirror serves it. Following future updates requires the publisher to maintain the IPNS record.
+Pin the snapshot of the index on any node. This retains the proofs through IPLD links. Pin the root of the publisher, everything that it names and each property too. A property retains its rule and its model. Libraries are named by proofs in text, so pin each one that a proof names. A fixed snapshot survives a publisher going offline as long as a mirror serves it. Following future updates requires the publisher to maintain the IPNS record.
 
 ```sh
-ipfs pin add "$catalog" "$index"
-ethotype list "$catalog" | while read -r label property; do
+ipfs pin add "$root" $(ethotype fetch --raw "$root" | grep -o 'baf[a-z2-7]\{56\}')
+ethotype list "$root" | while read -r label property; do
     ipfs pin add "$property"
 done
 ```
@@ -293,15 +293,15 @@ The developer compiles the Lean files locally. The wallet checks proof data agai
 
 The [private harness](../tests/integration/local.py) starts ordinary Kubo nodes. It shares the public index names before any proof exists. Each participant uses its own blockstore.
 
-1. The community runs `ethotype build` and `ethotype publish --expect "$reviewed"` in its project. A catalog lists the property CIDs.
-2. The developer has a [project with the published rule](authoring.md#prove-somebody-elses-rule), and runs `ethotype build` and `ethotype publish` with `ETHOTYPE_PUBLISH_INDEX` set. The new snapshot of that index links the lookup key to the proof CID.
+1. The community runs `ethotype build` and `ethotype publish --expect "$reviewed"` in its project. It shares the CID of the root.
+2. The developer has a [project with the published rule](authoring.md#prove-somebody-elses-rule), and runs `ethotype build` and `ethotype publish` with `ETHOTYPE_PUBLISH_INDEX` set. The new snapshot of that index leads from the rule and the contract to the proof.
 3. The wallet selects the property, reads the deployed runtime, searches its configured indexes and verifies the returned evidence locally.
 
 ## What the result means
 
 **PASS (0)** proves the selected property in its model, for this contract and these inputs. **FAIL (1)** proves its negation. **UNKNOWN (2)** means the check could not establish either result. Missing, invalid or unavailable evidence must never count as approval. A [one-way proof](#two-kinds-of-proof-for-a-rule-with-inputs) can prove PASS and never FAIL. For inputs that it does not cover, the answer is UNKNOWN.
 
-A proof says nothing about whether the model is right. The domain of the catalog and `winterlock.app` can publish a [notice](notices.md) that a model is wrong, or that it describes a chain only before some time. A check that reads such a notice answers UNKNOWN in place of PASS or FAIL, and names the notice. A notice never turns anything into PASS or FAIL.
+A proof says nothing about whether the model is right. The domain of the rule and `winterlock.app` can publish a [notice](notices.md) that a model is wrong, or that it describes a chain only before some time. A check that reads such a notice answers UNKNOWN in place of PASS or FAIL, and names the notice. A notice never turns anything into PASS or FAIL.
 
 The wallet trusts its installed [Lean toolchain](assumptions.md#versions-of-lean), [proof checker](../lean/Verify.lean), the rule with its model and the Ethereum RPC endpoint. The checker requires an exact match to the expected property encoding and checks the installed toolchain file against a recorded hash. The kernel checks the proof against the exact statement the wallet builds from the runtime and policy. No downloaded Lean source runs. Providers can withhold evidence or delay discovery. A block number alone does not establish finality or authenticate chain data.
 

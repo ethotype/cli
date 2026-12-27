@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
 from e2e import add_controllers  # noqa: E402
 from flow import Project  # noqa: E402
-from formats import cid, index_block, undag, unpack  # noqa: E402
+from formats import cid, index_block, root_block, undag, unpack  # noqa: E402
 import vectors  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
@@ -49,6 +49,20 @@ REPLAYS = {
               (("composition/a/guarded", "1", "-"), ("a/outsider-safe", "1", "0"), ("a/owner-paid", "1", "0"),
                ("composition/b/guarded", "2", "-"), ("b/outsider-safe", "2", "3"), ("proxy/candidates", "0,1,2", "1,2,4")),
               ("7 7", "7 8")),
+}
+
+
+# These stay, whatever else changes, also after --update: everything that is published names them. A new form for one of
+# them has to be a new format beside the old one.
+FIXED = {
+    "a rule": "bafyreihy5pykzd53p5v2zbrb5jhlstmkzbal7a44yron4u6hnf4ca7hlqa",
+    "the table of a rule": "bafkreic2hlvgnjt2o6gvpzph2vxiejnnzp5q5mydndyhkja2xkmttvqegm",
+    "the model without parts": "bafyreifetfs4zdv4x7qkhnyyk7hx6ztsfnr2itvcm6d7iqj5q5vv7j37ja",
+    "a model": "bafyreignrl5ggtwar7j5ksbbao32rn4ze7bnjug2nfpvx7rvlt7jo5wnl4",
+    "a library": "bafyreibecb7rzooxy636oeuk3byzq24peqsvldr4i63fdgc6pmtx53ik7q",
+    "names for a rule": "bafkreicoj7uravqyadrqqyepklj7s5igmlxpyjsfan4lu5r5ddxymkn64m",
+    "right-to-exit, a rule on the model of examples/wallet-rules": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe",
+    "own-code-only, a rule on a model of its author": "bafyreicz3dar7wycviuhanfupmirztk5yluzagod7v6rteubn4xsdzl6f4",
 }
 
 
@@ -149,8 +163,8 @@ class Vectors:
         for name in ("IPFS_PATH", "ETHOTYPE_INDEXES"):
             self.env.pop(name, None)
 
-    def run(self, *args, **settings):
-        done = subprocess.run([ETHOTYPE, *map(str, args)], cwd=self.work, env=dict(self.env, **settings), capture_output=True,
+    def run(self, *args, folder=".", **settings):
+        done = subprocess.run([ETHOTYPE, *map(str, args)], cwd=self.work / folder, env=dict(self.env, **settings), capture_output=True,
                               text=True, timeout=600)
         return done
 
@@ -233,9 +247,15 @@ class Vectors:
             answers, said = self.folder(check, number)
             assert answers == ["UNKNOWN"] and reason in said, (name, reason, said[-1500:])
 
+    def named(self, **types):
+        """The CID of a root that names these. Nobody asks the program for a catalog or a list of notices alone."""
+        root = root_block(**types)
+        (self.store / cid(root)).write_bytes(root)
+        return cid(root)
+
     def list(self, item):
-        """An index leads to a proof or does not, a catalog is listed or is not, names show a rule or do not fit it,
-        and a notice counts or does not."""
+        """An index leads to a proof or does not, a catalog is listed or is not, names show a rule or do not fit it, a
+        notice counts or does not, and a root leads to all of these or to nothing."""
         name, entry = item
         key, good, checks = entry["cid"], entry["good"], self.corpus["checks"]
         last = checks["PASS"]["proofs"][-1]
@@ -251,14 +271,35 @@ class Vectors:
             assert not good or "fun (code : ByteArray)" in done.stdout, done.stdout
             return
         if entry["kind"] == "catalog":
-            done = self.run("list", key, "--json")
+            done = self.run("list", self.named(rules=key), "--json")
             assert (done.returncode == 0) == good and (not good or len(json.loads(done.stdout)) == 2), (name, done)
+            # Nor does the program take one for a root.
+            done = self.run("list", key)
+            assert done.returncode == 2 and (not good or "This is the CID of a catalog. " in done.stderr), (name, done)
+            return
+        if entry["kind"] == "root":
+            types = json.loads(self.blocks[key]) if good else {}
+            done = self.run("list", key, "--json")
+            assert done.returncode == (0 if "rules" in types else 2), (name, done)
+            assert not good or "rules" in types or "publishes no rules" in done.stderr, (name, done)
+            # Without a word about notices there are none. A root that cannot be read says nothing.
+            done = self.run("check", last["rule"], code, "--proof", last["proof"], ETHOTYPE_NOTICES=key)
+            assert done.returncode == (2 if "notices" in types else 0), (name, done)
+            assert ("could not be read" in done.stderr) != good, (name, done)
+            # The rule was read through this root, so its indexes count.
+            if types.get("proofs"):
+                rule = checks["a premise"]["proofs"][-1]["rule"]
+                (self.work / f"root-{key}").mkdir()
+                (self.work / f"root-{key}/ethotype.toml").write_text(
+                    f'[properties]\njoined = {{ cid = "{rule}", source = "{key}" }}\n')
+                done = self.run("check", "joined", code, folder=f"root-{key}")
+                assert (done.stdout.split(" ")[0], done.returncode) == ("PASS", 0), (name, done)
             return
         if entry["kind"] == "index":
             done = self.run("check", checks["a premise"]["proofs"][-1]["rule"], code, ETHOTYPE_INDEXES=key)
             passed = good
         else:
-            done = self.run("check", last["rule"], code, "--proof", last["proof"], ETHOTYPE_NOTICES=key)
+            done = self.run("check", last["rule"], code, "--proof", last["proof"], ETHOTYPE_NOTICES=self.named(notices=key))
             passed = not good
             assert ("a notice speaks against the model" if good else "could not be read") in done.stdout + done.stderr, (name, done)
         assert (done.stdout.split(" ")[0], done.returncode) == (("PASS", 0) if passed else ("UNKNOWN", 2)), (name, done)
@@ -301,6 +342,9 @@ def main():
         asked = Vectors(work, written.data(), written.reasons).all()
         found, files = Corpus(work).all()
     found.update(written.data())
+    changed = {name for name, key in FIXED.items() if key not in {*written.blocks, *found["rules"].values()}}
+    if changed:
+        sys.exit(f"Another CID than before for {', '.join(sorted(changed))}. Whoever has published one would lose it")
     text = json.dumps(found, indent=2, sort_keys=True) + "\n"
     if sys.argv[1:] == ["--update"]:
         DATA.write_text(text)

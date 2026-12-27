@@ -1,9 +1,9 @@
-# Source of the catalog at johba37.eth. Publish it with
+# Source of the rules at johba37.eth. Publish them with
 #   ethotype publish catalog catalogs/johba37.eth.toml --domain johba37.eth
 # Names follow sole-<action>-permission[-<limit>] if the owner's approval is both required and enough, and
 # expected-<thing> for facts.
-# The proof index has to be published first, because the CIDs of the rules are new. Then name it here.
-indexes = []
+# The proof index has to be published first, because the CIDs of the rules are new. Then name it here:
+#   indexes = ["CID or IPNS name"]
 
 [properties.sole-spending-permission]
 cid = "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"

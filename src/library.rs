@@ -1,11 +1,12 @@
-//! Offline hints from catalogs: names, descriptions and proof indexes. Never use them to resolve a property.
+//! Offline hints from what publishers say: the names and descriptions of rules, and where proofs are. Never use them to
+//! resolve a property.
 use crate::{
     bundle, cache,
     catalog::{self, Catalog, Note},
-    content::{hex, sha256},
+    content::{Codec, hex, sha256, valid},
     domains,
     error::{Error, Result},
-    sys,
+    root, sys,
 };
 use serde_json::{Value, json};
 use std::{
@@ -17,22 +18,33 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// What a source says: its rules, and the indexes of proofs that it names.
+type Said = (Catalog, Vec<String>);
+
 thread_local! {
-    /// Catalogs that this command has read, the last one at the end. A command runs in one thread.
-    static SEEN: RefCell<Vec<(String, Catalog)>> = const { RefCell::new(vec![]) };
+    /// What this command has read, the last one at the end. A command runs in one thread.
+    static SEEN: RefCell<Vec<(String, Said)>> = const { RefCell::new(vec![]) };
 }
 
-/// Remember a catalog that this command has read.
-pub fn saw(source: &str, catalog: &Catalog) {
-    SEEN.with_borrow_mut(|seen| match seen.iter_mut().find(|(known, _)| known == source) {
-        Some((_, known)) => *known = catalog.clone(),
-        None => seen.push((source.into(), catalog.clone())),
+/// Remember what this command has read from a source. Without a catalog only its root was read.
+pub fn saw(source: &str, catalog: Option<&Catalog>, proofs: &[String]) {
+    SEEN.with_borrow_mut(|seen| {
+        let at = seen.iter().position(|(known, _)| known == source).unwrap_or_else(|| {
+            seen.push((source.into(), Said::default()));
+            seen.len() - 1
+        });
+        let said = &mut seen[at].1;
+        said.1 = proofs.to_vec();
+        if let Some(catalog) = catalog {
+            said.0 = catalog.clone();
+        }
     });
 }
 
 /// Who describes this rule, and how. The words come from a catalog and nobody verifies them.
 pub fn about(key: &str) -> Option<(String, Note)> {
-    said(key, |known| &known.notes)
+    let (source, note) = said(key, |known| &known.notes)?;
+    Some((if valid(&source, Codec::Raw) { "the root".into() } else { source }, note))
 }
 
 /// The CID of the names that a catalog has for this rule.
@@ -47,14 +59,14 @@ fn said<T: Clone>(key: &str, part: impl Fn(&Catalog) -> &BTreeMap<String, T>) ->
             part(known).iter().find(|(label, _)| known.entries.get(*label).is_some_and(|cid| cid == key))?;
         Some((source.clone(), found.clone()))
     };
-    let seen = SEEN.with_borrow(|seen| seen.iter().rev().find_map(|(source, known)| find(source, known)));
-    seen.or_else(|| remembered().iter().find_map(|(source, known)| find(source, known)))
+    let seen = SEEN.with_borrow(|seen| seen.iter().rev().find_map(|(source, (known, _))| find(source, known)));
+    seen.or_else(|| remembered().iter().find_map(|(source, (known, _))| find(source, known)))
 }
 
-/// Proof indexes from the catalogs read by this command, then the remembered ones. None comes with the program.
+/// Indexes of proofs from the sources read by this command, then the remembered ones. None comes with the program.
 pub fn indexes() -> (Vec<String>, Vec<String>) {
-    let named = SEEN.with_borrow(|seen| seen.iter().rev().flat_map(|(_, known)| known.indexes.clone()).collect());
-    (named, remembered().into_values().flat_map(|known| known.indexes).collect())
+    let named = SEEN.with_borrow(|seen| seen.iter().rev().flat_map(|(_, (_, proofs))| proofs.clone()).collect());
+    (named, remembered().into_values().flat_map(|(_, proofs)| proofs).collect())
 }
 
 #[cfg(not(test))]
@@ -78,9 +90,14 @@ fn write(filename: &str, data: &[u8]) {
     }
 }
 
-pub fn remember_catalog(domain: &str, raw: &[u8]) -> Result {
+/// Keep the root of a domain, and its catalog if that was read too. The two are hints on their own, so nothing breaks if
+/// one of them is older.
+pub fn remember(domain: &str, root: &[u8], catalog: Option<&[u8]>) -> Result {
     domains::name(domain)?;
-    write(&format!("{domain}.json"), raw);
+    write(&format!("{domain}.root"), root);
+    if let Some(catalog) = catalog {
+        write(&format!("{domain}.rules"), catalog);
+    }
     Ok(())
 }
 
@@ -114,29 +131,35 @@ fn copy(data: &[u8]) -> Option<Saved> {
 }
 
 /// The usable records. Stale paths and malformed files are ignored one by one.
-fn records() -> (BTreeMap<String, Catalog>, Vec<Saved>) {
-    let (mut catalogs, mut copies) = (BTreeMap::new(), vec![]);
+fn records() -> (BTreeMap<String, Said>, Vec<Saved>) {
+    let (mut domains, mut copies) = (BTreeMap::<String, Said>::new(), vec![]);
     let entries = directory().and_then(|root| fs::read_dir(root).ok());
     for path in entries.into_iter().flatten().flatten().map(|entry| entry.path()) {
         let (Some(stem), Some(kind)) = (path.file_stem().and_then(OsStr::to_str), path.extension()) else { continue };
-        if !(kind == "json" || kind == "path") || !sys::regular(&path) {
+        if !["path", "root", "rules"].iter().any(|known| kind == *known) || !sys::regular(&path) {
             continue;
         }
         let Ok(Some(raw)) = sys::read_limited(&path, catalog::LIMIT) else { continue };
         if kind == "path" {
             copies.extend(copy(&raw).filter(|_| hex(&sha256(&raw)) == stem));
-        } else if domains::name(stem).is_ok()
+        } else if domains::name(stem).is_err() {
+            continue;
+        } else if kind == "root"
+            && let Ok(root) = root::decode(&raw)
+        {
+            domains.entry(stem.into()).or_default().1 = root.proofs;
+        } else if kind == "rules"
             && let Ok(known) = catalog::decode(&raw)
         {
-            catalogs.insert(stem.to_string(), known);
+            domains.entry(stem.into()).or_default().0 = known;
         }
     }
     copies.sort();
-    (catalogs, copies)
+    (domains, copies)
 }
 
-/// The last seen version of each catalog.
-fn remembered() -> BTreeMap<String, Catalog> {
+/// What was last seen of each domain.
+fn remembered() -> BTreeMap<String, Said> {
     records().0
 }
 
@@ -148,8 +171,9 @@ pub struct Overview {
 
 /// Summarize local metadata without DNS, IPFS, RPC or running Lean.
 pub fn overview() -> Overview {
-    let (catalogs, fetched) = records();
-    Overview { catalogs: catalogs.into_iter().map(|(domain, known)| (domain, known.entries)).collect(), fetched }
+    let (domains, fetched) = records();
+    let rules = domains.into_iter().map(|(domain, (known, _))| (domain, known.entries));
+    Overview { catalogs: rules.filter(|(_, entries)| !entries.is_empty()).collect(), fetched }
 }
 
 impl Overview {
@@ -172,13 +196,7 @@ impl Overview {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        content::{Codec, cid},
-        identity, json,
-        models::Rule,
-        sys::TempDir,
-        world::fake::Fake,
-    };
+    use crate::{content::cid, identity, json, models::Rule, sys::TempDir, world::fake::Fake};
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     const RULE: &[u8] = b"pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
@@ -227,30 +245,30 @@ mod tests {
     fn remembered_catalogs_replace_older_ones() {
         let (_folder, root) = cache();
         for domain in ["example.org", "alice.eth"] {
-            remember_catalog(domain, &plain("rule").raw()).unwrap();
+            remember(domain, b"{}", Some(&plain("rule").raw())).unwrap();
         }
-        remember_catalog("example.org", &plain("new").raw()).unwrap();
+        remember("example.org", b"{}", Some(&plain("new").raw())).unwrap();
         let info = overview();
         assert_eq!(info.catalogs.keys().collect::<Vec<_>>(), ["alice.eth", "example.org"]);
         assert_eq!(info.catalogs["example.org"], plain("new").entries);
         let expected = json!({"source": "cached", "properties": plain("new").entries});
         assert_eq!(info.json()["catalogs"]["example.org"], expected);
         assert_eq!(fs::metadata(&root).unwrap().permissions().mode() & 0o077, 0);
-        assert!(remember_catalog("../escape", b"{}").is_err());
+        assert!(remember("../escape", b"{}", None).is_err());
     }
 
     #[test]
     fn bad_records_are_ignored() {
         let (_folder, root) = cache();
         let raw = plain("rule").raw();
-        remember_catalog("test.eth", &raw).unwrap();
-        fs::write(root.join("oops.org.json"), "not JSON").unwrap();
-        fs::write(root.join("invalid.json"), &raw).unwrap();
-        fs::write(root.join("large.org.json"), vec![b' '; catalog::LIMIT + 1]).unwrap();
-        symlink(root.join("test.eth.json"), root.join("link.eth.json")).unwrap();
+        remember("test.eth", b"no root", Some(&raw)).unwrap();
+        fs::write(root.join("oops.org.rules"), "not JSON").unwrap();
+        fs::write(root.join("invalid.rules"), &raw).unwrap();
+        fs::write(root.join("large.org.rules"), vec![b' '; catalog::LIMIT + 1]).unwrap();
+        symlink(root.join("test.eth.rules"), root.join("link.eth.rules")).unwrap();
         assert_eq!(overview().catalogs.keys().collect::<Vec<_>>(), ["test.eth"]);
         start(None);
-        remember_catalog("disabled.eth", &raw).unwrap();
+        remember("disabled.eth", b"{}", Some(&raw)).unwrap();
         assert!(overview().catalogs.is_empty());
     }
 
@@ -274,20 +292,23 @@ mod tests {
     }
 
     #[test]
-    fn descriptions_and_indexes_come_from_the_last_catalog() {
+    fn descriptions_and_indexes_come_from_the_last_source() {
         let (_folder, root) = cache();
         let index = cid(b"index", Codec::Dag);
         let note = |text: &str| Note::from([("summary".to_string(), text.to_string())]);
         let mut known = plain("exit");
         known.notes.insert("exit".into(), note("Old?"));
-        saw("old.org", &known);
+        saw("old.org", Some(&known), &[]);
         known.notes.insert("exit".into(), note("New?"));
-        known.indexes.push(index.clone());
-        saw("example.org", &known);
+        saw("example.org", Some(&known), &[]);
+        // To read the root again says where proofs are now, and takes no description away.
+        saw("example.org", None, std::slice::from_ref(&index));
         assert_eq!(about(&key()), Some(("example.org".into(), note("New?"))));
         assert_eq!(about("other"), None);
         assert_eq!(indexes().0, std::slice::from_ref(&index));
-        remember_catalog("example.org", &known.raw()).unwrap();
+        let named = |index: &str| root::Root { proofs: vec![index.into()], ..root::Root::default() }.raw().unwrap();
+        remember("example.org", &named(&cid(b"older", Codec::Dag)), Some(&known.raw())).unwrap();
+        remember("example.org", &named(&index), None).unwrap();
         // A later command finds the remembered copy.
         start(Some(root));
         assert_eq!(about(&key()), Some(("example.org".into(), note("New?"))));

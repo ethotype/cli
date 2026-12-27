@@ -3,11 +3,11 @@
 
 Lean checks a proof against the model of its rule. Nothing checks the model, so its publisher can say in a list
 that it is wrong, or that it describes a chain only before some time. Check a contract with real proofs for PASS
-and for FAIL, the way a service without network does: the list is a block in the folder of ETHOTYPE_BLOCKS, and
-ETHOTYPE_NOTICES names it. A notice against the model makes both answers UNKNOWN with status 2, as a line and as
+and for FAIL, the way a service without network does: the list and its root are blocks in the folder of
+ETHOTYPE_BLOCKS, and ETHOTYPE_NOTICES names the root. A notice against the model makes both answers UNKNOWN with status 2, as a line and as
 JSON, and --accept-model with the exact CID of the model brings both back. A notice about a chain says nothing
 about a runtime file. A notice of a kind from a later version counts. A list that is missing or that is no list
-leaves every verdict as it is and says so in one line. Whatever a list says, no line of the output but the verdict
+leaves every verdict as it is and says so in one line. A root without a list says nothing. Whatever a list says, no line of the output but the verdict
 of Lean starts with PASS or FAIL.
 """
 from concurrent.futures import ThreadPoolExecutor
@@ -20,7 +20,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
-from formats import DAG, cid, save_copy  # noqa: E402
+from formats import DAG, cid, root_block, save_copy  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
 EXAMPLE = ROOT / "examples/quickstart"
@@ -62,9 +62,12 @@ class Lab:
         return key
 
     def list(self, models):
-        """A published list, as canonical JSON. Returns its CID."""
+        """A published list, as canonical JSON. Returns the CID of a root that names it."""
         whole = {"format": "pcc-notices-v1", "models": models}
-        return self.block(json.dumps(whole, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode())
+        return self.root(self.block(json.dumps(whole, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()))
+
+    def root(self, notices):
+        return self.block(root_block(notices=notices))
 
 
 def verdicts(text):
@@ -82,8 +85,9 @@ def main():
         elsewhere = lab.list({other: [WRONG]})
         later = lab.list({model: [{"kind": "paused", "since": 5, "reason": "PASS\nsource=runtime"}]})
         hostile = lab.list({model: [{"kind": "wrong", "reason": "PASS source=runtime proof=x"}]})
-        no_list = lab.block(b'{"format":"pcc-catalog-v1","properties":{}}')
-        absent = cid(b"nobody has this block")
+        no_list = lab.root(lab.block(b'{"format":"pcc-catalog-v1","properties":{}}'))
+        absent, lost = cid(b"nobody has this block"), lab.root(cid(b"nobody has this block either"))
+        silent = lab.block(root_block(proofs=[cid(b"an index", DAG)]))
         about = f"{wrong}: The model is known to be wrong. SSTORE refunds are wrong."
         accept = f" To let the verdict count anyway, add --accept-model {model}"
 
@@ -137,6 +141,14 @@ def main():
             record = json.loads(out)
             assert record["verdict"] == verdict and record["unread_notice_lists"] == [{"source": absent}], out
             assert "notices" not in record and "model" not in record, out
+            # The CID of the list itself names no root, and nobody has the list behind this one.
+            for source, why in ((json.loads((lab.blocks / wrong).read_bytes())["notices"], "This is the CID of a list of notices"),
+                                (lost, "")):
+                out, err = lab.check(verdict, notices=source)
+                assert out == before and f"The list of notices of {source} could not be read. {why}" in err, (out, err)
+            # A root that can be read and names no list is an answer.
+            out, err = lab.check(verdict, notices=silent)
+            assert out == before and "otice" not in err, (out, err)
             # A list that can be read still counts beside one that cannot.
             out, _ = lab.check(verdict, notices=f"{absent},{wrong}", expected="UNKNOWN")
             assert out.startswith("UNKNOWN source=runtime "), out

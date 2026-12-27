@@ -44,8 +44,8 @@ def runs_foreign_code(code):
 def run_flow():
     with scenario() as lab:
         author = rules_of("own-model", lab.community)
-        prop, ref = author.rules()["own-code-only"], f"{author.note()['catalog']}/own-code-only"
-        assert json.loads(lab.wallet("list", author.note()["catalog"], "--json")) == {"own-code-only": prop}
+        prop, ref = author.rules()["own-code-only"], f"{author.note()['root']}/own-code-only"
+        assert json.loads(lab.wallet("list", author.note()["root"], "--json")) == {"own-code-only": prop}
         shown = lab.wallet("show", ref, "--print", "Opcodes.length")
         print(shown)
         assert "def Opcodes.length" in shown and prop in shown

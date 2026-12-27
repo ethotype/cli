@@ -64,7 +64,6 @@ fn below(world: &dyn World, named: &str, model: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::{
-        catalog::Catalog,
         composition::{Claim, Header},
         content::{Codec, hex, sha256},
         index::Index,
@@ -91,10 +90,10 @@ mod tests {
 
     /// A catalog that was read names these indexes.
     fn name(world: &Fake, indexes: &[&[Listed]]) {
-        let indexes =
+        let indexes: Vec<_> =
             indexes.iter().map(|proofs| world.block(&Index::new(proofs).unwrap().raw().unwrap(), Codec::Dag)).collect();
         seen::start(None);
-        seen::saw("example.org", &Catalog { indexes, ..Catalog::default() });
+        seen::saw("example.org", None, &indexes);
     }
 
     #[test]

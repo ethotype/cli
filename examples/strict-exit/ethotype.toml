@@ -2,7 +2,7 @@
 model = "bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba"
 
 [properties]
-right-to-exit = "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
+right-to-exit = { cid = "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe", source = "winterlock.app" }
 
 [contracts.strict-exit]
 code = "runtime.hex"

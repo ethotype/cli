@@ -27,8 +27,9 @@ def develop(developer, rule, runtime):
     if (example / "runtime.hex").read_text().strip().removeprefix("0x") != runtime.read_text():
         raise RuntimeError("The contract differs from the one in examples/strict-exit")
     project.contract("strict-exit", runtime.read_text(), "Proof")
-    # What the example has, apart from the comment and the name of the file.
+    # What the example has, apart from the comment, the name of the file and the publisher.
     wanted = (example / "ethotype.toml").read_text().split("\n", 1)[1].replace("runtime.hex", "strict-exit.hex")
+    wanted = wanted.replace("winterlock.app", rule.split("/")[0])
     if (project.folder / "ethotype.toml").read_text() != wanted:
         raise RuntimeError("examples/strict-exit has another ethotype.toml than init writes")
     return project
@@ -60,7 +61,7 @@ def exercise(reader, project, negatives):
         address = deploy(url, project, "StrictExit", first, source="StrictExit.sol")
         runtime = project / "StrictExit.hex"
         prop, snapshot = publish_rule(community, label="right-to-exit")
-        print(f"Catalog {snapshot}")
+        print(f"Root {snapshot}")
         work = develop(developer, f"{snapshot}/right-to-exit", runtime)
         if negatives:
             negative_tests(developer, work)

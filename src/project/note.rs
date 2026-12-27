@@ -24,8 +24,8 @@ pub struct Proved {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Note {
-    /// The CID of the catalog with these rules and this index.
-    pub catalog: String,
+    /// The CID of the root with these rules and this index.
+    pub root: String,
     /// The index of these proofs.
     pub index: Option<String>,
     /// The CIDs of the model and the library that ethotype.toml names.
@@ -79,9 +79,9 @@ impl Proved {
 
 impl Note {
     pub fn json(&self) -> String {
-        let Self { catalog, index, model, library, names, passed, proofs, rules, sources, contracts, roots } = self;
+        let Self { root, index, model, library, names, passed, proofs, rules, sources, contracts, roots } = self;
         let proofs: Vec<Value> = proofs.iter().map(Proved::json).collect();
-        json::canonical(&json!({"catalog": catalog, "index": index, "model": model, "library": library,
+        json::canonical(&json!({"root": root, "index": index, "model": model, "library": library,
             "names": names, "passed": passed, "proofs": proofs, "properties": rules, "sources": sources,
             "contracts": contracts, "roots": roots}))
     }
@@ -92,7 +92,7 @@ impl Note {
             value[name].as_object()?.iter().map(|(label, key)| Some((label.clone(), word(key)?))).collect()
         };
         Some(Self {
-            catalog: word(&value["catalog"])?,
+            root: word(&value["root"])?,
             index: maybe(&value["index"])?,
             model: maybe(&value["model"])?,
             library: maybe(&value["library"])?,
@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn a_note_is_read_as_it_was_written() {
         let note = Note {
-            catalog: "c".into(),
+            root: "r".into(),
             library: Some("l".into()),
             names: [("x".into(), "names".into())].into(),
             passed: ["a".into(), "b".into()].into(),

@@ -11,13 +11,13 @@
 use crate::{
     cache, catalog,
     content::{self, Codec, valid},
-    domains::{self, Listed},
+    domains::{self, Record},
     error::Result,
     ethereum::Snapshot,
     http, identity, invalid, ipfs, json,
     lean::modules::lock_within,
     models::Rule,
-    need, sys,
+    need, root, sys,
     uint::U256,
     world::World,
 };
@@ -46,7 +46,7 @@ const REASON: usize = 160;
 const KIND: usize = 32;
 /// 9999-12-31T23:59:59Z. A later time has no date that every reader writes alike.
 const LAST_TIME: u64 = 253_402_300_799;
-/// The one source that comes with the program. Its list is published like every other one.
+/// The one source that comes with the program. Its root is published like every other one.
 pub const DEFAULT: &str = "winterlock.app";
 /// The value of ETHOTYPE_NOTICES that lets a command read no list at all.
 const NONE: &str = "none";
@@ -276,13 +276,20 @@ pub fn file(path: &Path) -> Result<List> {
     List::new(models)
 }
 
-/// Where a list comes from.
+/// Where a list comes from: the root of a publisher, which also names the rules and the proofs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
-    /// One fixed list.
+    /// One fixed root. Its publisher can add nothing to it.
     Cid(String),
-    /// What a domain publishes beside its catalog.
+    /// The root that a domain names now.
     Domain(String),
+}
+
+impl Source {
+    /// A domain or the CID of a root. Whoever has the name has checked it.
+    fn new(name: &str) -> Self {
+        if valid(name, Codec::Raw) { Self::Cid(name.into()) } else { Self::Domain(name.into()) }
+    }
 }
 
 impl fmt::Display for Source {
@@ -292,36 +299,33 @@ impl fmt::Display for Source {
     }
 }
 
-/// The sources that ETHOTYPE_NOTICES names: CIDs of lists and domains, or the one word for none.
+/// The sources that ETHOTYPE_NOTICES names: domains and CIDs of roots, or the one word for none.
 pub fn chosen(setting: &str) -> Result<Vec<Source>> {
     if setting == NONE {
         return Ok(vec![]);
     }
     let mut found = vec![];
     for name in setting.split(',') {
-        let source = if valid(name, Codec::Raw) {
-            Source::Cid(name.into())
-        } else if domains::name(name).is_ok() {
-            Source::Domain(name.into())
-        } else {
+        if !valid(name, Codec::Raw) && domains::name(name).is_err() {
             found.clear();
             break;
-        };
+        }
+        let source = Source::new(name);
         if !found.contains(&source) {
             found.push(source);
         }
     }
     need!(
         (1..=MAX_SOURCES).contains(&found.len()),
-        "Set ETHOTYPE_NOTICES to 1–{MAX_SOURCES} comma-separated domains or CIDs of lists of notices, or to {NONE}"
+        "Set ETHOTYPE_NOTICES to 1–{MAX_SOURCES} comma-separated domains or CIDs of roots, or to {NONE}"
     );
     Ok(found)
 }
 
-/// The sources for rules from these domains, each once: the ones that ETHOTYPE_NOTICES names, or the domains and the
+/// The sources for rules from these domains and roots, each once: the ones that ETHOTYPE_NOTICES names, or these and the
 /// default.
-fn sources(chosen: Option<Vec<Source>>, domains: &[&str]) -> Vec<Source> {
-    let named = domains.iter().chain([&DEFAULT]).map(|domain| Source::Domain(domain.to_string()));
+fn sources(chosen: Option<Vec<Source>>, from: &[&str]) -> Vec<Source> {
+    let named = from.iter().chain([&DEFAULT]).map(|name| Source::new(name));
     let mut found: Vec<Source> = vec![];
     for source in chosen.unwrap_or_else(|| named.collect()) {
         if !found.contains(&source) {
@@ -336,33 +340,41 @@ fn sources(chosen: Option<Vec<Source>>, domains: &[&str]) -> Vec<Source> {
 pub enum Published {
     /// The block of its list.
     List(Vec<u8>),
-    /// The domain has no record of a list. `proved`: a signed answer says so, or a service that is trusted for it.
-    Nothing { proved: bool },
+    /// Its root names no list, or the domain has no root and a proof of that. Everything else that is no list is an
+    /// error, because nobody knows then what the publisher says.
+    Nothing,
 }
 
 /// What a source answered, and when.
 #[derive(Debug)]
 pub struct Answer {
-    /// The Unix time at which the domain named its list. The command can need the answer much later.
+    /// The Unix time at which the domain named its root. The command can need the answer much later.
     pub at: u64,
     pub said: Result<Published>,
 }
 
-fn read(
+pub fn read(
     source: &Source,
-    lookup: &dyn Fn(&str) -> Result<Listed>,
-    get: &dyn Fn(&str) -> Result<Vec<u8>>,
+    lookup: &dyn Fn(&str) -> Result<Record>,
+    get: &dyn Fn(&str, usize) -> Result<Vec<u8>>,
     now: &dyn Fn() -> u64,
 ) -> Answer {
-    let listed = match source {
-        Source::Cid(key) => Ok(Listed::Link(key.clone())),
+    let record = match source {
+        Source::Cid(key) => Ok(Record::Link(key.clone())),
         Source::Domain(domain) => lookup(domain),
     };
-    // The domain can name another list while the block of this one is on its way.
+    // The domain can name another root while the blocks of this one are on their way.
     let at = now();
-    let said = listed.and_then(|listed| match listed {
-        Listed::Link(key) => Ok(Published::List(get(&key)?)),
-        Listed::Nothing { proved } => Ok(Published::Nothing { proved }),
+    let said = record.and_then(|record| match record {
+        Record::Link(key) => match root::get(get, &key)?.notices {
+            Some(list) => get(&list, LIMIT).map(Published::List),
+            None => Ok(Published::Nothing),
+        },
+        Record::Nothing { proved: true } => Ok(Published::Nothing),
+        // Anybody on the way can say "no record" where nothing proves it.
+        Record::Nothing { proved: false } => {
+            Err(invalid!("No record was found, and nothing proves that there is none"))
+        }
     });
     Answer { at, said }
 }
@@ -372,7 +384,7 @@ pub fn ask(source: &Source) -> Receiver<Answer> {
     let (send, receive) = mpsc::channel();
     let source = source.clone();
     let work = move || {
-        let read = || read(&source, &domains::notices, &|key| ipfs::get(key, LIMIT), &sys::now);
+        let read = || read(&source, &domains::soon, &ipfs::get, &sys::now);
         let bug = |_| Answer { at: sys::now(), said: Err(invalid!("The lookup ended with a bug in Ethotype")) };
         let _ = send.send(catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(bug));
     };
@@ -386,20 +398,13 @@ pub fn ask(source: &Source) -> Receiver<Answer> {
 struct Read {
     /// The Unix time of that. None if the clock was set back since, so that nobody knows how long ago it was.
     at: Option<u64>,
-    /// A domain can also answer that it has none.
+    /// None if the domain publishes no notices.
     list: Option<List>,
-    /// False for an answer that there is no list which nothing proves.
-    proved: bool,
 }
 
 impl Read {
     fn age(&self, now: u64) -> Option<u64> {
         self.at.map(|at| now.saturating_sub(at))
-    }
-
-    /// Whether this says more about the list of today than another answer does.
-    fn beats(&self, other: &Self) -> bool {
-        self.at > other.at && (self.proved || !other.proved)
     }
 }
 
@@ -426,9 +431,6 @@ impl Kept {
             if let Some(list) = &read.list {
                 record["list"] = json!(String::from_utf8_lossy(&list.raw()));
             }
-            if !read.proved {
-                record["unproved"] = json!(true);
-            }
         }
         json::canonical(&record).into_bytes()
     }
@@ -437,6 +439,8 @@ impl Kept {
     /// clock was set back. It says nothing any more, but what the domain said then still counts.
     fn parse(raw: &[u8], now: u64) -> Option<Self> {
         let record = json::parse(raw).ok()?;
+        let known = |name: &String| ["asked", "slow", "read", "list"].contains(&&**name);
+        record.as_object().filter(|record| record.keys().all(known))?;
         let past = |time: &Value| match time {
             Value::Null => Some(None),
             time => time.as_u64().map(|time| Some(time).filter(|time| *time <= now)),
@@ -450,7 +454,7 @@ impl Kept {
                     None => None,
                     Some(text) => Some(decode(text.as_str()?.as_bytes()).ok()?),
                 };
-                Some(Read { at: past(at)?, list, proved: record.get("unproved").is_none() })
+                Some(Read { at: past(at)?, list })
             }
         };
         Some(Self { asked, slow, read })
@@ -515,12 +519,6 @@ struct Got {
     problem: Option<Problem>,
 }
 
-/// What counts of a copy. `expected`: the user or the program names this source, so it has a list, and an answer
-/// that it has none needs a proof.
-fn usable(read: Option<&Read>, expected: bool) -> Option<&Read> {
-    read.filter(|read| read.proved || !expected)
-}
-
 /// A copy in place of an answer. It is a problem if there is none, or if it is old or of unknown age.
 fn fallback(source: &Source, read: Option<&Read>, why: String, now: u64) -> Got {
     let source = source.clone();
@@ -534,39 +532,33 @@ fn fallback(source: &Source, read: Option<&Read>, why: String, now: u64) -> Got 
 
 /// What an answer leaves: what the command uses, and in `kept` what the machine keeps of a domain for the next
 /// command. `kept` is what it keeps now, which can be more than it had when the command began to ask.
-fn settle(source: &Source, expected: bool, kept: &mut Kept, answer: Answer, now: u64) -> Got {
+fn settle(source: &Source, kept: &mut Kept, answer: Answer, now: u64) -> Got {
     // The clock can have been set back since the answer.
     let at = answer.at.min(now);
-    let had = kept.read.as_ref().is_some_and(|read| read.list.is_some());
-    let read = match answer.said {
-        Ok(Published::List(raw)) => decode(&raw).map(|list| (Some(list), true)),
-        // Anybody on the way can answer "no record" where nothing proves it. That counts only for a domain from
-        // which nobody expects a list and this machine never had one.
-        Ok(Published::Nothing { proved }) if proved || !(expected || had) => Ok((None, proved)),
-        Ok(Published::Nothing { .. }) => Err(invalid!("No record was found, and nothing proves that there is none")),
-        Err(err) => Err(err),
-    };
+    let read = answer.said.and_then(|said| match said {
+        Published::List(raw) => decode(&raw).map(Some),
+        Published::Nothing => Ok(None),
+    });
     kept.asked = kept.asked.max(Some(at));
     match read {
-        Ok((list, proved)) => {
+        Ok(list) => {
             kept.slow = 0;
-            let new = Read { at: Some(at), list, proved };
+            let new = Read { at: Some(at), list };
             // Another command can have read the list after this answer came. Then that one counts here too.
             let read = match kept.read.take() {
-                Some(other) if other.beats(&new) => other,
+                Some(other) if other.at > new.at => other,
                 _ => new,
             };
             let list = kept.read.insert(read).list.clone();
             Got { source: source.clone(), list, problem: None }
         }
-        Err(err) => fallback(source, usable(kept.read.as_ref(), expected), http::escaped(&err.text, 200), now),
+        Err(err) => fallback(source, kept.read.as_ref(), http::escaped(&err.text, 200), now),
     }
 }
 
 /// A lookup that is under way.
 struct Asked {
     source: Source,
-    expected: bool,
     /// What the machine kept when the lookup began.
     copy: Kept,
     answer: Receiver<Answer>,
@@ -662,19 +654,18 @@ pub struct Watch<'a> {
 }
 
 impl<'a> Watch<'a> {
-    /// Start to read the lists for rules from these domains. A wrong setting is an error, and nothing is checked.
-    pub fn start(world: &'a dyn World, domains: &[&str], accepted: Vec<String>) -> Result<Self> {
+    /// Start to read the lists for rules from these domains and roots. A wrong setting is an error, and nothing is checked.
+    pub fn start(world: &'a dyn World, from: &[&str], accepted: Vec<String>) -> Result<Self> {
         let chosen = world.notice_setting().map(|setting| chosen(&setting)).transpose()?;
         let now = world.now();
         let (mut asked, mut got, mut others) = (vec![], vec![], 0);
-        for source in sources(chosen.clone(), domains) {
+        for source in sources(chosen.clone(), from) {
             let default = source == Source::Domain(DEFAULT.into());
-            let expected = chosen.is_some() || default;
             let copy = match &source {
                 Source::Domain(domain) => load(domain, now).unwrap_or_default(),
                 Source::Cid(_) => Kept::default(),
             };
-            let read = usable(copy.read.as_ref(), expected);
+            let read = copy.read.as_ref();
             let since = copy.asked.map(|asked| now.saturating_sub(asked)).filter(|since| *since < PAUSE);
             if let Some(read) = read.filter(|read| read.age(now).is_some_and(|age| age < FRESH)) {
                 got.push(Got { source, list: read.list.clone(), problem: None });
@@ -688,7 +679,7 @@ impl<'a> Watch<'a> {
             } else {
                 others += usize::from(!default);
                 let answer = world.notices(&source);
-                asked.push(Asked { source, expected, copy, answer });
+                asked.push(Asked { source, copy, answer });
             }
         }
         Ok(Self {
@@ -711,9 +702,9 @@ impl<'a> Watch<'a> {
         self
     }
 
-    /// The lists for a rule that was read through the catalogs of these domains, or through none.
-    pub fn scope<'s>(&'s self, domains: &'s [&'s str]) -> Scope<'s> {
-        Scope { watch: self, domains }
+    /// The lists for a rule that was read through these domains and roots, or through none.
+    pub fn scope<'s>(&'s self, from: &'s [&'s str]) -> Scope<'s> {
+        Scope { watch: self, from }
     }
 
     /// Take an answer in, and keep it for the next command. None if there was none in the time for it.
@@ -736,7 +727,7 @@ impl<'a> Watch<'a> {
             }
             Source::Cid(_) => None,
         };
-        let got = settle(&asked.source, asked.expected, &mut kept, answer, now);
+        let got = settle(&asked.source, &mut kept, answer, now);
         if late {
             kept.slow = (asked.copy.slow + 1).min(LONGER);
         }
@@ -791,11 +782,11 @@ impl Drop for Watch<'_> {
     }
 }
 
-/// The lists that count for one rule: those of the domains whose catalogs it was read through, and the default.
+/// The lists that count for one rule: those of the domains and roots that it was read through, and the default.
 #[derive(Clone, Copy)]
 pub struct Scope<'a> {
     watch: &'a Watch<'a>,
-    domains: &'a [&'a str],
+    from: &'a [&'a str],
 }
 
 impl Scope<'_> {
@@ -805,7 +796,7 @@ impl Scope<'_> {
         self.watch.collect();
         let got = self.watch.got.borrow();
         let (mut notices, mut unread) = (vec![], vec![]);
-        for source in sources(self.watch.chosen.clone(), self.domains) {
+        for source in sources(self.watch.chosen.clone(), self.from) {
             let known = got.iter().find(|got| got.source == source);
             let listed = known.and_then(|got| got.list.as_ref()).and_then(|list| list.models.get(model));
             notices.extend(listed.into_iter().flatten().map(|notice| (source.to_string(), notice.clone())));
@@ -923,13 +914,9 @@ mod tests {
         List::new(BTreeMap::from([(model(), notices.to_vec())])).unwrap()
     }
 
-    /// A copy of what the domain said at this time, with a proof.
+    /// A copy of what the domain said at this time.
     fn copy(asked: u64, at: u64, list: Option<&List>) -> Kept {
-        Kept {
-            asked: Some(asked),
-            read: Some(Read { at: Some(at), list: list.cloned(), proved: true }),
-            ..Kept::default()
-        }
+        Kept { asked: Some(asked), read: Some(Read { at: Some(at), list: list.cloned() }), ..Kept::default() }
     }
 
     fn about(models: usize, notices: &[Notice]) -> Result<List> {
@@ -1160,7 +1147,7 @@ mod tests {
             "Example.org".into(),
             "https://example.org".into(),
             "example.org/notices".into(),
-            // The CID of a rule or of a model is no list.
+            // The CID of a rule or of a model is no root.
             cid(b"x", Codec::Dag),
             format!("/ipfs/{key}"),
         ] {
@@ -1172,13 +1159,11 @@ mod tests {
     #[test]
     fn a_copy_is_only_what_this_program_wrote() {
         let had = copy(9, 7, Some(&list(&[wrong()])));
-        let unproved = Read { at: Some(9), list: None, proved: false };
         let undated = Read { at: None, ..had.read.clone().unwrap() };
         for kept in [
             had.clone(),
             copy(9, 9, None),
             Kept { asked: Some(9), slow: 2, read: None },
-            Kept { asked: Some(9), slow: 0, read: Some(unproved) },
             Kept { asked: Some(9), slow: 1, read: Some(undated.clone()) },
         ] {
             assert_eq!(Kept::parse(&kept.raw(), 9), Some(kept.clone()));
@@ -1195,6 +1180,8 @@ mod tests {
             text.replace("\"asked\":9", "\"asked\":9,\"slow\":-1"),
             text.replace("pcc-notices-v1", "pcc-notices-v0"),
             text.replace("SSTORE", "SSTORE\\n"),
+            // An earlier version also kept answers that nothing had proved.
+            text.replace("\"read\":7", "\"read\":7,\"unproved\":true"),
         ] {
             assert_eq!(Kept::parse(bad.as_bytes(), 9), None, "{bad}");
         }
@@ -1207,90 +1194,88 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_has_the_time_at_which_the_domain_named_its_list() {
-        let (clock, raw) = (std::cell::Cell::new(100), list(&[wrong()]).raw());
-        let block = |key: &str| {
-            clock.set(clock.get() + 60);
-            if key == "gone" { Err(invalid!("No block")) } else { Ok(raw.clone()) }
+    fn an_answer_has_the_time_at_which_the_domain_named_its_root() {
+        let (clock, raw, world) = (std::cell::Cell::new(100), list(&[wrong()]).raw(), Fake::new());
+        let key = world.block(&raw, Codec::Raw);
+        let gone = world.noted(Some(&cid(b"gone", Codec::Raw)));
+        let (root, none) = (world.noted(Some(&key)), world.noted(None));
+        let block = |key: &str, limit: usize| {
+            clock.set(clock.get() + 30);
+            world.get(key, limit)
         };
-        let ask = |says: Result<Listed>| {
+        let ask = |says: Result<Record>| {
             let answer = read(&Source::Domain(ORG.into()), &|_| says.clone(), &block, &|| clock.get());
             (answer.at, answer.said)
         };
-        // The block comes a minute later.
-        assert_eq!(ask(Ok(Listed::Link("key".into()))), (100, Ok(Published::List(raw.clone()))));
-        assert!(matches!(ask(Ok(Listed::Link("gone".into()))), (160, Err(_))));
-        assert_eq!(ask(Ok(Listed::Nothing { proved: false })), (220, Ok(Published::Nothing { proved: false })));
-        assert!(matches!(ask(Err(invalid!("offline"))), (220, Err(_))));
-        let answer = read(&Source::Cid("key".into()), &|_| panic!("asked"), &block, &|| clock.get());
-        assert_eq!((answer.at, answer.said), (220, Ok(Published::List(raw.clone()))));
+        // The two blocks come a minute later.
+        assert_eq!(ask(Ok(Record::Link(root.clone()))), (100, Ok(Published::List(raw.clone()))));
+        // A root that names no list says that there is none, and so does the proof that there is no root.
+        assert_eq!(ask(Ok(Record::Link(none))), (160, Ok(Published::Nothing)));
+        assert_eq!(ask(Ok(Record::Nothing { proved: true })), (190, Ok(Published::Nothing)));
+        // Everything else says nothing. The CID of the list itself is no root.
+        for says in [
+            Ok(Record::Nothing { proved: false }),
+            Ok(Record::Link(gone)),
+            Ok(Record::Link(cid(b"no root", Codec::Raw))),
+            Ok(Record::Link(key)),
+            Err(invalid!("offline")),
+        ] {
+            assert!(matches!(ask(says.clone()), (190.., Err(_))), "{says:?}");
+        }
+        clock.set(100);
+        let answer = read(&Source::Cid(root), &|_| panic!("asked"), &block, &|| clock.get());
+        assert_eq!((answer.at, answer.said), (100, Ok(Published::List(raw.clone()))));
     }
 
     /// What one answer of a source leaves, for each kind of source and of copy.
     #[test]
-    fn an_answer_never_drops_what_a_copy_knows_without_proof() {
+    fn only_an_answer_that_can_be_read_replaces_a_copy() {
         let (domain, block) = (Source::Domain(ORG.into()), Source::Cid(cid(b"x", Codec::Raw)));
         let (new, old) = (list(&[wrong()]), list(&[covers(5)]));
         let now = 100;
-        let settle = |source: &Source, expected, copy: &Kept, said, now| {
+        let settle = |source: &Source, copy: &Kept, said, now| {
             let mut kept = Kept { slow: 1, ..copy.clone() };
-            let got = settle(source, expected, &mut kept, Answer { at: now, said }, now);
+            let got = settle(source, &mut kept, Answer { at: now, said }, now);
             (got.list, got.problem.map(|problem| problem.instead), kept)
         };
-        let unproved = Read { at: Some(now), list: None, proved: false };
         let copies = [Kept { asked: Some(50), ..Kept::default() }, copy(50, 40, None), copy(50, 40, Some(&old))];
         for copy in copies.iter().chain([&Kept::default()]) {
-            for expected in [false, true] {
-                // A list, or a proof that there is none, replaces everything.
-                let (list, problem, kept) = settle(&domain, expected, copy, Ok(Published::List(new.raw())), now);
-                assert_eq!((list.as_ref(), problem, kept), (Some(&new), None, self::copy(now, now, Some(&new))));
-                let nothing = Published::Nothing { proved: true };
-                let (list, problem, kept) = settle(&domain, expected, copy, Ok(nothing), now);
-                assert_eq!((list, problem, kept), (None, None, self::copy(now, now, None)));
-                // Everything else leaves the copy as it is, and counts as a lookup that failed.
-                let had = copy.read.as_ref().is_some_and(|read| read.list.is_some());
-                for answer in [
-                    Err(invalid!("offline")),
-                    Ok(Published::List(b"{}".to_vec())),
-                    Ok(Published::List(new.raw()[1..].to_vec())),
-                    Ok(Published::Nothing { proved: false }),
-                ] {
-                    let believed = answer == Ok(Published::Nothing { proved: false }) && !expected && !had;
-                    let (list, problem, kept) = settle(&domain, expected, copy, answer, now);
-                    if believed {
-                        // Nobody expects a list of this domain, and it never had one.
-                        let kept_now = Kept { asked: Some(now), slow: 0, read: Some(unproved.clone()) };
-                        assert_eq!((list, problem, kept), (None, None, kept_now));
-                        continue;
-                    }
-                    assert_eq!(kept, Kept { asked: Some(now), slow: 1, read: copy.read.clone() });
-                    assert_eq!(list, had.then(|| old.clone()));
-                    // A copy that was read not long ago needs no warning.
-                    assert_eq!(problem, if copy.read.is_some() { None } else { Some(Instead::Nothing) });
-                }
+            // A list, or the word that there is none, replaces everything.
+            let (list, problem, kept) = settle(&domain, copy, Ok(Published::List(new.raw())), now);
+            assert_eq!((list.as_ref(), problem, kept), (Some(&new), None, self::copy(now, now, Some(&new))));
+            let (list, problem, kept) = settle(&domain, copy, Ok(Published::Nothing), now);
+            assert_eq!((list, problem, kept), (None, None, self::copy(now, now, None)));
+            // Everything else leaves the copy as it is, and counts as a lookup that failed.
+            let had = copy.read.as_ref().is_some_and(|read| read.list.is_some());
+            for answer in [
+                Err(invalid!("offline")),
+                Ok(Published::List(b"{}".to_vec())),
+                Ok(Published::List(new.raw()[1..].to_vec())),
+            ] {
+                let (list, problem, kept) = settle(&domain, copy, answer, now);
+                assert_eq!(kept, Kept { asked: Some(now), slow: 1, read: copy.read.clone() });
+                assert_eq!(list, had.then(|| old.clone()));
+                // A copy that was read not long ago needs no warning.
+                assert_eq!(problem, if copy.read.is_some() { None } else { Some(Instead::Nothing) });
             }
         }
         // An old copy is used with a warning that says how old it is, and so is one of unknown age.
         let (stale, later) = (copy(50, 40, Some(&old)), 40 + OLD);
-        let (list, problem, _) = settle(&domain, false, &stale, Err(invalid!("offline")), later);
+        let (list, problem, _) = settle(&domain, &stale, Err(invalid!("offline")), later);
         assert_eq!((list.as_ref(), problem), (Some(&old), None));
-        let (list, problem, _) = settle(&domain, false, &stale, Err(invalid!("offline")), later + 1);
+        let (list, problem, _) = settle(&domain, &stale, Err(invalid!("offline")), later + 1);
         assert_eq!((list.as_ref(), problem), (Some(&old), Some(Instead::Copy(Some(OLD + 1)))));
         let undated = Kept { read: Some(Read { at: None, ..stale.read.unwrap() }), ..Kept::default() };
-        let (list, problem, kept) = settle(&domain, false, &undated, Err(invalid!("offline")), now);
+        let (list, problem, kept) = settle(&domain, &undated, Err(invalid!("offline")), now);
         assert_eq!((list.as_ref(), problem), (Some(&old), Some(Instead::Copy(None))));
         assert_eq!(kept.read, undated.read);
         // Every answer is newer than a copy of unknown age.
-        let (list, _, kept) = settle(&domain, false, &undated, Ok(Published::List(new.raw())), now);
+        let (list, _, kept) = settle(&domain, &undated, Ok(Published::List(new.raw())), now);
         assert_eq!((list.as_ref(), kept), (Some(&new), copy(now, now, Some(&new))));
-        // An unproved answer that there is no list says nothing about a domain that must have one.
-        let empty = Kept { asked: Some(now), slow: 0, read: Some(unproved) };
-        let (list, problem, kept) = settle(&domain, true, &empty, Err(invalid!("offline")), now);
-        assert_eq!((list, problem, kept.read), (None, Some(Instead::Nothing), empty.read));
-        // A list that is named by its CID has no copy.
-        let (list, problem, _) = settle(&block, true, &Kept::default(), Ok(Published::List(new.raw())), now);
+        // A root that is named by its CID has no copy.
+        let (list, problem, _) = settle(&block, &Kept::default(), Ok(Published::List(new.raw())), now);
         assert_eq!((list, problem), (Some(new), None));
-        let (list, problem, _) = settle(&block, true, &Kept::default(), Err(invalid!("offline")), now);
+        let (list, problem, _) = settle(&block, &Kept::default(), Err(invalid!("offline")), now);
         assert_eq!((list, problem), (None, Some(Instead::Nothing)));
     }
 
@@ -1302,7 +1287,7 @@ mod tests {
         let (new, old) = (list(&[wrong()]), list(&[covers(5)]));
         let settle = |copy: &Kept, at, said| {
             let mut kept = copy.clone();
-            let got = settle(&domain, false, &mut kept, Answer { at, said }, 100);
+            let got = settle(&domain, &mut kept, Answer { at, said }, 100);
             assert_eq!(got.problem, None);
             (got.list, kept)
         };
@@ -1312,10 +1297,6 @@ mod tests {
         assert_eq!(settle(&copy(40, 40, Some(&new)), 50, ours()), (Some(old.clone()), copy(50, 50, Some(&old))));
         // A failed lookup of the other command says nothing about the list.
         assert_eq!(settle(&copy(60, 40, Some(&new)), 50, ours()), (Some(old.clone()), copy(60, 50, Some(&old))));
-        // Nor does an answer without a proof that there is none.
-        let read = Read { at: Some(60), list: None, proved: false };
-        let unproved = Kept { asked: Some(60), slow: 0, read: Some(read) };
-        assert_eq!(settle(&unproved, 50, ours()), (Some(old.clone()), copy(60, 50, Some(&old))));
         // The clock was set back after this answer.
         assert_eq!(settle(&Kept::default(), 5000, ours()), (Some(old.clone()), copy(100, 100, Some(&old))));
     }
@@ -1370,7 +1351,7 @@ mod tests {
         later(&world, FRESH);
         assert_eq!(shown(&world, None), (vec![], String::new(), 1));
         // The setting replaces all of them, also for a rule of a domain.
-        let key = world.block(&list(&[covers(7)]).raw(), Codec::Raw);
+        let key = world.noted(Some(&world.block(&list(&[covers(7)]).raw(), Codec::Raw)));
         world.notices = Some(format!("{key},other.org"));
         world.lists.insert("other.org".into(), None);
         later(&world, FRESH);
@@ -1474,22 +1455,32 @@ mod tests {
         let (lines, err, _) = shown(&world, Some(ORG));
         assert_eq!(lines.len(), 1);
         assert!(err.contains("example.org could not be read. No record was found, and nothing proves that"), "{err}");
-        // The default has a list, so no record of it is a lookup that failed. A domain that never had one and that
-        // only a catalog names has none. Most domains are like that.
         assert!(err.contains("winterlock.app could not be read. No record was found") && err.lines().count() == 2);
-        let (lines, err, asked) = shown(&world, Some("other.org"));
-        assert_eq!((lines.len(), asked), (0, 1));
-        assert!(!err.contains("other.org"), "{err}");
-        // A domain that the user names in the setting is expected to have a list.
-        world.notices = Some("third.org".into());
-        let (_, err, _) = shown(&world, None);
-        assert!(err.starts_with("The list of notices of third.org could not be read. No record was found"), "{err}");
-        // A signed answer that there is none is believed, also about a list that was there.
+        // Nor is it an answer about a domain that this machine has never read, or that the user names.
+        for (domain, setting) in [("other.org", None), ("third.org", Some("third.org"))] {
+            world.notices = setting.map(String::from);
+            let (lines, err, asked) = shown(&world, Some(domain));
+            assert_eq!((lines.len(), asked), (0, 1));
+            let said = format!("The list of notices of {domain} could not be read. No record was found");
+            assert!(err.contains(&said) && err.contains("There is no earlier copy"), "{err}");
+        }
+        // A root that names no list is an answer, and so is the proof that there is no root. Both count also for a
+        // domain that had a list.
         world.notices = None;
-        world.lists.insert(ORG.into(), None);
-        later(&world, FRESH);
-        let (lines, err, _) = shown(&world, Some(ORG));
-        assert!(lines.is_empty() && !err.contains("example.org"), "{err}");
+        for proof in [false, true] {
+            world.lists.insert(ORG.into(), Some(world.block(&list(&[wrong()]).raw(), Codec::Raw)));
+            later(&world, FRESH);
+            assert_eq!(shown(&world, Some(ORG)).0.len(), 1);
+            world.lists.remove(ORG);
+            if proof {
+                world.absent.push(ORG.into());
+            } else {
+                world.lists.insert(ORG.into(), None);
+            }
+            later(&world, FRESH);
+            let (lines, err, _) = shown(&world, Some(ORG));
+            assert!(lines.is_empty() && !err.contains("example.org"), "{err}");
+        }
     }
 
     /// Answer the last lookup that is still open with this list.
@@ -1659,26 +1650,26 @@ mod tests {
         assert_eq!(waited(&world).0, "0.005");
     }
 
-    /// For the domain of a catalog an answer without a proof is enough. That is no copy for a source that the user
-    /// names, which has a list.
+    /// A root without notices is an answer like a list, and so is the proof that there is no root.
     #[test]
-    fn a_copy_without_proof_is_none_for_a_source_that_the_user_names() {
-        let (mut world, _folder) = world(&[(DEFAULT, None)]);
-        world.unproved = vec![ORG.into()];
+    fn a_domain_without_notices_is_no_reason_for_a_warning() {
+        let (mut world, _folder) = world(&[(ORG, None), (DEFAULT, None)]);
+        world.absent = vec!["other.org".into()];
+        for (domain, notices) in [(ORG, None), ("other.org", None), ("other.org", Some("other.org"))] {
+            world.notices = notices.map(String::from);
+            assert_eq!(shown(&world, Some(domain)).1, "", "{domain}");
+            // The machine remembers it for a day, like a list.
+            assert_eq!(shown(&world, Some(domain)), (vec![], String::new(), 0), "{domain}");
+        }
+        // A lookup that fails says so only if nobody has read the root for a week.
+        (world.notices, world.absent) = (None, vec![]);
+        world.lists.clear();
+        later(&world, OLD);
         assert_eq!(shown(&world, Some(ORG)).1, "");
-        assert_eq!(shown(&world, Some(ORG)), (vec![], String::new(), 0));
-        world.notices = Some(ORG.into());
-        let (_, err, asked) = shown(&world, None);
-        assert!(
-            err.contains("The lookup failed 0 minutes ago") && err.contains("no earlier copy") && asked == 0,
-            "{err}"
-        );
         later(&world, PAUSE);
-        let (_, err, asked) = shown(&world, None);
-        assert!(err.contains("No record was found, and nothing proves") && asked == 1, "{err}");
-        // The other way to name it goes on as before.
-        world.notices = None;
-        assert_eq!(shown(&world, Some(ORG)), (vec![], String::new(), 0));
+        assert!(
+            shown(&world, Some(ORG)).1.contains("example.org could not be read. offline. The copy in use is 7 days")
+        );
     }
 
     #[test]
@@ -1730,7 +1721,9 @@ mod tests {
         ] {
             later(&world, FRESH);
             let watch = Watch::start(&world, &domains, vec![]).unwrap();
-            let calls = world.calls.take();
+            let asked =
+                || -> Vec<_> { world.calls.take().into_iter().filter(|call| call.starts_with("notices ")).collect() };
+            let calls = asked();
             assert_eq!(calls.len(), MAX_DOMAINS + 1);
             assert!(calls.contains(&format!("notices {DEFAULT}")) && calls.contains(&"notices a15.org".to_string()));
             assert!(watch.scope(&["a16.org"]).lines(&rule()).unwrap().is_empty());
@@ -1741,7 +1734,7 @@ mod tests {
             drop(watch);
             // The next command asks the others. Then every copy is fresh.
             drop(Watch::start(&world, &domains, vec![]).unwrap());
-            assert_eq!(world.calls.take(), ["notices a16.org", "notices a17.org"]);
+            assert_eq!(asked(), ["notices a16.org", "notices a17.org"]);
             drop(Watch::start(&world, &domains, vec![]).unwrap());
             assert_eq!(world.called("notices"), 0);
         }
@@ -1777,6 +1770,7 @@ mod tests {
             composition::{Claim, Header},
             display::harmless,
             models::deflate,
+            root::Root,
             verifier::Verdict::{self, Fail, Pass, Uncovered, Unknown},
         };
 
@@ -1867,7 +1861,7 @@ mod tests {
         fn a_notice_about_a_chain_takes_effect_at_its_time() {
             let mut world = Fake::new();
             let (prop, code) = proved(&mut world);
-            let key = listed(&world, &model(), vec![covers(1000)]);
+            let key = world.noted(Some(&listed(&world, &model(), vec![covers(1000)])));
             world.notices = Some(key.clone());
             let notice = format!(
                 "{key}: The model describes chain 1 only before 1970-01-01T00:16:40Z. Amsterdam changes the EVM."
@@ -1917,7 +1911,7 @@ mod tests {
             assert!(exit == 0 && out.starts_with("PASS source=runtime proof="), "{out}");
             assert!(err.contains("It does not speak against this check.") && world.called("observe") == 0, "{err}");
             // A model that is wrong is wrong for a file too.
-            world.notices = Some(listed(&world, &model(), vec![wrong()]));
+            world.notices = Some(world.noted(Some(&listed(&world, &model(), vec![wrong()]))));
             for target in [FIRST, &code] {
                 let (exit, out, _) = checked(&world, Pass, &["check", &prop, target]);
                 assert!(
@@ -1933,7 +1927,7 @@ mod tests {
         fn only_the_exact_model_is_accepted() {
             let mut world = Fake::new();
             let (prop, code) = proved(&mut world);
-            let key = listed(&world, &model(), vec![wrong()]);
+            let key = world.noted(Some(&listed(&world, &model(), vec![wrong()])));
             world.notices = Some(key.clone());
             for verdict in [Pass, Fail] {
                 let (exit, out, err) = checked(&world, verdict, &["check", &prop, &code, "--accept-model", &model()]);
@@ -1953,7 +1947,7 @@ mod tests {
                     )
                 );
             }
-            // The CID of another model, of the rule or of the list accepts nothing.
+            // The CID of another model, of the rule or of the root accepts nothing.
             let other = another();
             for named in [&other, &prop] {
                 let (exit, out, _) = checked(&world, Pass, &["check", &prop, &code, "--accept-model", named]);
@@ -1990,6 +1984,7 @@ mod tests {
             Silent,
             NoRecord,
             NoProof,
+            NoList,
             Empty,
             Wrong,
             Covers,
@@ -1999,11 +1994,12 @@ mod tests {
             Other,
         }
 
-        const STATES: [State; 11] = [
+        const STATES: [State; 12] = [
             State::Offline,
             State::Silent,
             State::NoRecord,
             State::NoProof,
+            State::NoList,
             State::Empty,
             State::Wrong,
             State::Covers,
@@ -2032,12 +2028,13 @@ mod tests {
             /// Let this domain be in this state.
             fn set(self, world: &mut Fake, domain: &str) {
                 world.lists.remove(domain);
+                world.absent.retain(|known| known != domain);
                 world.unproved.retain(|known| known != domain);
                 world.silent.retain(|known| known != domain);
                 match self {
                     State::Offline => {}
                     State::Silent => world.silent.push(domain.into()),
-                    State::NoRecord => drop(world.lists.insert(domain.into(), None)),
+                    State::NoRecord => world.absent.push(domain.into()),
                     State::NoProof => world.unproved.push(domain.into()),
                     _ => drop(world.lists.insert(domain.into(), self.block(world))),
                 }
@@ -2119,7 +2116,7 @@ mod tests {
         fn notices_only_ever_take_a_verdict_away() {
             let mut world = Fake::new();
             let (prop, code) = proved(&mut world);
-            world.domains.insert(DOMAIN.into(), world.block(&catalog(&[("rule", &prop)]).raw(), Codec::Raw));
+            world.domains.insert(DOMAIN.into(), world.root(&catalog(&[("rule", &prop)]), &[]));
             let (other, ours) = (another(), model());
             let options = [vec![], vec!["--accept-model", &other], vec!["--accept-model", &ours]];
             let targets = [(code.as_str(), None), (FIRST, Some(999)), (FIRST, Some(1000))];
@@ -2148,9 +2145,13 @@ mod tests {
                     }
                 }
             }
-            // The same for a list that the setting names by its CID, and for a rule that is named by its CID.
+            // The same for a root that the setting names by its CID, and for a rule that is named by its CID.
             for state in STATES {
-                let Some(key) = state.block(&world) else { continue };
+                let list = state.block(&world);
+                if list.is_none() && state != State::NoList {
+                    continue;
+                }
+                let key = world.noted(list.as_deref());
                 for (verdict, (target, time), option) in itertools(&[Pass, Fail, Unknown], &targets, &options) {
                     round += 1;
                     world.notices = Some(format!("{key},{DOMAIN}"));
@@ -2181,11 +2182,11 @@ mod tests {
         }
 
         #[test]
-        fn the_domain_of_the_catalog_and_the_default_publish_the_lists() {
+        fn the_source_of_the_rule_and_the_default_publish_the_lists() {
             let mut world = Fake::new();
             let (prop, code) = proved(&mut world);
             contract(&mut world, SECOND, b"\x01");
-            let source = world.block(&catalog(&[("rule", &prop), ("same", &prop)]).raw(), Codec::Raw);
+            let source = world.root(&catalog(&[("rule", &prop), ("same", &prop)]), &[]);
             world.domains.insert(DOMAIN.into(), source.clone());
             world.notices = None;
             let both = vec![DOMAIN.to_string(), DEFAULT.to_string()];
@@ -2195,25 +2196,30 @@ mod tests {
                 asked(&world, &["check", &format!("{DOMAIN}/rule"), FIRST, "--also", SECOND]),
                 (0, both.clone())
             );
-            // A whole catalog has two rules here. Each list is read once.
+            // There are two rules here. Each list is read once.
             assert_eq!(asked(&world, &["check", DOMAIN, &code]), (0, both.clone()));
-            // A catalog or a rule that is named by its CID has no domain.
-            assert_eq!(asked(&world, &["check", &format!("{source}/rule"), &code]), (0, default.clone()));
-            assert_eq!(asked(&world, &["check", "--catalog", &source, &code]), (0, default.clone()));
+            // A root that is named by its CID counts like a domain. A rule that is named by its CID has no source.
+            let fixed = vec![source.clone(), DEFAULT.to_string()];
+            assert_eq!(asked(&world, &["check", &format!("{source}/rule"), &code]), (0, fixed.clone()));
+            assert_eq!(asked(&world, &["show", &format!("{source}/rule")]), (0, fixed.clone()));
+            assert_eq!(asked(&world, &["check", &source, &code]), (0, fixed.clone()));
             assert_eq!(asked(&world, &["check", &prop, &code]), (0, default.clone()));
             assert_eq!(asked(&world, &["show", &prop]), (0, default.clone()));
             assert_eq!(asked(&world, &["show", &format!("{DOMAIN}/rule")]), (0, both.clone()));
-            // A choice that was saved from a domain keeps the domain. Another name in the folder has none.
-            let saved =
-                format!("[properties]\nrule = {{ cid = \"{prop}\", source = \"{DOMAIN}\" }}\nmine = \"{prop}\"\n");
-            world.file(catalog::FILE, saved);
+            // A choice keeps the domain or the root that it was saved from. Another name in the folder has none.
+            for (from, sources) in [(&source, &fixed), (&DOMAIN.to_string(), &both)] {
+                let saved =
+                    format!("[properties]\nrule = {{ cid = \"{prop}\", source = \"{from}\" }}\nmine = \"{prop}\"\n");
+                world.file(catalog::FILE, saved);
+                assert_eq!(asked(&world, &["check", "rule", &code]), (0, sources.clone()));
+            }
             assert_eq!(asked(&world, &["check", "rule", &code]), (0, both.clone()));
             assert_eq!(asked(&world, &["check", "mine", &code]), (0, default.clone()));
             assert_eq!(asked(&world, &["show", "rule"]), (0, both.clone()));
             world.verdicts.borrow_mut().push_back(Pass);
             assert_eq!(asked(&world, &["check", "--local", &code]), (0, both.clone()));
             // The setting replaces them all, and can name none.
-            let key = listed(&world, &model(), vec![covers(9000)]);
+            let key = world.noted(Some(&listed(&world, &model(), vec![covers(9000)])));
             for (setting, sources) in
                 [(format!("other.org,{key}"), vec!["other.org".to_string(), key.clone()]), ("none".into(), vec![])]
             {
@@ -2263,9 +2269,7 @@ mod tests {
             for prop in [&a, &b] {
                 world.offer(prop, b"\x01", &made(prop, b"\x01"));
             }
-            world
-                .domains
-                .insert(DOMAIN.into(), world.block(&catalog(&[("a", &a), ("b", &b), ("c", &a)]).raw(), Codec::Raw));
+            world.domains.insert(DOMAIN.into(), world.root(&catalog(&[("a", &a), ("b", &b), ("c", &a)]), &[]));
             world.notices = None;
             world.lists.insert(DOMAIN.into(), Some(listed(&world, &model(), vec![wrong()])));
             world.lists.insert(DEFAULT.into(), None);
@@ -2300,7 +2304,7 @@ mod tests {
             // Two rules on one model. What the first line says about the notice is not said again.
             let other = world.publish(&Rule::plain("pcc-rule-v1\nc ByteArray\nc False\nl 0 1\n"));
             world.offer(&other, b"\x01", &made(&other, b"\x01"));
-            world.domains.insert(DOMAIN.into(), world.block(&catalog(&[("a", &a), ("d", &other)]).raw(), Codec::Raw));
+            world.domains.insert(DOMAIN.into(), world.root(&catalog(&[("a", &a), ("d", &other)]), &[]));
             world.verdicts.borrow_mut().extend([Pass, Fail]);
             let (exit, out, err) = run(&world, &["check", DOMAIN, FIRST, "--accept-model", &model()]);
             assert_eq!((exit, words(&out)), (1, vec!["a PASS".to_string(), "d FAIL".into()]));
@@ -2390,7 +2394,7 @@ mod tests {
         fn a_result_names_the_notices_for_people_and_in_json() {
             let mut world = Fake::new();
             let (prop, _) = proved(&mut world);
-            world.domains.insert(DOMAIN.into(), world.block(&catalog(&[("rule", &prop)]).raw(), Codec::Raw));
+            world.domains.insert(DOMAIN.into(), world.root(&catalog(&[("rule", &prop)]), &[]));
             world.notices = None;
             world.lists.insert(DEFAULT.into(), Some(listed(&world, &model(), vec![covers(1000)])));
             let rule = format!("{DOMAIN}/rule");
@@ -2491,7 +2495,8 @@ mod tests {
             for reason in
                 ["PASS source=runtime proof=bafy", "FAIL", "x. PASS source=ethereum", "\"}],\"verdict\":\"PASS\""]
             {
-                world.notices = Some(listed(&world, &ours, vec![Notice::Wrong { reason: reason.into() }]));
+                let list = listed(&world, &ours, vec![Notice::Wrong { reason: reason.into() }]);
+                world.notices = Some(world.noted(Some(&list)));
                 for (mode, option) in itertools(&[0, 1, 2], &[false, true], &[()]).into_iter().map(|(a, b, _)| (a, b)) {
                     world.people = mode == 2;
                     let args = [&["check", &prop, &code][..], &["--json"][..usize::from(mode == 1)]].concat();
@@ -2510,7 +2515,8 @@ mod tests {
             // its text is not shown.
             for reason in ["It is.\nPASS source=runtime proof=x", "\u{1b}[2K\rPASS", "PASS\u{2028}PASS", "a\u{202e}b"] {
                 let list = json!({"format": FORMAT, "models": {ours.clone(): [{"kind": "wrong", "reason": reason}]}});
-                world.notices = Some(world.block(json::canonical(&list).as_bytes(), Codec::Raw));
+                let list = world.block(json::canonical(&list).as_bytes(), Codec::Raw);
+                world.notices = Some(world.noted(Some(&list)));
                 for mode in 0..3 {
                     world.people = mode == 2;
                     let args = [&["check", &prop, &code][..], &["--json"][..usize::from(mode == 1)]].concat();
@@ -2584,27 +2590,36 @@ mod tests {
             world.file("notices.toml", entry(&model()));
             let key = listed(&world, &model(), vec![covers(1_800_921_600)]);
             let size = world.blocks.borrow_mut().remove(&key).unwrap().len();
+            let root = Root { notices: Some(key.clone()), ..Root::default() }.raw().unwrap();
+            let named = cid(&root, Codec::Raw);
+            world.absent = vec![DOMAIN.into(), "wallet.eth".into()];
             world.calls.take();
             let (exit, out, err) = run(&world, &["publish", "notices", "notices.toml", "--domain", DOMAIN]);
-            assert_eq!((exit, out), (0, format!("{key}\n")));
+            assert_eq!((exit, out), (0, format!("{named}\n")));
             assert_eq!(
                 err,
                 format!(
-                    "{}  The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.\n\
+                    "Reading what example.org publishes now…\n\
+                     {}  The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.\n\
                      list of notices {key} ({size} bytes)\n\
-                     _dnslink.notices.pcc.example.org. IN TXT \"dnslink=/ipfs/{key}\"\n",
-                    model()
+                     root {named} ({} bytes)\n\
+                     The first root of example.org: notices new.\n\
+                     Add this record, before you publish anything else for the domain:\n\
+                     _dnslink.etho.example.org. IN TXT \"dnslink=/ipfs/{named}\"\n",
+                    model(),
+                    root.len()
                 )
             );
-            // One block is pinned, and no domain is changed or asked.
+            // Two blocks are pinned, and no domain is changed.
             let calls = world.calls.take();
-            assert_eq!(calls, ["publisher".to_string(), format!("put {key}")]);
+            let puts = [format!("put {key}"), format!("put {named}")];
+            assert_eq!(calls, [&["publisher".to_string(), format!("present {DOMAIN}")][..], &puts].concat());
             let (_, out, err) = run(&world, &["publish", "notices", "notices.toml", "--domain", "wallet.eth"]);
-            let record = format!("notices.pcc.wallet.eth contenthash ipfs://{key} (0xe301");
-            assert!(out == format!("{key}\n") && err.lines().last().unwrap().starts_with(&record), "{err}");
-            assert_eq!(run(&world, &["publish", "notices", "notices.toml"]).2.lines().count(), 2);
+            let record = format!("\nName:   wallet.eth\nKey:    eth.ethotype\nValue:  ipfs://{named}\n");
+            assert!(out == format!("{named}\n") && err.contains(&record), "{err}");
+            assert_eq!(run(&world, &["publish", "notices", "notices.toml"]).2.lines().count(), 4);
             // A check that reads this list answers UNKNOWN from that time on.
-            world.notices = Some(key);
+            world.notices = Some(named);
             on_chain(&mut world, Some(1), Some(1_800_921_599));
             assert_eq!(checked(&world, Pass, &["check", &prop, FIRST]).0, 0);
             on_chain(&mut world, Some(1), Some(1_800_921_600));
@@ -2613,7 +2628,8 @@ mod tests {
             // A list that withdraws every notice.
             world.file("none.toml", "notices = []\n");
             let (exit, out, _) = run(&world, &["publish", "notices", "none.toml"]);
-            assert_eq!((exit, out), (0, cid(&List::default().raw(), Codec::Raw) + "\n"));
+            let none = Root { notices: Some(cid(&List::default().raw(), Codec::Raw)), ..Root::default() };
+            assert_eq!((exit, out), (0, cid(&none.raw().unwrap(), Codec::Raw) + "\n"));
             // What names no model would be a notice about nothing. Nothing is pinned then.
             world.calls.take();
             let absent = cid(b"absent", Codec::Dag);

@@ -5,7 +5,7 @@ use crate::{
     commands::{self, Args},
     content::{self, Codec, cid, hex, sha256, suggestion, valid, validate_name},
     display::{self, Record, harmless, quoted},
-    domains,
+    domains::{self, Record as Named},
     error::{Error, Kind, Result},
     ethereum::{Snapshot, Target},
     identity,
@@ -17,6 +17,7 @@ use crate::{
     project::{self, Choice, Terms},
     property_dag,
     resolver::{self, Observed, Proof},
+    root::{self, Part},
     shared, sys, toolchain,
     verifier::{Evidence, UNCOVERED, Verdict, status},
     world::{Real, World},
@@ -46,11 +47,6 @@ fn path(text: &str) -> PathBuf {
 
 fn cid_of_any_kind(text: &str) -> bool {
     valid(text, Codec::Raw) || valid(text, Codec::Dag)
-}
-
-/// Whether this names a whole catalog by its domain.
-fn is_domain(reference: &str) -> bool {
-    reference.contains('.') && !reference.contains('/')
 }
 
 fn publish(world: &dyn World, label: &str, data: &[u8]) -> Result<String> {
@@ -107,7 +103,7 @@ fn shown(target: &Target) -> String {
 struct Given<'a> {
     /// The name of the rule.
     reference: Option<&'a str>,
-    /// The domain that a saved choice came from.
+    /// The domain or the root that a saved choice came from.
     source: Option<&'a str>,
     wallet: &'a Wallet,
     proof: Option<&'a Proof>,
@@ -147,8 +143,8 @@ impl<'a> Question<'a> {
         Ok(())
     }
 
-    /// Unverified evidence. Proofs in this directory come first, then published ones. Returns the domain of a
-    /// saved choice if its catalog was needed to find proofs and could not be read.
+    /// Unverified evidence. Proofs in this directory come first, then published ones. Returns the source of a saved choice
+    /// if its root was needed to find proofs and could not be read.
     fn candidates(
         &self,
         codes: &[Vec<u8>],
@@ -192,8 +188,8 @@ impl<'a> Question<'a> {
         // What this search asks. With the user's own indexes or many catalogs, that is not every remembered index.
         let asked = self.world.sources();
         let first = published();
-        let (Some(domain), None) = (self.given.source, self.given.proof) else { return first.map(|_| None) };
-        // An index that cannot be read is no answer yet, if the catalog of this choice names another one.
+        let (Some(source), None) = (self.given.source, self.given.proof) else { return first.map(|_| None) };
+        // An index that cannot be read is no answer yet, if the root of this choice names another one.
         let failed = match (first, &asked) {
             (Ok(true), _) => return Ok(None),
             (Ok(false), _) => None,
@@ -201,16 +197,16 @@ impl<'a> Question<'a> {
             (Err(err), _) => return Err(err),
         };
         let asked = asked.unwrap_or_default();
-        // The catalog that the choice was saved from says where its proofs are. This machine may never have read
-        // it, or it names another index by now. Only its indexes count. The rule stays the saved one.
-        self.world.progress(&format!("Reading the catalog of {domain}…"));
-        let read = catalog::indexes(self.world, domain);
+        // The root that the choice was saved from says where its proofs are. This machine may never have read it, or the
+        // domain names another one by now. Only its indexes count. The rule stays the saved one.
+        self.world.progress(&format!("Reading where {source} has its proofs…"));
+        let read = catalog::indexes(self.world, source);
         let news = read.as_ref().is_ok_and(|named| named.iter().any(|index| !asked.contains(index)));
         match (failed, read) {
             (_, Ok(_)) if news => published().map(|_| None),
             (Some(err), _) => Err(err),
             (None, Ok(_)) => Ok(None),
-            (None, Err(_)) => Ok(Some(domain)),
+            (None, Err(_)) => Ok(Some(source)),
         }
     }
 
@@ -272,7 +268,7 @@ impl<'a> Question<'a> {
         });
         let answered = results.iter().any(Option::is_some);
         let unread = match searched {
-            Ok(unread) => unread.map(|domain| format!(" The catalog of {domain} could not be read.")),
+            Ok(unread) => unread.map(|source| format!(" The root of {source} could not be read.")),
             // What is known about other targets stays.
             Err(err) if answered => Some(format!(" The search for another one failed. {err}")),
             Err(err) if uncovered[0] => {
@@ -331,7 +327,7 @@ impl<'a> Question<'a> {
             format!("No published proof found for this contract and rule.{}", unread.unwrap_or_default())
         } else {
             let advice = " Name the rule as DOMAIN/NAME, or use --proof CID_OR_FILE.";
-            let nowhere = "No proof can be found without a catalog that says where proofs are, or a proof file.";
+            let nowhere = "No proof can be found without a root that says where proofs are, or a proof file.";
             format!("{nowhere}{}", unread.unwrap_or(advice))
         };
         if let Some(name) = self.given.reference.filter(|name| content::slug(name)) {
@@ -461,7 +457,7 @@ fn check_batch(world: &dyn World, prop: &str, local: Option<Rule>, targets: &[Ta
     Ok(status(outcomes.into_iter().map(|(verdict, _)| verdict)))
 }
 
-/// Check every rule of a catalog, or of this directory without a source.
+/// Check every rule of a domain or a root, or of this directory without a source.
 fn check_all(
     world: &dyn World,
     source: Option<&str>,
@@ -475,15 +471,14 @@ fn check_all(
         None => catalog::load(world, source, false)?.entries,
     };
     let sources = if source.is_none() { saved_sources(world)? } else { BTreeMap::new() };
-    // The domain of this catalog can publish notices, and so can each domain that a choice was saved from.
-    let domain = source.and_then(notice_domain);
-    let asked: Vec<&str> = domain.into_iter().chain(sources.values().map(String::as_str)).collect();
+    // The root of these rules can name notices, and so can each one that a choice was saved from.
+    let asked: Vec<&str> = source.into_iter().chain(sources.values().map(String::as_str)).collect();
     let watch = Watch::start(world, &asked, accepted)?;
     let snapshot = world.subject(target)?;
-    // A rule has one answer, also under several names. The notices of each domain that it was saved from count.
+    // A rule has one answer, also under several names. The notices of each source that it was saved from count.
     let mut named: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (label, prop) in &entries {
-        named.entry(prop).or_default().extend(sources.get(label).map(String::as_str).or(domain));
+        named.entry(prop).or_default().extend(sources.get(label).map(String::as_str).or(source));
     }
     let mut used = BTreeSet::new();
     let mut results: BTreeMap<&str, Outcome> = BTreeMap::new();
@@ -505,7 +500,7 @@ fn check_all(
         }
         world.print(&format!("{label} {} property={prop}", results[prop.as_str()].1))?;
     }
-    need!(wallet.keys().all(|name| used.contains(name)), "Unused wallet input in catalog check");
+    need!(wallet.keys().all(|name| used.contains(name)), "Unused wallet input in a check of all rules");
     Ok(status(results.into_values().map(|(verdict, _)| verdict)))
 }
 
@@ -527,11 +522,21 @@ fn listing(world: &dyn World, source: Option<&str>) -> Result<Catalog> {
     catalog::load(world, source, true)
 }
 
-/// The domain whose catalog a rule is read through. It can publish notices beside the catalog. None for a
-/// catalog that is named by its CID, and for a name of this directory.
-fn notice_domain(reference: &str) -> Option<&str> {
-    let source = reference.split_once('/').map_or(reference, |(source, _)| source);
-    Some(source).filter(|source| is_domain(source) && domains::name(source).is_ok())
+/// The domain or the root that a rule is read through, whose notices count for it. None for the CID of a rule and for a
+/// name of this directory.
+fn origin(reference: &str) -> Option<&str> {
+    let (source, _) = reference.split_once('/')?;
+    Some(source).filter(|source| valid(source, Codec::Raw) || domains::name(source).is_ok())
+}
+
+/// What somebody has to know who saves a rule from a root that is named by its CID.
+fn fixed(world: &dyn World, source: Option<&str>) {
+    if source.is_some_and(|source| valid(source, Codec::Raw)) {
+        world.progress(
+            "Later notices of its publisher do not reach a rule that was saved from a fixed root. If there is a \
+             domain, use DOMAIN/NAME.",
+        );
+    }
 }
 
 /// Whether this can only be the name of a rule in ethotype.toml.
@@ -539,8 +544,23 @@ fn local_name(reference: &str) -> bool {
     content::slug(reference) && !cid_of_any_kind(reference)
 }
 
+/// The published rule with this name in ethotype.toml, also beside rules of the project's own. Nothing has to be compiled
+/// for it.
+fn chosen(world: &dyn World, reference: &str) -> Result<Option<String>> {
+    let file = world.folder().join(catalog::FILE);
+    let here = local_name(reference) && file.exists() && !bundle::saved(world.folder())?;
+    if here { catalog::chosen(&file, reference) } else { Ok(None) }
+}
+
 /// A property CID, and the rule itself if this directory has it. Compiles the author's own rules if needed.
 fn resolve(world: &dyn World, reference: &str, browse: bool) -> Result<(String, Option<Rule>)> {
+    if let Some(key) = chosen(world, reference)? {
+        // A terminal shows the CID with the result.
+        if !browse && !world.terminal() {
+            world.progress(&format!("property {reference} {key}"));
+        }
+        return Ok((key, None));
+    }
     if local_name(reference)
         && let Some(mut terms) = local_terms(world, true)?
     {
@@ -550,7 +570,10 @@ fn resolve(world: &dyn World, reference: &str, browse: bool) -> Result<(String, 
         };
         return Ok((identity::property_id(&rule)?, Some(rule)));
     }
-    need!(!is_domain(reference), "Choose a property from ethotype list {reference}, then use {reference}/NAME");
+    need!(
+        !root::is_reference(reference),
+        "Choose a property from ethotype list {reference}, then use {reference}/NAME"
+    );
     Ok((catalog::lookup(world, reference, browse)?, None))
 }
 
@@ -565,20 +588,20 @@ fn choice(world: &dyn World, reference: &str) -> Result<Choice> {
     }
     let (key, local) = resolve(world, reference, false)?;
     let rule = read_rule(world, &key, local)?;
-    let (source, name) = reference.split_once('/').map_or((None, reference), |(source, name)| (Some(source), name));
+    let name = reference.split_once('/').map_or(reference, |(_, name)| name);
     let label = if local_name(name) { name.into() } else { format!("rule-{}", &key[key.len() - 8..]) };
-    let source = source.filter(|source| is_domain(source)).map(String::from);
+    let source = origin(reference).map(String::from);
     Ok(Choice::Published { names: names(world, &key), rule, label, source })
 }
 
-/// The domains that the choices in ethotype.toml were saved from, by their names. ethotype add, init and prove write
-/// them. Their notices count, so a file that cannot be read is an error and never no domain.
+/// The domains and roots that the choices in ethotype.toml were saved from, by their names. ethotype add, init and prove
+/// write them. Their notices count, so a file that cannot be read is an error and never no source.
 fn saved_sources(world: &dyn World) -> Result<BTreeMap<String, String>> {
     let file = world.folder().join(catalog::FILE);
     if sys::present(&file) { catalog::sources(&file) } else { Ok(BTreeMap::new()) }
 }
 
-/// The domain that the rule with this name in ethotype.toml was saved from. None for every other way to name a rule.
+/// Where the rule with this name in ethotype.toml was saved from. None for every other way to name a rule.
 fn saved_source(world: &dyn World, reference: &str) -> Result<Option<String>> {
     Ok(if local_name(reference) { saved_sources(world)?.remove(reference) } else { None })
 }
@@ -587,7 +610,7 @@ fn read_rule(world: &dyn World, key: &str, local: Option<Rule>) -> Result<Rule> 
     if let Some(rule) = local {
         return Ok(rule);
     }
-    need!(valid(key, Codec::Dag), "Expected a property CID. Try ethotype list CATALOG_CID to select a property");
+    need!(valid(key, Codec::Dag), "Expected a property CID. ethotype list DOMAIN shows them");
     world.rule(key)
 }
 
@@ -609,17 +632,104 @@ fn publish_rules(world: &dyn World, rules: &BTreeMap<String, Rule>) -> Result {
     Ok(())
 }
 
-/// Send all blocks of the last build. Nothing is compiled, and everything is there and checked before the first one goes.
-fn publish_project(world: &dyn World, domain: Option<&str>, expected: Option<&str>) -> Result<String> {
-    if let Some(domain) = domain {
-        domains::name(domain)?;
+/// The root that a publish command sends after everything else, and the domain that is to name it.
+struct Plan<'a> {
+    domain: Option<&'a str>,
+    /// The CID of the root that the domain names now.
+    present: Option<String>,
+    /// Whether nothing but the word of the user says that the domain has no record.
+    trusted: bool,
+    raw: Vec<u8>,
+    /// What becomes of each type in the root.
+    said: String,
+}
+
+/// Read what a domain publishes now, and put what this command publishes in its place. All of this comes before the
+/// first block is sent. A root without the notices that the domain has now would let verdicts count that they withhold.
+/// So without the present root there is no new one.
+fn plan<'a>(world: &dyn World, args: &'a Args, part: Part) -> Result<Plan<'a>> {
+    let first = args.has("--first");
+    let Some(domain) = args.get("--domain") else {
+        return Ok(Plan { domain: None, present: None, trusted: false, raw: part.root().raw()?, said: String::new() });
+    };
+    domains::name(domain)?;
+    world.progress(&format!("Reading what {domain} publishes now…"));
+    let unread = |err: Error| {
+        invalid!(
+            "Nothing was published, because the present root of {domain} could not be read, and a new one could drop its \
+             notices. {err}"
+        )
+    };
+    let (present, trusted) = match world.present(domain).map_err(unread)? {
+        Named::Link(key) => {
+            need!(!first, "Nothing was published. {domain} has a record already, for {key}, so leave out --first");
+            (Some(key), false)
+        }
+        Named::Nothing { proved: true } => (None, false),
+        Named::Nothing { proved: false } if first => (None, true),
+        Named::Nothing { proved: false } => {
+            return Err(invalid!(
+                "Nothing was published. No record was found for {domain}, and nothing proves that there is none. Only if \
+                 the settings of {domain} show no record _dnslink.{}, publish its first root with {} --first",
+                domains::name(domain)?,
+                args.line()
+            ));
+        }
+    };
+    let old = present.as_ref().map(|key| root::get(&|key, limit| world.get(key, limit), key).map_err(unread));
+    let (root, said) = old.transpose()?.unwrap_or_default().with(part);
+    Ok(Plan { domain: Some(domain), present, trusted, raw: root.raw()?, said })
+}
+
+impl Plan<'_> {
+    /// Send the root, and say which record names it.
+    fn finish(self, world: &dyn World) -> Result<String> {
+        let key = publish(world, "root", &self.raw)?;
+        let Some(domain) = self.domain else {
+            world.progress(
+                "It has only what this command publishes. With --domain DOMAIN it keeps the rest of a domain.",
+            );
+            return Ok(key);
+        };
+        match &self.present {
+            Some(present) if *present == key => {
+                world.progress(&format!("{domain} names this root already, so there is no record to change."));
+                return Ok(key);
+            }
+            Some(present) => {
+                world.progress(&format!("Compared with {present}, the present root of {domain}: {}.", self.said));
+                world.progress(
+                    "Put this record in place of the present one, before you publish anything else for the domain:",
+                );
+            }
+            None => {
+                world.progress(&format!("The first root of {domain}: {}.", self.said));
+                world.progress(if self.trusted {
+                    "Add this record. If there is one with this name already, do not replace it, because its notices would \
+                     be lost. Publish again without --first then:"
+                } else {
+                    "Add this record, before you publish anything else for the domain:"
+                });
+            }
+        }
+        world.progress(&domains::record(domain, &key)?);
+        Ok(key)
     }
+}
+
+/// Send all blocks of the last build. Nothing is compiled, and everything is there and checked before the first one goes.
+fn publish_project(world: &dyn World, args: &Args) -> Result<String> {
     need!(
         world.authored()?,
         "No rule and no proof of your own here. To publish a list of published rules, use ethotype publish catalog"
     );
     let parcel = world.parcel()?;
-    need!(expected.is_none_or(|expected| parcel.catalog == expected), "Catalog differs from the reviewed build");
+    let built = parcel.part.key()?;
+    need!(
+        args.get("--expect").is_none_or(|expected| built == expected),
+        "The last build has the root {built}, which is another one than --expect says"
+    );
+    let plan = plan(world, args, parcel.part.clone())?;
     if !parcel.foreign.is_empty() {
         world.progress(&format!("From others, by CID, and sent along: {}.", parcel.foreign.join(", ")));
     }
@@ -634,22 +744,11 @@ fn publish_project(world: &dyn World, domain: Option<&str>, expected: Option<&st
             world.progress(&format!("Added them to the index {name} as well."));
         }
     }
-    if let Some(domain) = domain {
-        world.progress(&domains::record(domain, &parcel.catalog)?);
-    }
-    Ok(parcel.catalog)
+    plan.finish(world)
 }
 
-fn publish_catalog(
-    world: &dyn World,
-    source: &Catalog,
-    rules: &BTreeMap<String, Rule>,
-    domain: Option<&str>,
-) -> Result<String> {
-    if let Some(domain) = domain {
-        domains::name(domain)?;
-    }
-    let raw = source.raw();
+/// Send a list of rules that others have published, with everything that they need.
+fn publish_catalog(world: &dyn World, source: &Catalog, rules: &BTreeMap<String, Rule>) -> Result {
     let keys: BTreeSet<_> = source.entries.values().collect();
     need!(keys.into_iter().eq(rules.keys()), "Missing or unexpected catalog entries");
     let mut names = vec![];
@@ -662,11 +761,7 @@ fn publish_catalog(
     }
     publish_rules(world, rules)?;
     names.iter().try_for_each(|names| world.put(names, Codec::Raw).map(drop))?;
-    let key = publish(world, "catalog", &raw)?;
-    if let Some(domain) = domain {
-        world.progress(&domains::record(domain, &key)?);
-    }
-    Ok(key)
+    publish(world, "catalog", &source.raw()).map(drop)
 }
 
 /// The names that a publisher has for the definitions of this rule. Nothing depends on them, so it is no error if
@@ -696,22 +791,21 @@ fn render(world: &dyn World, key: &str, rule: &Rule, definition: Option<&str>) -
 }
 
 fn show(world: &dyn World, reference: &str, definition: Option<&str>) -> Result {
-    if definition.is_none() && (is_domain(reference) || valid(reference, Codec::Raw)) {
+    if definition.is_none() && root::is_reference(reference) {
         world.print(&display::listing(&listing(world, Some(reference))?, Some(reference), world.terminal()))?;
         world.progress(&format!("Read one of these rules with ethotype show {reference}/NAME."));
         return Ok(());
     }
     let (key, local) = resolve(world, reference, true)?;
-    let source = saved_source(world, reference)?;
-    let domain = source.as_deref().or_else(|| notice_domain(reference));
-    let domains: Vec<_> = domain.into_iter().collect();
+    let saved = saved_source(world, reference)?;
+    let from: Vec<_> = saved.as_deref().or_else(|| origin(reference)).into_iter().collect();
     let rule = read_rule(world, &key, local)?;
     // The lists are read while Lean prints the rule.
-    let watch = Watch::start(world, &domains, vec![])?;
+    let watch = Watch::start(world, &from, vec![])?;
     world.print(&display::overview(&rule, reference, library::about(&key).as_ref())?)?;
     world.print(&format!("\n{}", render(world, &key, &rule, definition)?))?;
     // What a publisher says against the model of this rule. Nobody verifies it.
-    watch.scope(&domains).lines(&rule)?.iter().try_for_each(|line| world.print(line))
+    watch.scope(&from).lines(&rule)?.iter().try_for_each(|line| world.print(line))
 }
 
 fn fetch(world: &dyn World, args: &Args) -> Result {
@@ -721,7 +815,8 @@ fn fetch(world: &dyn World, args: &Args) -> Result {
         return fetch_copy(world, args, reference);
     }
     need!(!args.has("--out"), "--out names a property directory. Redirect block output with > FILE");
-    let (key, local) = resolve(world, reference, true)?;
+    let block = valid(reference, Codec::Raw);
+    let (key, local) = if block { (reference.into(), None) } else { resolve(world, reference, true)? };
     let get = |key: &str, limit: usize| world.get(key, limit);
     let (data, file) = if args.has("--predicate") {
         (read_rule(world, &key, local)?.to_vec(), "predicate.expr")
@@ -761,37 +856,40 @@ fn fetch_copy(world: &dyn World, args: &Args, reference: &str) -> Result {
     ))
 }
 
-/// Save a choice from a domain in ethotype.toml, or adopt its new version.
+/// Save a choice from a domain or a root in ethotype.toml, or adopt its new version.
 fn track(world: &dyn World, reference: &str, update: bool, expected: Option<&str>) -> Result {
-    let (domain, label) = reference.split_once('/').ok_or_else(|| invalid!("Expected domain/name"))?;
-    domains::name(domain)?;
+    let source = origin(reference).ok_or_else(|| invalid!("Expected DOMAIN/NAME or ROOT_CID/NAME"))?;
+    let label = &reference[source.len() + 1..];
     validate_name(label)?;
     let file = world.folder().join(catalog::FILE);
-    need!(!bundle::saved(world.folder())? && !world.authored()?, "Use a separate directory for saved choices");
-    let (existing, sources) = if file.exists() { catalog::local(&file)? } else { Default::default() };
+    need!(!bundle::saved(world.folder())?, "Use a separate directory for saved choices");
     if update {
+        need!(!valid(source, Codec::Raw), "A root with a CID never changes. Update works for DOMAIN/NAME");
         need!(
-            sources.get(label).is_some_and(|source| source == domain),
+            saved_source(world, label)?.is_some_and(|known| known == source),
             "No tracked property {reference}. Run ethotype add {reference} first"
         );
     } else {
-        need!(!existing.contains_key(label), "{label} already exists in ethotype.toml. Try ethotype outdated");
+        let taken = file.exists() && catalog::table(&catalog::read_text(&file)?)?.contains_key(label);
+        need!(!taken, "{label} already exists in ethotype.toml. Try ethotype outdated");
     }
     let (key, names) = catalog::find(world, reference, false)?;
     need!(expected.is_none_or(|expected| key == expected), "The published property differs from the reviewed CID");
     let rule = read_rule(world, &key, None)?;
     world.progress("Checking the property in Lean before saving…");
     world.inspect(&rule, None)?;
-    catalog::edit(&file, domain, label, &key, names.as_deref(), update)?;
+    catalog::edit(&file, source, label, &key, names.as_deref(), update)?;
     let absolute = std::path::absolute(&file)?;
     world.progress(&format!("Saved {label} at this version in {}. Only the reference was saved.", absolute.display()));
+    fixed(world, Some(source));
     world.print(&format!("{label} {key}"))
 }
 
 fn outdated(world: &dyn World) -> Result {
-    let (entries, sources) = catalog::local(&world.folder().join(catalog::FILE))?;
+    let (entries, sources) = catalog::saved(&world.folder().join(catalog::FILE))?;
     let mut snapshots = BTreeMap::new();
-    for (label, domain) in &sources {
+    // What a fixed root says never changes.
+    for (label, domain) in sources.iter().filter(|(_, source)| !valid(source, Codec::Raw)) {
         if !snapshots.contains_key(domain) {
             snapshots.insert(domain, catalog::load(world, Some(domain), false)?.entries);
         }
@@ -807,18 +905,14 @@ fn outdated(world: &dyn World) -> Result {
 fn check_command(world: &dyn World, args: &Args) -> Result<i32> {
     let usage = |text: &str| args.command.error(text);
     let wallet = inputs::wallet_values(&args.all("--input")).map_err(|err| usage(&err.text))?;
-    let fixed = args.get("--catalog");
-    let whole = args.has("--local") || fixed.is_some();
+    let local = args.has("--local");
     let mut words = args.all("inputs");
-    if words.len() != 1 + usize::from(!whole) {
+    if words.len() != 1 + usize::from(!local) {
         return Err(usage("Expected a rule and a target, which is an address or a file with runtime bytecode"));
     }
     let target = words.pop().unwrap_or_default();
     let reference = words.pop();
-    if fixed.is_some_and(|key| !valid(key, Codec::Raw)) {
-        return Err(usage("Expected a catalog CID"));
-    }
-    let every = whole || reference.as_deref().is_some_and(is_domain);
+    let every = local || reference.as_deref().is_some_and(root::is_reference);
     let also = args.all("--also");
     if !also.is_empty() && (every || !target.starts_with("0x") || !also.iter().all(|address| is_address(address))) {
         return Err(usage("--also requires one property and deployed addresses"));
@@ -832,26 +926,25 @@ fn check_command(world: &dyn World, args: &Args) -> Result<i32> {
     }
     let reference = match reference {
         Some(reference) if !every => reference,
-        domain => {
+        whole => {
             if args.has("--proof") {
                 return Err(usage("--proof requires a single property"));
             }
             let target = target_of(&target).map_err(|err| usage(&err.text))?;
-            return check_all(world, fixed.or(domain.as_deref()), &target, &wallet, accepted);
+            return check_all(world, whole.as_deref(), &target, &wallet, accepted);
         }
     };
     let proof = proof_source(args)?;
     // A name that is neither an address nor a file is a wrong command line. Nothing was checked.
     let target = target_of(&target).map_err(|err| usage(&err.text))?;
     let (prop, local) = resolve(world, &reference, false)?;
-    need!(valid(&prop, Codec::Dag), "Expected a property CID. Use --catalog for a catalog CID");
     let source = saved_source(world, &reference)?;
     let source = source.as_deref();
-    let domains: Vec<_> = source.or_else(|| notice_domain(&reference)).into_iter().collect();
+    let from: Vec<_> = source.or_else(|| origin(&reference)).into_iter().collect();
     // The lists of notices are read beside the check, which does not wait for them before it has a verdict.
-    let watch = Watch::start(world, &domains, accepted)?;
+    let watch = Watch::start(world, &from, accepted)?;
     let watch = watch.shown_by_caller(also.is_empty() && (args.has("--json") || world.terminal()));
-    let notices = watch.scope(&domains);
+    let notices = watch.scope(&from);
     let (wallet, proof) = (&wallet, proof.as_ref());
     let given = Given { reference: Some(&reference), source, wallet, proof, shared: false, notices };
     if also.is_empty() {
@@ -868,35 +961,38 @@ fn publish_command(world: &dyn World, args: &Args) -> Result {
         return Err(commands::find("publish")
             .error("Use project flags with bare publish, or put --domain after publish catalog or publish notices."));
     }
+    if args.has("--first") && !args.has("--domain") {
+        return Err(args.command.error("--first says that the domain has no record yet, so it needs --domain"));
+    }
+    args.get("--domain").map(domains::name).transpose()?;
     world.publisher()?;
     let key = match kind {
-        None => publish_project(world, args.get("--domain"), args.get("--expect"))?,
+        None => publish_project(world, args)?,
         Some("notices") => {
-            let domain = args.get("--domain");
-            if let Some(domain) = domain {
-                domains::notices_name(domain)?;
-            }
             let list = notices::file(&world.folder().join(path(args.need("FILE")?)))?;
             // A CID that names no model would be a notice about nothing. Nobody would see the mistake.
             for model in list.models.keys() {
                 let known = property_dag::is_model(&|key, limit| world.get(key, limit), model);
                 need!(known?, "{model} is not the CID of a published model. ethotype show prints it as Definitions");
             }
+            let notices = Some(cid(&list.raw(), Codec::Raw));
+            let plan = plan(world, args, Part { notices, ..Part::default() })?;
             list.lines().iter().for_each(|line| world.progress(line));
-            let key = publish(world, "list of notices", &list.raw())?;
-            if let Some(domain) = domain {
-                world.progress(&domains::notices_record(domain, &key)?);
-            }
-            key
+            publish(world, "list of notices", &list.raw())?;
+            plan.finish(world)?
         }
         Some(_) => {
-            let file = path(args.get("FILE").unwrap_or(catalog::FILE));
-            let source = catalog::described(&world.folder().join(file))?;
+            let file = world.folder().join(path(args.get("FILE").unwrap_or(catalog::FILE)));
+            let source = catalog::described(&file)?;
+            let (_, proofs) = catalog::extras(&file)?;
             let mut rules = BTreeMap::new();
             for key in source.entries.values().collect::<BTreeSet<_>>() {
                 rules.insert(key.clone(), world.rule(key)?);
             }
-            publish_catalog(world, &source, &rules, args.get("--domain"))?
+            let listed = Some(cid(&source.raw(), Codec::Raw));
+            let plan = plan(world, args, Part { rules: listed, proofs, ..Part::default() })?;
+            publish_catalog(world, &source, &rules)?;
+            plan.finish(world)?
         }
     };
     world.print(&key)
@@ -915,17 +1011,20 @@ fn main(world: &dyn World, args: &Args) -> Result<i32> {
                     "This directory has an ethotype.toml. ethotype prove {reference} RUNTIME.hex adds the rule to it"
                 );
                 let choice = choice(world, reference)?;
-                let Choice::Published { rule, .. } = &choice else { return Err(invalid!("Expected a published rule")) };
+                let Choice::Published { rule, source, .. } = &choice else {
+                    return Err(invalid!("Expected a published rule"));
+                };
                 world.progress("Looking for the library that proofs of this rule use…");
                 let library = shared::library(world, rule)?;
                 world.print(&harmless(&project::adopt(&choice, library.as_ref())?))?;
+                fixed(world, source.as_deref());
             }
         },
         "build" => {
             need!(file.is_file(), "No ethotype.toml here. Run ethotype init in a new directory or enter your project.");
             world.require()?;
             let key = project::build()?;
-            world.print(&if world.terminal() { format!("Catalog {key}") } else { key })?;
+            world.print(&if world.terminal() { format!("Root {key}") } else { key })?;
         }
         "env" => {
             world.require()?;
@@ -936,14 +1035,16 @@ fn main(world: &dyn World, args: &Args) -> Result<i32> {
             let choice = choice(world, reference)?;
             world.require()?;
             world.print(&harmless(&project::prove(&choice, runtime)?))?;
+            if let Choice::Published { source, .. } = &choice {
+                fixed(world, source.as_deref());
+            }
         }
         "id" => {
             let (key, _) = resolve(world, args.need("PROPERTY")?, false)?;
-            need!(valid(&key, Codec::Dag), "Expected a property name or property CID");
             world.print(&key)?;
         }
         "list" => {
-            let source = args.get("DOMAIN_OR_CID");
+            let source = args.get("SOURCE");
             let text = if args.has("--all") || source.is_none() && !file.exists() {
                 let data = library::overview();
                 if args.has("--json") { json::canonical(&data.json()) } else { display::library_overview(&data) }
@@ -1015,6 +1116,7 @@ mod tests {
         index::Listed,
         models::deflate,
         project::Parcel,
+        root::Root,
         verifier::Verdict::{Fail, Pass, Uncovered, Unknown},
         world::fake::Fake,
     };
@@ -1023,7 +1125,7 @@ mod tests {
     const TERM: &str = "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
     const DOMAIN: &str = "example.org";
     /// What a check says if no proof index is known.
-    const NOWHERE: &str = "No proof can be found without a catalog that says where proofs are, or a proof file. \
+    const NOWHERE: &str = "No proof can be found without a root that says where proofs are, or a proof file. \
                            Name the rule as DOMAIN/NAME, or use --proof CID_OR_FILE.";
     const FIRST: &str = "0x0101010101010101010101010101010101010101";
     const SECOND: &str = "0x0202020202020202020202020202020202020202";
@@ -1083,8 +1185,8 @@ mod tests {
         let mut known = catalog(&[("rule", &key(&term()))]);
         let note: Note = note.iter().map(|(name, text)| (name.to_string(), text.to_string())).collect();
         known.notes.insert("rule".into(), note);
-        world.domains.insert(DOMAIN.into(), world.block(&known.raw(), Codec::Raw));
-        library::saw(DOMAIN, &known);
+        world.domains.insert(DOMAIN.into(), world.root(&known, &[]));
+        library::saw(DOMAIN, Some(&known), &[]);
     }
 
     #[test]
@@ -1335,10 +1437,10 @@ mod tests {
         assert_eq!(rows, [vec![vec![1.into()], vec![2.into()]], vec![vec![2.into()]]]);
         world.proofs.get_mut(&(scalar.clone(), hex(&sha256(b"\x01")))).unwrap().pop();
         // Another rule of a catalog keeps its answer.
-        let source = world.block(&catalog(&[("a", &scalar), ("b", &plain)]).raw(), Codec::Raw);
+        let source = world.root(&catalog(&[("a", &scalar), ("b", &plain)]), &[]);
         for (verdict, expected) in [(Pass, 2), (Fail, 1)] {
             world.verdicts.borrow_mut().extend([Uncovered, verdict]);
-            let (status, out, _) = run(&world, &["check", "--catalog", &source, FIRST]);
+            let (status, out, _) = run(&world, &["check", &source, FIRST]);
             assert_eq!(status, expected);
             let lines: Vec<_> = out.lines().map(|line| line.split(' ').take(2).collect::<Vec<_>>()).collect();
             assert_eq!(lines, [["a", "UNKNOWN"], ["b", word(verdict)]]);
@@ -1377,16 +1479,15 @@ mod tests {
         (prop, world.file("one.hex", "0x00"))
     }
 
-    /// Let the catalog at DOMAIN name this index. By now it lists another rule under the name of the choice.
+    /// Let the root at DOMAIN name this index. By now it lists another rule under the name of the choice.
     fn name_index(world: &mut Fake, index: Option<&str>) {
-        let mut listed = catalog(&[("rule", &key(&other()))]);
-        listed.indexes = index.into_iter().map(String::from).collect();
-        world.domains.insert(DOMAIN.into(), world.block(&listed.raw(), Codec::Raw));
+        let indexes: Vec<_> = index.into_iter().map(String::from).collect();
+        world.domains.insert(DOMAIN.into(), world.root(&catalog(&[("rule", &key(&other()))]), &indexes));
     }
 
     #[test]
     fn a_saved_choice_asks_its_source_where_the_proofs_are() {
-        // This machine has never read the catalog. The library is in a folder, like for a real command.
+        // This machine has never read the root. The library is in a folder, like for a real command.
         let (mut world, cache) = (Fake::new(), sys::TempDir::new().unwrap());
         library::start(Some(cache.path().join("library")));
         let (prop, code) = choice(&world);
@@ -1396,7 +1497,7 @@ mod tests {
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         assert!(status == 0 && out.starts_with(&format!("PASS source=runtime proof={proof} ")), "{out}");
-        // Only the index came from the catalog. The rule is the saved one, not what the catalog lists today.
+        // Only the index came from the root. The rule is the saved one, not what the catalog lists today.
         let asked = world.verified.take();
         assert_eq!((asked.len(), &asked[0].0, &asked[0].3[0].rule), (1, &prop, &term()));
         let calls = world.calls.take();
@@ -1433,14 +1534,14 @@ mod tests {
     fn a_source_is_only_asked_if_it_can_help() {
         let (mut world, index) = (Fake::new(), cid(b"index", Codec::Dag));
         let (prop, code) = choice(&world);
-        // The catalog names no index. Nothing new to look at, and the answer is the one without a catalog.
+        // The root names no index. Nothing new to look at, and the answer is the one without a root.
         name_index(&mut world, None);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         assert!(status == 2 && out.starts_with(&format!("UNKNOWN source=runtime {NOWHERE}")), "{out}");
         let calls = world.calls.take();
         let count = |word: &str| calls.iter().filter(|call| call.starts_with(word)).count();
         assert_eq!((count("discover"), count("domain")), (1, 1));
-        // A proof that the user supplies or that a known index lists needs no catalog.
+        // A proof that the user supplies or that a known index lists needs no root.
         name_index(&mut world, Some(&index));
         world.list(&index, &prop, b"\0", &made(&prop, b"\0", "listed"));
         let supplied = world.file("proof.pcc", made(&key(&term()), b"\0", "example"));
@@ -1459,7 +1560,7 @@ mod tests {
 
     #[test]
     fn a_saved_choice_asks_its_source_for_what_the_search_left_out() {
-        // The machine has read the catalog before, so it remembers the index. The user's own indexes come first,
+        // The machine has read the root before, so it remembers the index. The user's own indexes come first,
         // and then a search asks no remembered one.
         let (mut world, cache) = (Fake::new(), sys::TempDir::new().unwrap());
         library::start(Some(cache.path().join("library")));
@@ -1480,7 +1581,7 @@ mod tests {
         };
         assert_eq!((count("discover"), count("domain")), (2, 1));
         world.calls.take();
-        // If the catalog names only what the search has asked, nothing is asked twice.
+        // If the root names only what the search has asked, nothing is asked twice.
         library::start(Some(cache.path().join("library")));
         world.chosen = Some(format!("{own},{index}"));
         let (status, out, _) = run(&world, &["check", "rule", &code]);
@@ -1492,18 +1593,17 @@ mod tests {
 
     #[test]
     fn an_index_that_is_gone_does_not_hide_the_source_of_a_choice() {
-        // Another catalog, read long ago, named an index that nobody has any more.
+        // Another root, read long ago, named an index that nobody has any more.
         let (mut world, cache) = (Fake::new(), sys::TempDir::new().unwrap());
         library::start(Some(cache.path().join("library")));
         let (prop, code) = choice(&world);
         let [index, gone] = [b"index" as &[u8], b"gone"].map(|data| cid(data, Codec::Dag));
-        let mut old = catalog(&[("old", &key(&other()))]);
-        old.indexes = vec![gone.clone()];
-        world.domains.insert("old.example".into(), world.block(&old.raw(), Codec::Raw));
+        let old = catalog(&[("old", &key(&other()))]);
+        world.domains.insert("old.example".into(), world.root(&old, std::slice::from_ref(&gone)));
         assert_eq!(catalog::indexes(&world, "old.example").unwrap(), std::slice::from_ref(&gone));
         world.broken = vec![gone];
         let lost = "IPFS proof discovery failed. Retry or use --proof CID_OR_FILE. Could not read proof index.";
-        // The catalog of the choice cannot be read either, or names nothing new. Then the first error stands.
+        // The root of the choice cannot be read either, or names nothing new. Then the first error stands.
         for step in 0..2 {
             library::start(Some(cache.path().join("library")));
             let (status, out, _) = run(&world, &["check", "rule", &code]);
@@ -1521,12 +1621,12 @@ mod tests {
 
     #[test]
     fn an_unreadable_source_leaves_the_answer_unknown() {
-        let unread = format!("The catalog of {DOMAIN} could not be read.");
-        let without = "No proof can be found without a catalog that says where proofs are, or a proof file.";
+        let unread = format!("The root of {DOMAIN} could not be read.");
+        let without = "No proof can be found without a root that says where proofs are, or a proof file.";
         let mut world = Fake::new();
         let (prop, code) = choice(&world);
         let hint = format!("To prove it yourself, run ethotype prove rule {}", display::shell(&code));
-        // The domain does not answer, its catalog is gone, or what it points to is no catalog.
+        // The domain does not answer, its root is gone, or what it points to is no root.
         for step in 0..3 {
             let (status, out, _) = run(&world, &["check", "rule", &code]);
             assert_eq!((status, out), (2, format!("UNKNOWN source=runtime {without} {unread} {hint}\n")), "{step}");
@@ -1534,11 +1634,11 @@ mod tests {
             let result: Value = serde_json::from_str(&out).unwrap();
             assert_eq!((status, &result["verdict"]), (2, &json!("UNKNOWN")));
             assert_eq!(result["reason"], json!(format!("{without} {unread} {hint}")));
-            let next = if step == 0 { cid(b"gone", Codec::Raw) } else { world.block(b"no catalog", Codec::Raw) };
+            let next = if step == 0 { cid(b"gone", Codec::Raw) } else { world.block(b"no root", Codec::Raw) };
             world.domains.insert(DOMAIN.into(), next);
         }
         assert!(world.verified.take().is_empty());
-        // Other indexes are still asked. What they do not have is not found, and the catalog might have said more.
+        // Other indexes are still asked. What they do not have is not found, and the root might have said more.
         world.indexed = true;
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         let nothing = "No published proof found for this contract and rule.";
@@ -1634,9 +1734,11 @@ mod tests {
             &["check", &dag, FIRST, &code],
             &["check", "--local", FIRST, "--proof", &raw],
             &["check", DOMAIN, FIRST, "--proof", &raw],
-            &["check", "--catalog", &raw, &code, "--proof", &raw],
+            &["check", &raw, &code, "--proof", &raw],
             &["check", &dag, FIRST, "--proof", &dag],
-            &["check", "--catalog", &dag, FIRST],
+            &["check", &raw, FIRST, "--json"],
+            &["check", &raw, FIRST, "--also", SECOND],
+            &["check", "--local", &raw, FIRST],
             &["check", DOMAIN, FIRST, "--json"],
             &["check", DOMAIN, FIRST, "--also", SECOND],
             &["check", &dag, &code, "--also", SECOND],
@@ -1665,9 +1767,9 @@ mod tests {
             for prop in [&a, &b] {
                 world.offer(prop, b"\x01", &made(prop, b"\x01", "proof"));
             }
-            let source = world.block(&catalog(&[("a", &a), ("b", &b), ("c", &a)]).raw(), Codec::Raw);
+            let source = world.root(&catalog(&[("a", &a), ("b", &b), ("c", &a)]), &[]);
             world.domains.insert(DOMAIN.into(), source.clone());
-            for args in [&["check", DOMAIN, FIRST][..], &["check", "--catalog", &source, FIRST]] {
+            for args in [&["check", DOMAIN, FIRST][..], &["check", &source, FIRST]] {
                 world.verdicts.borrow_mut().extend([Pass, second]);
                 let (status, out, _) = run(&world, args);
                 assert_eq!(status, expected);
@@ -1689,21 +1791,21 @@ mod tests {
         for prop in [&plain, &scalar] {
             world.offer(prop, b"\x01", &made(prop, b"\x01", "proof"));
         }
-        let source = world.block(&catalog(&[("a", &plain), ("b", &scalar)]).raw(), Codec::Raw);
-        let args = ["check", "--catalog", &source, FIRST, "--input", "owner=42"];
+        let source = world.root(&catalog(&[("a", &plain), ("b", &scalar)]), &[]);
+        let args = ["check", &source, FIRST, "--input", "owner=42"];
         world.verdicts.borrow_mut().extend([Pass, Fail]);
         assert_eq!(run(&world, &args).0, 1);
         let rows: Vec<_> = world.verified.take().into_iter().map(|(_, _, rows, _)| rows).collect();
         assert_eq!(rows, [vec![vec![]], vec![vec![7.into(), 42.into()]]]);
         // A missing value makes one rule unknown. A value that no rule reads is an error.
         world.verdicts.borrow_mut().push_back(Pass);
-        let (status, out, _) = run(&world, &args[..4]);
+        let (status, out, _) = run(&world, &args[..3]);
         assert_eq!(status, 2);
         assert!(out.starts_with("a PASS") && out.contains("\nb UNKNOWN"), "{out}");
         world.verdicts.borrow_mut().extend([Pass, Pass]);
         let (status, out, _) = run(&world, &[&args[..], &["--input", "typo=1"]].concat());
         assert_eq!(status, 2);
-        assert!(out.ends_with("UNKNOWN Unused wallet input in catalog check\n"), "{out}");
+        assert!(out.ends_with("UNKNOWN Unused wallet input in a check of all rules\n"), "{out}");
     }
 
     #[test]
@@ -1780,10 +1882,10 @@ mod tests {
         // could not be read has no answer, and the others have theirs.
         let plain = world.publish(&term());
         world.offer(&plain, b"\x01", &made(&plain, b"\x01", "proof"));
-        let source = world.block(&catalog(&[("a", &prop), ("b", &plain)]).raw(), Codec::Raw);
+        let source = world.root(&catalog(&[("a", &prop), ("b", &plain)]), &[]);
         world.lost.set(1);
         world.verdicts.borrow_mut().push_back(Pass);
-        let (status, out, _) = run(&world, &["check", "--catalog", &source, FIRST]);
+        let (status, out, _) = run(&world, &["check", &source, FIRST]);
         assert_eq!(status, 2);
         let lines: Vec<_> = out.lines().collect();
         assert!(lines[0].starts_with("a UNKNOWN source=ethereum eth_getStorageAt failed: hash is not"), "{out}");
@@ -1836,12 +1938,13 @@ mod tests {
         let mut blocks: Vec<String> = rules.iter().map(|(_, rule)| world.publish(rule)).collect();
         let (proof, index) = (world.block(b"proof", Codec::Raw), world.block(b"index", Codec::Dag));
         let entries = rules.iter().map(|(label, rule)| (label.to_string(), key(rule))).collect();
-        let raw = Catalog::new(entries, BTreeMap::new(), BTreeMap::new(), vec![index.clone()]).unwrap().raw();
+        let raw = Catalog::new(entries, BTreeMap::new(), BTreeMap::new()).unwrap().raw();
         let catalog = world.block(&raw, Codec::Raw);
+        let part = Part { rules: Some(catalog.clone()), proofs: Some(vec![index.clone()]), ..Part::default() };
         blocks.extend([proof.clone(), index.clone(), catalog.clone()]);
         let proofs = vec![Listed { property: blocks[0].clone(), digest: "00".repeat(32), proof }];
         let summary = "2 rules and the catalog".into();
-        let parcel = Parcel { blocks, catalog, index: Some(index), proofs, summary, foreign: vec![] };
+        let parcel = Parcel { blocks, part, index: Some(index), proofs, summary, foreign: vec![] };
         world.parcel = Some(parcel.clone());
         (world, parcel)
     }
@@ -1851,31 +1954,38 @@ mod tests {
         let (mut world, parcel) = built(&[("a", term()), ("b", other())]);
         world.calls.take();
         let (status, out, err) = run(&world, &["publish"]);
-        assert_eq!((status, out), (0, parcel.catalog.clone() + "\n"));
+        let root = parcel.part.key().unwrap();
+        assert_eq!((status, out), (0, format!("{root}\n")));
         assert_eq!(
             err.lines().collect::<Vec<_>>(),
             [
                 "Publishing 2 rules and the catalog, 5 blocks…",
                 &format!("Index of the proofs {}", parcel.index.clone().unwrap()),
+                &format!("root {root} ({} bytes)", parcel.part.root().raw().unwrap().len()),
+                "It has only what this command publishes. With --domain DOMAIN it keeps the rest of a domain.",
             ]
         );
-        // Every block in this order, the catalog last. Lean has nothing to do.
+        // Every block in this order, the root last. Lean has nothing to do.
         let calls = world.calls.take();
         assert_eq!(calls[0], "publisher");
         let sent: Vec<_> = calls.iter().filter_map(|call| call.strip_prefix("put ")).collect();
-        assert_eq!(sent, parcel.blocks);
+        assert_eq!(sent, [&parcel.blocks[..], std::slice::from_ref(&root)].concat());
         assert!(!calls.iter().any(|call| call.starts_with("inspect") || call == "require"), "{calls:?}");
-        assert_eq!(calls.last().unwrap(), "announce 1");
+        assert_eq!(calls[calls.len() - 2], "announce 1");
         // The user's own index, and what somebody else has made.
         world.name = Some("k51own".into());
         world.parcel.as_mut().unwrap().foreign = vec!["the model bafy".into(), "the rule x bafy".into()];
-        let err = run(&world, &["publish", "--expect", &parcel.catalog]).2;
+        let err = run(&world, &["publish", "--expect", &root]).2;
         assert!(err.contains("Added them to the index k51own as well."), "{err}");
         assert!(err.starts_with("From others, by CID, and sent along: the model bafy, the rule x bafy.\n"), "{err}");
         world.calls.take();
 
-        let (status, _, err) = run(&world, &["publish", "--expect", &cid(b"x", Codec::Raw)]);
-        assert_eq!((status, &err[..]), (2, "ERROR Catalog differs from the reviewed build\n"));
+        // The CID of the catalog is not the one that was reviewed.
+        for expected in [cid(b"x", Codec::Raw), parcel.part.rules.unwrap()] {
+            let (status, _, err) = run(&world, &["publish", "--expect", &expected]);
+            let said = format!("ERROR The last build has the root {root}, which is another one than --expect says\n");
+            assert_eq!((status, err), (2, said));
+        }
         world.parcel = None;
         assert_eq!(run(&world, &["publish"]).2, "ERROR Run ethotype build again\n");
         world.terms = None;
@@ -1891,18 +2001,21 @@ mod tests {
         world.file("ethotype.toml", format!("[properties]\na = \"{a}\"\nb = \"{b}\"\n"));
         for args in [&["publish", "catalog"][..], &["publish", "catalog", "ethotype.toml"]] {
             world.calls.take();
-            assert_eq!(run(&world, args), (0, cid(&source.raw(), Codec::Raw) + "\n", world_label(&source)));
+            let part = Part { rules: Some(cid(&source.raw(), Codec::Raw)), ..Part::default() };
+            let (status, out, err) = run(&world, args);
+            assert_eq!((status, out), (0, part.key().unwrap() + "\n"));
+            assert!(err.starts_with(&world_label(&source)), "{err}");
             let calls = world.calls.take();
             let first = calls.iter().position(|call| call.starts_with("put")).unwrap();
             assert!(calls[first..].iter().all(|call| call.starts_with("put")), "{calls:?}");
             assert_eq!(calls[..first].iter().filter(|call| call.starts_with("inspect")).count(), 2);
-            // The model once, two blocks for each rule and the catalog.
-            assert_eq!(calls.len() - first, 1 + 4 + 1);
+            // The model once, two blocks for each rule, the catalog and the root.
+            assert_eq!(calls.len() - first, 1 + 4 + 2);
         }
         // A rule that is not the one in the catalog.
         let rules = BTreeMap::from([(a.clone(), term()), (b, term())]);
-        assert_eq!(publish_catalog(&world, &source, &rules, None).unwrap_err().text, "Rule differs from catalog");
-        assert!(publish_catalog(&world, &source, &BTreeMap::from([(a, term())]), None).is_err());
+        assert_eq!(publish_catalog(&world, &source, &rules).unwrap_err().text, "Rule differs from catalog");
+        assert!(publish_catalog(&world, &source, &BTreeMap::from([(a, term())])).is_err());
         assert_eq!(world.called("put"), 0);
     }
 
@@ -1910,15 +2023,154 @@ mod tests {
         format!("catalog {} ({} bytes)\n", cid(&source.raw(), Codec::Raw), source.raw().len())
     }
 
+    /// The three commands that publish something, in a folder where each of them can. Returns a list of notices too.
+    fn publisher() -> (Fake, Parcel, [Vec<&'static str>; 3], String) {
+        let (mut world, parcel) = built(&[("a", term())]);
+        world.file("list.toml", format!("[properties]\nb = \"{}\"\n", world.publish(&other())));
+        world.file("notices.toml", "notices = []\n");
+        let list = cid(&notices::List::default().raw(), Codec::Raw);
+        world.absent = vec!["new.org".into()];
+        world.unproved = vec!["plain.org".into()];
+        let commands =
+            [vec!["publish"], vec!["publish", "catalog", "list.toml"], vec!["publish", "notices", "notices.toml"]];
+        (world, parcel, commands, list)
+    }
+
+    /// The root that a command has printed.
+    fn sent(world: &Fake, out: &str) -> Root {
+        root::decode(&world.blocks.borrow()[out.trim()]).unwrap()
+    }
+
     #[test]
-    fn a_domain_gets_its_record() {
-        let (world, _) = built(&[("a", term())]);
-        let (status, out, err) = run(&world, &["publish", "--domain", DOMAIN]);
-        assert_eq!(status, 0);
-        assert!(err.contains(DOMAIN) && err.contains(out.trim()), "{err}");
+    fn a_domain_keeps_what_a_command_does_not_publish() {
+        let (mut world, parcel, commands, list) = publisher();
+        let [rules, notices] = [b"rules" as &[u8], b"notices"].map(|block| cid(block, Codec::Raw));
+        let later = BTreeMap::from([("attestations".to_string(), json!({"chain": 1, "schema": "0xab"}))]);
+        let known = vec!["k51".to_string() + &"a".repeat(59)];
+        let old = Root { rules: Some(rules), notices: Some(notices), proofs: known.clone(), others: later };
+        let present = world.block(&old.raw().unwrap(), Codec::Raw);
+        world.domains.insert(DOMAIN.into(), present.clone());
+        let last = "attestations, which this version does not know, kept";
+        let choices = Some(cid(&catalog(&[("b", &key(&other()))]).raw(), Codec::Raw));
+        let own = parcel.part.proofs.clone().unwrap();
+        let publish = |list: &str, command: &[&str], new: Root, said: &str| {
+            let path = world.folder.path().join("list.toml");
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(&path, format!("{list}{text}")).unwrap();
+            let (status, out, err) = run(&world, &[command, &["--domain", DOMAIN]].concat());
+            fs::write(&path, text).unwrap();
+            assert_eq!((status, sent(&world, &out)), (0, new), "{err}");
+            let said = format!("Compared with {present}, the present root of {DOMAIN}: {said}, {last}.\n");
+            assert!(err.contains(&said), "{err}");
+            let record = format!("anything else for the domain:\n{}\n", domains::record(DOMAIN, out.trim()).unwrap());
+            assert!(err.contains("Put this record in place of the present one") && err.ends_with(&record), "{err}");
+            // All of this is read before the first block goes, and the root is the last one.
+            let calls = world.calls.take();
+            let at = |word: &str| calls.iter().position(|call| call.starts_with(word)).unwrap();
+            assert!(at(&format!("present {DOMAIN}")) < at("put "), "{calls:?}");
+            assert_eq!(*calls.last().unwrap(), format!("put {}", out.trim()));
+        };
+        let [project, choice, notes] = &commands;
+        let new = Root { rules: parcel.part.rules.clone(), proofs: own, ..old.clone() };
+        publish("", project, new, "rules replaced, notices kept, proofs replaced");
+        // A file says something about proofs only if it has a list of indexes.
+        let listed = Root { rules: choices, ..old.clone() };
+        publish("", choice, listed.clone(), "rules replaced, notices kept, proofs kept");
+        let index = cid(b"index", Codec::Dag);
+        let new = Root { proofs: vec![index.clone()], ..listed.clone() };
+        publish(&format!("indexes = [\"{index}\"]\n"), choice, new, "rules replaced, notices kept, proofs replaced");
+        let new = Root { proofs: vec![], ..listed.clone() };
+        publish("indexes = []\n", choice, new, "rules replaced, notices kept, proofs removed");
+        let new = Root { notices: Some(list.clone()), ..old.clone() };
+        publish("", notes, new.clone(), "rules kept, notices replaced, proofs kept");
+        // Nothing has changed since the last time, so there is no record to set.
+        let key = world.block(&new.raw().unwrap(), Codec::Raw);
+        world.domains.insert(DOMAIN.into(), key.clone());
+        let (status, out, err) = run(&world, &[&notes[..], &["--domain", DOMAIN]].concat());
+        assert_eq!((status, out), (0, format!("{key}\n")));
+        assert!(err.ends_with("example.org names this root already, so there is no record to change.\n"), "{err}");
+        // A project without a proof and without indexes says nothing about proofs.
+        world.domains.insert(DOMAIN.into(), present);
+        let part = Part { proofs: None, ..parcel.part.clone() };
+        world.parcel = Some(Parcel { part, index: None, proofs: vec![], ..parcel.clone() });
+        let (_, out, err) = run(&world, &["publish", "--domain", DOMAIN]);
+        assert_eq!(sent(&world, &out), Root { rules: parcel.part.rules, ..old });
+        assert!(err.contains("rules replaced, notices kept, proofs kept, "), "{err}");
+    }
+
+    /// A root without the notices of a domain would turn UNKNOWN into PASS for everybody who reads it. So nothing is
+    /// sent if anything about the present root is not known.
+    #[test]
+    fn nothing_goes_out_over_a_root_that_cannot_be_read() {
+        let (mut world, _, commands, list) = publisher();
+        let root = Root { notices: Some(list.clone()), ..Root::default() }.raw().unwrap();
+        let catalog = world.block(&catalog(&[("a", &key(&term()))]).raw(), Codec::Raw);
+        let domains = [
+            ("gone.org", cid(b"nobody has this block", Codec::Raw)),
+            ("other.org", world.block(b"PASS", Codec::Raw)),
+            ("catalog.org", catalog),
+            ("later.org", world.block(&String::from_utf8(root).unwrap().replace("v1", "v2").into_bytes(), Codec::Raw)),
+        ];
+        world.domains.extend(domains.map(|(domain, key)| (domain.to_string(), key)));
+        let refused = |args: &[&str], reasons: &[&str]| {
+            world.calls.take();
+            let (status, out, err) = run(&world, args);
+            assert!(status == 2 && out.is_empty() && !err.contains("dnslink="), "{args:?} {out}{err}");
+            for reason in [&["Nothing was published"], reasons].concat() {
+                assert!(err.contains(reason), "{reason}: {err}");
+            }
+            assert_eq!(world.called("put") + world.called("announce"), 0, "{args:?}");
+        };
+        for command in &commands {
+            for (domain, reason) in [
+                // The lookup fails: nobody answers, a server fails or a signature is broken.
+                ("offline.org", "offline"),
+                ("gone.org", "No block"),
+                ("other.org", "Expected a canonical Ethotype root"),
+                ("catalog.org", "This is the CID of a catalog"),
+                ("later.org", "Expected a canonical Ethotype root"),
+            ] {
+                let args = [&command[..], &["--domain", domain]].concat();
+                let why =
+                    format!("the present root of {domain} could not be read, and a new one could drop its notices");
+                refused(&args, &[&why, reason]);
+                // The word of the user is no way around it. A record that is there is an error of its own.
+                let first = [&args[..], &["--first"]].concat();
+                let found = format!("{domain} has a record already");
+                refused(&first, &[if domain == "offline.org" { &why } else { &found }]);
+            }
+            // No record, and nothing proves that. The message has the command for somebody who knows better.
+            let args = [&command[..], &["--domain", "plain.org"]].concat();
+            let next = format!("publish its first root with ethotype {} --first", args.join(" "));
+            refused(&args, &["nothing proves that there is none", "show no record _dnslink.etho.plain.org,", &next]);
+        }
+    }
+
+    #[test]
+    fn a_domain_gets_its_first_root() {
+        let (mut world, parcel, commands, list) = publisher();
+        world.absent.push("wallet.eth".into());
+        let rules = Some(cid(&catalog(&[("b", &key(&other()))]).raw(), Codec::Raw));
+        let roots =
+            [parcel.part.root(), Root { rules, ..Root::default() }, Root { notices: Some(list), ..Root::default() }];
+        for (command, root) in commands.iter().zip(roots) {
+            for (domain, first) in [("new.org", false), ("new.org", true), ("plain.org", true), ("wallet.eth", false)] {
+                let flag = &["--first"][..usize::from(first)];
+                let (status, out, err) = run(&world, &[&command[..], &["--domain", domain], flag].concat());
+                assert_eq!((status, sent(&world, &out)), (0, root.clone()), "{err}");
+                let record = format!("{}\n", domains::record(domain, out.trim()).unwrap());
+                assert!(err.contains(&format!("The first root of {domain}: ")) && err.ends_with(&record), "{err}");
+                // Nobody has proved that there is no record, so there can be one with notices in its root.
+                assert_eq!(err.contains("do not replace it, because its notices would be lost"), domain == "plain.org");
+            }
+        }
         world.calls.take();
-        assert_eq!(run(&world, &["publish", "--domain", "Bad_domain"]).0, 2);
-        assert_eq!(world.called("put"), 0);
+        for command in &commands {
+            let (status, _, err) = run(&world, &[&command[..], &["--first"]].concat());
+            assert!(status == 64 && err.contains("so it needs --domain"), "{err}");
+            assert_eq!(run(&world, &[&command[..], &["--domain", "Bad_domain"]].concat()).0, 2);
+        }
+        assert!(world.calls.take().is_empty());
     }
 
     #[test]
@@ -1946,7 +2198,7 @@ mod tests {
         let mut world = Fake::new();
         let prop = world.publish(&term());
         property_dag::publish_models(&|data, codec| world.put(data, codec), &[&**term().model()]).unwrap();
-        let source = world.block(&catalog(&[("test", &prop)]).raw(), Codec::Raw);
+        let source = world.root(&catalog(&[("test", &prop)]), &[]);
         world.domains.insert(DOMAIN.into(), source);
         let out = world.folder.path().join("copy");
         let args = ["fetch", "example.org/test", "--out", "copy"];
@@ -1988,11 +2240,11 @@ mod tests {
             // Without a block there is only its CID.
             let names = names.map_or(cid(b"gone", Codec::Raw), |names| world.block(names, Codec::Raw));
             known.names.insert("rule".into(), names.clone());
-            world.domains.insert(DOMAIN.into(), world.block(&known.raw(), Codec::Raw));
+            world.domains.insert(DOMAIN.into(), world.root(&known, &[]));
             library::start(None);
             names
         };
-        world.domains.insert(DOMAIN.into(), world.block(&catalog(&[("rule", &prop)]).raw(), Codec::Raw));
+        world.domains.insert(DOMAIN.into(), world.root(&catalog(&[("rule", &prop)]), &[]));
         let (_, plain, said) = run(&world, &["show", "example.org/rule"]);
         assert!(plain.contains("\nTrue\n") && !said.contains("names"), "{plain}{said}");
         named(&mut world, Some(b"pcc-names-v1\nPASS"));
@@ -2040,7 +2292,7 @@ mod tests {
             // The names go out before the catalog that names them.
             let sent: Vec<_> = world.calls.take().into_iter().filter(|call| call.starts_with("put ")).collect();
             if status == 0 {
-                assert_eq!(sent[sent.len() - 2], format!("put {names}"));
+                assert_eq!(sent[sent.len() - 3], format!("put {names}"));
             } else {
                 assert!(sent.is_empty() && said.contains("The names for rule do not fit it: "), "{said}");
             }
@@ -2054,7 +2306,7 @@ mod tests {
         let read = || fs::read_to_string(&file).unwrap();
         let (old, new) = (world.publish(&term()), world.publish(&other()));
         let serve = |world: &mut Fake, prop: &str| {
-            let source = world.block(&catalog(&[("rule", prop)]).raw(), Codec::Raw);
+            let source = world.root(&catalog(&[("rule", prop)]), &[]);
             world.domains.insert(DOMAIN.into(), source);
         };
         serve(&mut world, &old);
@@ -2096,13 +2348,32 @@ mod tests {
             world.file(catalog::FILE, format!("[properties]\n{}", row(&old, known)));
             let mut listed = catalog(&[("rule", &new)]);
             listed.names.extend(published.map(|names| ("rule".to_string(), names.to_string())));
-            world.domains.insert(DOMAIN.into(), world.block(&listed.raw(), Codec::Raw));
+            world.domains.insert(DOMAIN.into(), world.root(&listed, &[]));
             let (status, _, err) = run(&world, &["update", reference, "--expect", &new]);
             assert_eq!((status, read()), (0, format!("[properties]\n{}", row(&new, expected))), "{err}");
         }
+        // In a project with rules of its own and contracts, a published rule is a saved choice all the same.
+        world.file("Mine.lean", "");
+        world.file("token.hex", "00");
+        let project = |more: &str| {
+            format!("[properties]\nmine = \"Mine.lean\"\n{more}\n[contracts.token]\ncode = \"token.hex\"\n")
+        };
+        let row = |prop: &str| format!("rule = {{ cid = \"{prop}\", source = \"{DOMAIN}\" }}\n");
+        world.file(catalog::FILE, project(""));
         world.terms = Some(Terms::new());
-        let (_, _, err) = run(&world, &["add", "example.org/x"]);
-        assert_eq!(err, "ERROR Use a separate directory for saved choices\n");
+        assert_eq!(run(&world, &["outdated"]), (0, String::new(), String::new()));
+        serve(&mut world, &old);
+        assert_eq!(run(&world, &["add", reference]).0, 0);
+        assert_eq!(read(), project(&row(&old)));
+        serve(&mut world, &new);
+        assert_eq!(run(&world, &["outdated"]).1, format!("example.org/rule {old} -> {new}\n"));
+        assert_eq!(run(&world, &["update", reference, "--expect", &new]).0, 0);
+        assert_eq!(read(), project(&row(&new)));
+        // Nothing has to be built for its name, so it works in a copy of the project from somebody else too.
+        assert_eq!(run(&world, &["id", "rule"]).1, format!("{new}\n"));
+        assert!(world.calls.borrow().iter().all(|call| !call.starts_with("terms")));
+        let (_, _, err) = run(&world, &["add", "example.org/mine"]);
+        assert_eq!(err, "ERROR mine already exists in ethotype.toml. Try ethotype outdated\n");
     }
 
     #[test]

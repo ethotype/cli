@@ -2,7 +2,7 @@
 use crate::{
     catalog::Catalog,
     content::Codec,
-    domains,
+    domains::{self, Record},
     error::Result,
     ethereum::{self, Snapshot, Target},
     index::{Index, Listed},
@@ -40,8 +40,14 @@ pub trait World {
         project::described(terms)
     }
 
+    /// The CID of the root that a domain names.
     fn domain(&self, domain: &str, browse: bool) -> Result<String> {
         domains::resolve(domain, browse)
+    }
+
+    /// The record of a domain that somebody is about to replace.
+    fn present(&self, domain: &str) -> Result<Record> {
+        domains::present(domain)
     }
 
     /// A block that the project in this directory has built, or a published one.
@@ -79,7 +85,7 @@ pub trait World {
         ipfs::discover(prop, digest, &named, &known, visit)
     }
 
-    /// The indexes that discover asks now. The user, a catalog that was read or the project file names them.
+    /// The indexes that discover asks now. The user, a root that was read or the project file names them.
     fn sources(&self) -> Result<Vec<String>> {
         let (named, known) = library::indexes();
         ipfs::sources(&named, &known)
@@ -193,7 +199,7 @@ pub mod fake {
         content::{cid, hex, sha256},
         error::{Error, Kind},
         identity, invalid,
-        notices::Published,
+        root::Root,
         verifier::Verdict,
     };
     use std::{
@@ -233,8 +239,12 @@ pub mod fake {
         pub parcel: Option<Parcel>,
         /// The name of the user's own index.
         pub name: Option<String>,
-        /// Catalog CIDs by domain.
+        /// The CIDs of roots by domain.
         pub domains: BTreeMap<String, String>,
+        /// Domains whose record is not there, with a proof.
+        pub absent: Vec<String>,
+        /// Domains that have no record, which nothing proves.
+        pub unproved: Vec<String>,
         pub blocks: RefCell<BTreeMap<String, Vec<u8>>>,
         /// Rules by property CID, for tests with made-up CIDs. The others are read from blocks.
         pub rules: BTreeMap<String, Rule>,
@@ -262,11 +272,9 @@ pub mod fake {
         pub saved: Vec<(PathBuf, Vec<u8>)>,
         /// ETHOTYPE_NOTICES. A new world reads no list, so that only a test about notices has any.
         pub notices: Option<String>,
-        /// What a domain says about its list of notices: its CID, or with a signature that it has none. A domain
-        /// that is not here cannot be reached.
+        /// The CID of the list of notices that the root of a domain names, or None if it names none. A lookup for
+        /// notices reaches no other domain, so that it can fail beside one for rules.
         pub lists: BTreeMap<String, Option<String>>,
-        /// Domains that have no record of a list, which nothing proves.
-        pub unproved: Vec<String>,
         /// Sources that do not answer in time. Their lookups stay open here.
         pub silent: Vec<String>,
         pub open: RefCell<Vec<Sender<Answer>>>,
@@ -294,6 +302,31 @@ pub mod fake {
             let key = cid(data, codec);
             self.blocks.borrow_mut().insert(key.clone(), data.to_vec());
             key
+        }
+
+        /// A published root with this catalog and these indexes of proofs. Returns its CID.
+        pub fn root(&self, catalog: &Catalog, proofs: &[String]) -> String {
+            let rules = Some(self.block(&catalog.raw(), Codec::Raw));
+            let root = Root { rules, proofs: proofs.to_vec(), ..Root::default() };
+            self.block(&root.raw().unwrap(), Codec::Raw)
+        }
+
+        /// A published root with this list of notices, or with none. Returns its CID.
+        pub fn noted(&self, list: Option<&str>) -> String {
+            let root =
+                Root { rules: Some(cid(b"rules", Codec::Raw)), notices: list.map(String::from), ..Root::default() };
+            self.block(&root.raw().unwrap(), Codec::Raw)
+        }
+
+        /// What a domain says, if it can be reached.
+        fn record(&self, domain: &str, root: Option<String>) -> Result<Record> {
+            let has = |list: &[String]| list.iter().any(|known| known == domain);
+            match root {
+                Some(root) => Ok(Record::Link(root)),
+                None if has(&self.absent) => Ok(Record::Nothing { proved: true }),
+                None if has(&self.unproved) => Ok(Record::Nothing { proved: false }),
+                None => Err(invalid!("offline")),
+            }
         }
 
         /// A published rule. Returns its property CID.
@@ -375,12 +408,17 @@ pub mod fake {
 
         fn described(&self, terms: &Terms) -> Result<Catalog> {
             let entries = terms.iter().map(|(name, rule)| Ok((name.clone(), identity::property_id(rule)?)));
-            Catalog::new(entries.collect::<Result<_>>()?, BTreeMap::new(), BTreeMap::new(), vec![])
+            Catalog::new(entries.collect::<Result<_>>()?, BTreeMap::new(), BTreeMap::new())
         }
 
         fn domain(&self, domain: &str, _: bool) -> Result<String> {
             self.call(format!("domain {domain}"));
             self.domains.get(domain).cloned().ok_or_else(|| invalid!("offline"))
+        }
+
+        fn present(&self, domain: &str) -> Result<Record> {
+            self.call(format!("present {domain}"));
+            self.record(domain, self.domains.get(domain).cloned())
         }
 
         fn get(&self, key: &str, limit: usize) -> Result<Vec<u8>> {
@@ -498,17 +536,10 @@ pub mod fake {
                 self.open.borrow_mut().push(send);
                 return receive;
             }
-            let block = |key: &str| self.get(key, notices::LIMIT).map(Published::List);
-            let said = match source {
-                Source::Cid(key) => block(key),
-                Source::Domain(domain) => match self.lists.get(domain) {
-                    Some(Some(key)) => block(key),
-                    Some(None) => Ok(Published::Nothing { proved: true }),
-                    None if self.unproved.contains(domain) => Ok(Published::Nothing { proved: false }),
-                    None => Err(invalid!("offline")),
-                },
-            };
-            send.send(Answer { at: self.clock.get(), said }).unwrap();
+            let lookup =
+                |domain: &str| self.record(domain, self.lists.get(domain).map(|list| self.noted(list.as_deref())));
+            let answer = notices::read(source, &lookup, &|key, limit| self.get(key, limit), &|| self.clock.get());
+            send.send(answer).unwrap();
             receive
         }
 

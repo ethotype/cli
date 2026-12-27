@@ -1,10 +1,15 @@
-//! Read an ENS contenthash through the Universal Resolver. Never follow offchain redirects.
+//! Read the text record of an ENS name that names its root, through the Universal Resolver. Never follow offchain redirects.
 use crate::{content, error::Result, invalid, need, uint::U256};
 use serde_json::{Value, json};
 
 const UNIVERSAL: &str = "0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe";
 const RESOLVE: [u8; 4] = [0x90, 0x61, 0xb9, 0x23]; // resolve(bytes,bytes)
-const CONTENTHASH: [u8; 4] = [0xbc, 0x1c, 0x58, 0xd1]; // contenthash(bytes32)
+const TEXT: [u8; 4] = [0x59, 0xd1, 0xd4, 0x3c]; // text(bytes32,string)
+/// The key of the text record. Resolvers write the hash of a key into their logs as a search field, so an index can find
+/// every name that has ever set this one.
+pub const KEY: &str = "eth.ethotype";
+/// The longest text that is read. The one form that counts has 66 characters.
+const LIMIT: usize = 256;
 const WORD: usize = 32;
 const ROUNDS: [u64; 24] = [
     0x0000000000000001,
@@ -101,20 +106,22 @@ fn request(name: &str) -> Value {
         name.split('.').flat_map(|label| [&[label.len() as u8], label.as_bytes()].concat()).collect();
     wire.push(0);
     let first = packed(&wire);
-    let second = packed(&[&CONTENTHASH[..], &namehash(name)].concat());
+    let second = packed(&[&TEXT[..], &namehash(name), &number(2 * WORD), &packed(KEY.as_bytes())].concat());
     let data = [&RESOLVE[..], &number(2 * WORD), &number(2 * WORD + first.len()), &first, &second].concat();
     json!({"to": UNIVERSAL, "data": format!("0x{}", content::hex(&data))})
 }
 
-/// Ask through call(params), an eth_call. Empty bytes mean that no record is set.
-pub fn contenthash(name: &str, call: &dyn Fn(Value) -> Result<String>) -> Result<Vec<u8>> {
+/// Ask through call(params), an eth_call. An empty text means that the record is not set.
+pub fn text(name: &str, call: &dyn Fn(Value) -> Result<String>) -> Result<String> {
     let raw = call(json!([request(name), "latest"]))?;
     let bad = || invalid!("Invalid ENS response");
     let data = raw.strip_prefix("0x").and_then(|digits| content::unhex(digits.as_bytes())).ok_or_else(bad)?;
     let answer = bytes(&data, 0).ok_or_else(bad)?;
     let resolver = data.get(WORD..2 * WORD).ok_or_else(bad)?;
     need!(resolver.iter().any(|&byte| byte != 0), "No ENS resolver for {name}");
-    Ok(bytes(answer, 0).ok_or_else(bad)?.to_vec())
+    let text = bytes(answer, 0).ok_or_else(bad)?;
+    need!(text.len() <= LIMIT, "It has {} bytes, and at most {LIMIT} are read", text.len());
+    String::from_utf8(text.to_vec()).map_err(|_| invalid!("It is no valid UTF-8"))
 }
 
 #[cfg(test)]
@@ -153,24 +160,39 @@ pub mod tests {
     fn requests_and_responses() {
         let asked = RefCell::new(Value::Null);
         let read = |answer: String| {
-            contenthash("pcc.example.eth", &|params| {
+            text("example.eth", &|params| {
                 asked.replace(params);
                 Ok(answer.clone())
             })
         };
-        let payload = [&b"\xe3\x01"[..], &[7; 36]].concat();
-        let whole = response(&payload);
+        let payload = format!("ipfs://{}", "b".repeat(59));
+        let whole = response(payload.as_bytes());
         assert_eq!(read(whole.clone()).unwrap(), payload);
-        assert_eq!(read(response(b"")).unwrap(), b"");
-        let wire = packed(b"\x03pcc\x07example\x03eth\0");
-        let node = "bc1c58d180951d4f1b0705529d5d0a6f89c2937990b5687ecd3bcf6a9e5322600378e481";
-        let query = packed(&content::unhex(node.as_bytes()).unwrap());
-        let data = [&number(64)[..], &number(64 + wire.len()), &wire, &query].concat();
-        let expected = json!([{"to": UNIVERSAL, "data": format!("0x9061b923{}", content::hex(&data))}, "latest"]);
-        assert_eq!(*asked.borrow(), expected);
+        assert_eq!(read(response(b"")).unwrap(), "");
+        // Made with Foundry: cast calldata "text(bytes32,string)" $(cast namehash example.eth) eth.ethotype gives the
+        // inner call, and cast calldata "resolve(bytes,bytes)" 0x076578616d706c650365746800 $INNER all of it.
+        let data = concat!(
+            "0x9061b923",
+            "0000000000000000000000000000000000000000000000000000000000000040",
+            "0000000000000000000000000000000000000000000000000000000000000080",
+            "000000000000000000000000000000000000000000000000000000000000000d",
+            "076578616d706c65036574680000000000000000000000000000000000000000",
+            "0000000000000000000000000000000000000000000000000000000000000084",
+            "59d1d43c3d5d2e21162745e4df4f56471fd7f651f441adaaca25deb70e4738c6",
+            "f63d122400000000000000000000000000000000000000000000000000000000",
+            "0000004000000000000000000000000000000000000000000000000000000000",
+            "0000000c6574682e6574686f7479706500000000000000000000000000000000",
+            "0000000000000000000000000000000000000000000000000000000000000000"
+        );
+        assert_eq!(*asked.borrow(), json!([{"to": UNIVERSAL, "data": data}, "latest"]));
+        // What is too long or no text is no record that somebody could take for an empty one.
+        assert_eq!(read(response(&[b'b'; LIMIT])).unwrap().len(), LIMIT);
+        for (wrong, reason) in [(&[b'b'; LIMIT + 1][..], "at most 256 are read"), (b"ipfs://\xff", "no valid UTF-8")] {
+            assert!(read(response(wrong)).unwrap_err().text.ends_with(reason));
+        }
         let mut unset = whole.clone();
         unset.replace_range(2 + 64..2 + 128, &"0".repeat(64));
-        assert_eq!(read(unset).unwrap_err().text, "No ENS resolver for pcc.example.eth");
+        assert_eq!(read(unset).unwrap_err().text, "No ENS resolver for example.eth");
         for bad in [
             "",
             "0x",

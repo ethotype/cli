@@ -21,7 +21,9 @@ use crate::{
     },
     library, limits,
     models::{self, Library, Rule, Text},
-    need, property_dag, say,
+    need, property_dag,
+    root::{self, Part},
+    say,
     sys::{self, TempDir, progress},
     toolchain,
     verifier::{self, Evidence, Verdict},
@@ -46,7 +48,7 @@ mod generated;
 mod modules;
 mod note;
 mod parcel;
-mod start;
+pub mod start;
 mod store;
 
 pub use parcel::Parcel;
@@ -148,27 +150,42 @@ pub fn entries(terms: &Terms) -> Result<BTreeMap<String, String>> {
     terms.iter().map(|(name, rule)| Ok((name.clone(), identity::property_id(rule)?))).collect()
 }
 
-/// The rules with their descriptions and the proof indexes from ethotype.toml. The names are only in the note.
+/// The rules with their descriptions from ethotype.toml. The names are only in the note.
 pub fn described(terms: &Terms) -> Result<Catalog> {
-    let result = catalog_in(Path::new(HERE), terms, &BTreeMap::new(), None)?;
-    library::saw(catalog::FILE, &result);
+    let (result, indexes) = catalog_in(Path::new(HERE), terms, &BTreeMap::new())?;
+    library::saw(catalog::FILE, Some(&result), &indexes.unwrap_or_default());
     Ok(result)
 }
 
-/// The same with the index of the project's own proofs, which readers ask first. This is the catalog to publish.
-fn catalog_in(here: &Path, terms: &Terms, names: &BTreeMap<String, String>, index: Option<&str>) -> Result<Catalog> {
-    let (notes, mut indexes) = catalog::extras(&here.join(catalog::FILE))?;
+/// The catalog of a project, and the indexes in ethotype.toml if it has a list of them.
+fn catalog_in(here: &Path, terms: &Terms, names: &BTreeMap<String, String>) -> Result<(Catalog, Option<Vec<String>>)> {
+    let (notes, indexes) = catalog::extras(&here.join(catalog::FILE))?;
+    Ok((Catalog::new(entries(terms)?, notes, names.clone())?, indexes))
+}
+
+/// What the project publishes: the block of its catalog, and its part of a root. Readers ask the index of the project's
+/// own proofs first.
+fn part_in(
+    here: &Path,
+    terms: &Terms,
+    names: &BTreeMap<String, String>,
+    index: Option<&str>,
+) -> Result<(Vec<u8>, Part)> {
+    let (catalog, mut proofs) = catalog_in(here, terms, names)?;
     if let Some(index) = index {
-        indexes.retain(|known| known != index);
+        let all = proofs.get_or_insert_default();
+        all.retain(|known| known != index);
         need!(
-            indexes.len() < catalog::MAX_INDEXES,
-            "A catalog has at most {} proof indexes, and the one with the proofs of this project is one of them. \
+            all.len() < root::MAX_PROOFS,
+            "A root names at most {} indexes of proofs, and the one with the proofs of this project is one of them. \
              Remove another one from ethotype.toml",
-            catalog::MAX_INDEXES
+            root::MAX_PROOFS
         );
-        indexes.insert(0, index.into());
+        all.insert(0, index.into());
     }
-    Catalog::new(entries(terms)?, notes, names.clone(), indexes)
+    let raw = catalog.raw();
+    let part = Part { rules: Some(cid(&raw, Codec::Raw)), proofs, ..Part::default() };
+    Ok((raw, part))
 }
 
 fn key(parts: &[String]) -> String {
@@ -332,7 +349,7 @@ fn last(here: &Path, root: Option<&Path>) -> Result<(Form, Note, Terms)> {
         let rule = property_dag::read(&|key, limit| store.get(key, limit), key).map_err(|_| changed())?;
         terms.insert(label.clone(), rule);
     }
-    if note.catalog != cid(&catalog_in(here, &terms, &note.names, note.index.as_deref())?.raw(), Codec::Raw) {
+    if note.root != part_in(here, &terms, &note.names, note.index.as_deref())?.1.key()? {
         return Err(changed());
     }
     Ok((form, note, terms))
@@ -344,7 +361,7 @@ pub fn parcel() -> Result<Parcel> {
 }
 
 fn parcel_in(here: &Path, root: Option<&Path>) -> Result<Parcel> {
-    let (form, note, _) = last(here, root)?;
+    let (form, note, terms) = last(here, root)?;
     for Step { contract, file, digest } in steps(here, &note.roots, &form)? {
         let what =
             contract.map_or("The library has".into(), |contract| format!("The proofs in {file} about {contract} have"));
@@ -355,7 +372,8 @@ fn parcel_in(here: &Path, root: Option<&Path>) -> Result<Parcel> {
         return Err(outdated(CHANGED));
     }
     let store = Store::new(here);
-    Parcel::new(here, &form, &note, &|key, limit| store.get(key, limit))
+    let (_, part) = part_in(here, &terms, &note.names, note.index.as_deref())?;
+    Parcel::new(here, &form, &note, part, &|key, limit| store.get(key, limit))
 }
 
 fn outdated(text: &str) -> Error {
@@ -385,18 +403,10 @@ pub fn authored() -> Result<bool> {
     }
     let whole = catalog::document(&catalog::read_text(path)?)?;
     let rules = whole["properties"].as_table();
-    Ok(whole.contains_key("contracts") || rules.is_some_and(names_files))
+    Ok(whole.contains_key("contracts") || rules.is_some_and(|rules| rules.values().any(catalog::own)))
 }
 
-fn names_files(entries: &toml::Table) -> bool {
-    entries.values().any(|value| match value {
-        toml::Value::String(name) => name.ends_with(".lean"),
-        toml::Value::Table(spec) => spec.contains_key("file"),
-        _ => false,
-    })
-}
-
-/// Build all rules and proofs. Returns the catalog CID. An error names every proof that is not done, and the rest is
+/// Build all rules and proofs. Returns the CID of the root. An error names every proof that is not done, and the rest is
 /// there nevertheless.
 pub fn build() -> Result<String> {
     mark(Path::new(HERE), cache::notes(PROJECTS).as_deref());
@@ -474,7 +484,7 @@ pub fn env(source: &Path) -> Result<i32> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
     Own(String),
-    /// The name that it gets here, and the domain that it comes from.
+    /// The name that it gets here, and the domain or the root that it comes from.
     Published {
         rule: Rule,
         /// What its publisher calls the definitions in it.
@@ -785,7 +795,7 @@ impl<'a> Work<'a> {
         heard(quiet, |log| lean.ahead(modules, log, Limit::none()))
     }
 
-    /// Write the note about what is there now. Returns the CID of the catalog. Without `whole` it keeps the proofs of
+    /// Write the note about what is there now. Returns the CID of the root. Without `whole` it keeps the proofs of
     /// an earlier build for everything that this one has not proved.
     fn save(&self, whole: bool) -> Result<String> {
         need!(
@@ -823,10 +833,11 @@ impl<'a> Work<'a> {
             [] => None,
             proofs => Some(self.store.put(&Index::new(proofs)?.raw()?, Codec::Dag)?),
         };
-        let catalog =
-            self.store.put(&catalog_in(self.here, &self.terms, &self.names, index.as_deref())?.raw(), Codec::Raw)?;
+        let (catalog, part) = part_in(self.here, &self.terms, &self.names, index.as_deref())?;
+        self.store.put(&catalog, Codec::Raw)?;
+        let key = self.store.put(&part.root().raw()?, Codec::Raw)?;
         let note = Note {
-            catalog: catalog.clone(),
+            root: key.clone(),
             index,
             model: (self.form.model != Source::None).then(|| self.model.clone()),
             library: library.or(old.library.filter(|key| match &self.form.library {
@@ -844,7 +855,7 @@ impl<'a> Work<'a> {
         };
         self.store.save(&note.json())?;
         remember(root.as_deref(), &note.json());
-        Ok(catalog)
+        Ok(key)
     }
 
     /// Read ethotype.toml again after an edit that changes no rule.
@@ -1807,9 +1818,9 @@ mod tests {
             let form = Form::read(here).unwrap();
             let index =
                 Store::new(here).put(&Index::new(&listed(&proofs)).unwrap().raw().unwrap(), Codec::Dag).unwrap();
-            let catalog = catalog_in(here, &terms, &BTreeMap::new(), Some(&index)).unwrap().raw();
+            let (_, part) = part_in(here, &terms, &BTreeMap::new(), Some(&index)).unwrap();
             let note = Note {
-                catalog: Store::new(here).put(&catalog, Codec::Raw).unwrap(),
+                root: part.key().unwrap(),
                 index: Some(index),
                 model: Some(identity::model_cid(terms["own"].model())),
                 passed: steps(here, &[], &form).unwrap().into_iter().map(|step| step.digest).collect(),
@@ -1880,7 +1891,7 @@ mod tests {
     }
 
     #[test]
-    fn all_blocks_behind_the_catalog_are_published() {
+    fn all_blocks_behind_the_root_are_published() {
         let (folder, notes) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         let (here, root) = (folder.path(), Some(notes.path()));
         let (terms, mut proofs) = example(here);
@@ -1892,10 +1903,12 @@ mod tests {
         // Two rules with the same names have one block of them.
         let words = store.put(b"names", Codec::Raw).unwrap();
         let names: BTreeMap<_, _> = terms.keys().map(|label| (label.clone(), words.clone())).collect();
-        let whole = catalog_in(here, &terms, &names, Some(&index)).unwrap();
-        let catalog = store.put(&whole.raw(), Codec::Raw).unwrap();
+        let (raw, part) = part_in(here, &terms, &names, Some(&index)).unwrap();
+        let catalog = store.put(&raw, Codec::Raw).unwrap();
+        assert_eq!(part, Part { rules: Some(catalog.clone()), notices: None, proofs: Some(vec![index.clone()]) });
+        let key = store.put(&part.root().raw().unwrap(), Codec::Raw).unwrap();
         let note = Note {
-            catalog: catalog.clone(),
+            root: key.clone(),
             index: Some(index.clone()),
             model: Some(identity::model_cid(terms["own"].model())),
             names: names.clone(),
@@ -1913,11 +1926,12 @@ mod tests {
         save(&note);
         let parcel = parcel_in(here, root).unwrap();
         assert_eq!(parcel.summary, "the model, 2 rules, 1 file of names for show, 1 proof, the index and the catalog");
-        assert_eq!((&parcel.catalog, &parcel.index, &parcel.foreign), (&catalog, &Some(index.clone()), &vec![]));
-        assert_eq!(whole.names, names);
-        // The project has no other blocks. The last three rest on the ones before.
+        assert_eq!((&parcel.part, &parcel.index, &parcel.foreign), (&part, &Some(index.clone()), &vec![]));
+        assert_eq!(catalog::decode(&raw).unwrap().names, names);
+        // The project has no other blocks but its own root. The last three rest on the ones before.
         let mut sent = parcel.blocks.clone();
         assert_eq!(sent[sent.len() - 3..], [proofs[0].proof.clone(), index.clone(), catalog]);
+        sent.push(key);
         sent.sort();
         let mut there: Vec<_> = fs::read_dir(here.join(".ethotype/blocks"))
             .unwrap()
@@ -1942,16 +1956,22 @@ mod tests {
         save(&note);
         fs::write(store.path(&proofs[0].proof), "other").unwrap();
         assert!(parcel_in(here, root).unwrap_err().text.contains("missing"));
-        // A catalog has room for the index of the project.
+        // A root has room for the index of the project.
         let text = fs::read_to_string(here.join("ethotype.toml")).unwrap();
         let many: Vec<String> = (0..4u8).map(|n| format!("\"{}\"", cid(&[n], Codec::Dag))).collect();
         fs::write(here.join("ethotype.toml"), format!("indexes = [{}]\n{text}", many.join(", "))).unwrap();
-        assert!(catalog_in(here, &terms, &names, None).is_ok());
-        assert!(catalog_in(here, &terms, &names, Some(&index)).unwrap_err().text.contains("at most 4 proof indexes"));
+        let part = |index: Option<&str>| part_in(here, &terms, &names, index).map(|(_, part)| part.proofs);
+        assert_eq!(part(None).unwrap().unwrap().len(), 4);
+        assert!(part(Some(&index)).unwrap_err().text.contains("at most 4 indexes of proofs"));
         fs::write(here.join("ethotype.toml"), format!("indexes = [{}, \"{index}\"]\n{text}", many[..3].join(", ")))
             .unwrap();
-        let indexes = catalog_in(here, &terms, &names, Some(&index)).unwrap().indexes;
+        let indexes = part(Some(&index)).unwrap().unwrap();
         assert_eq!((indexes.len(), &indexes[0]), (4, &index));
+        // Without a list and without a proof the project says nothing about proofs. An empty list is a word about them.
+        fs::write(here.join("ethotype.toml"), &text).unwrap();
+        assert_eq!(part(None).unwrap(), None);
+        fs::write(here.join("ethotype.toml"), format!("indexes = []\n{text}")).unwrap();
+        assert_eq!(part(None).unwrap(), Some(vec![]));
     }
 
     #[test]
@@ -2051,7 +2071,7 @@ mod tests {
             ("a = \"bafy\"", false),
             ("a = { cid = \"bafy\" }", false),
         ] {
-            assert_eq!(names_files(&text.parse().unwrap()), want, "{text}");
+            assert_eq!(text.parse::<toml::Table>().unwrap().values().any(catalog::own), want, "{text}");
         }
     }
 

@@ -41,7 +41,7 @@ The answer does not say whether Lean found PASS or FAIL. With `--json` the resul
 
 A result without notices and with every list read has none of these fields.
 
-A notice that does not speak against this check changes nothing in the answer. It is still shown: on stderr for a line, in `notices` for JSON, and as a row of the answer on a terminal. A check of a whole catalog says it once, not for each rule.
+A notice that does not speak against this check changes nothing in the answer. It is still shown: on stderr for a line, in `notices` for JSON, and as a row of the answer on a terminal. A check of all rules of a domain says it once, not for each rule.
 
 ```console
 $ ethotype check right-to-exit runtime.hex
@@ -74,37 +74,35 @@ Notice from winterlock.app: The model is known to be wrong. SSTORE refunds are w
 PASS source=runtime proof=bafkreiaczgmuw… runtime_sha256=eabc7a70… accepted_model=bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba
 ```
 
-The line of a verdict that stands against a notice ends with `accepted_model=`, so a script can tell it from a verdict that nobody questions. The option accepts one model. Repeat it for a catalog with rules on several models. A CID of another model changes nothing, and a value that is no model CID is a wrong command line. There is no way to accept all models at once.
+The line of a verdict that stands against a notice ends with `accepted_model=`, so a script can tell it from a verdict that nobody questions. The option accepts one model. Repeat it for rules on several models. A CID of another model changes nothing, and a value that is no model CID is a wrong command line. There is no way to accept all models at once.
 
 ## Where the lists come from
 
 | The rule is named as | Lists that count |
 |---|---|
-| `DOMAIN/NAME`, or `DOMAIN` for the whole catalog | The list of that domain and the list of `winterlock.app`. |
-| A name in `ethotype.toml` that `ethotype add`, `init` or `prove` saved from a domain, so its entry has a `source` | The list of that domain and the list of `winterlock.app`, also in a project with contracts and rules of its own. |
-| A catalog CID, a property CID, a fetched copy, or a rule of your own project | The list of `winterlock.app`. |
+| `DOMAIN/NAME`, or `DOMAIN` for all of its rules | The list of that domain and the list of `winterlock.app`. |
+| `ROOT_CID/NAME`, or `ROOT_CID` for all of its rules | The list in that root and the list of `winterlock.app`. |
+| A name in `ethotype.toml` that `ethotype add`, `init` or `prove` saved from a domain or a root, so its entry has a `source` | The list of that domain or root and the list of `winterlock.app`, also in a project with contracts and rules of its own. |
+| A property CID, a fetched copy, or a rule of your own project | The list of `winterlock.app`. |
 
-`ethotype check --local` gives a rule that the folder saved under several names one answer, so the lists of all domains that it was saved from count for it. One command asks up to 16 domains and `winterlock.app`. If a folder names more, it says which list it has not read, and the next command asks for that one.
+**A root with a CID never changes, and neither do its notices.** If the publisher warns about the model later, a rule that you read or saved by the CID of a root never hears of it. `add`, `init` and `prove` say so. Use DOMAIN/NAME if the publisher has a domain.
 
-A domain publishes its list beside its catalog, one label further down, and Ethotype finds it the same way.
+`ethotype check --local` gives a rule that the folder saved under several names one answer, so the lists of all domains and roots that it was saved from count for it. One command asks up to 16 of them and `winterlock.app`. If a folder names more, it says which list it has not read, and the next command asks for that one.
 
-| Domain | Catalog | List of notices |
-|---|---|---|
-| DNS | DNSLink TXT at `_dnslink.pcc.example.org.` | DNSLink TXT at `_dnslink.notices.pcc.example.org.` with value `dnslink=/ipfs/<list>` |
-| ENS | contenthash on `pcc.wallet.eth` | contenthash on `notices.pcc.wallet.eth` pointing to `ipfs://<list>` |
+A domain has [one record](catalogs.md#name-the-root-in-your-domain), and it names the root that has its rules, its notices and its proofs. A root that can be read and names no list says that this publisher has no notices. Then there is nothing to warn about.
 
-Only an answer with a valid DNSSEC signature names a list. Ethotype never reads a list from an unsigned answer, also not with a warning. For ENS the Ethereum service is trusted for the answer, as for a catalog. `winterlock.app` is the one source that comes with the program. Its list is published like every other one, and nothing else about notices is built in.
+Only a DNS answer with a valid DNSSEC signature counts here. Ethotype never reads a list by an unsigned answer, also not with a warning. For ENS the Ethereum service is trusted for the answer, as it is for the rules. `winterlock.app` is the one source that comes with the program. Its list is published like every other one, and nothing else about notices is built in.
 
 `ETHOTYPE_NOTICES` replaces all of these sources, for every rule:
 
 ```sh
-export ETHOTYPE_NOTICES=example.org,bafkrei…   # up to 8 domains or CIDs of lists
+export ETHOTYPE_NOTICES=example.org,bafkrei…   # up to 8 domains or CIDs of roots
 export ETHOTYPE_NOTICES=none                   # read no list
 ```
 
-A value that is neither is an error, and the check answers UNKNOWN. A service on a machine without a network gets the list as a block in the [folder of `ETHOTYPE_BLOCKS`](ipfs.md#blocks-from-a-folder) and names its CID in `ETHOTYPE_NOTICES`. Somebody has to bring it a new list when there is one.
+A value that is neither is an error, and the check answers UNKNOWN. A service on a machine without a network gets the root and its list as blocks in the [folder of `ETHOTYPE_BLOCKS`](ipfs.md#blocks-from-a-folder) and names the CID of the root in `ETHOTYPE_NOTICES`. Somebody has to bring it new ones when there are any.
 
-Ethotype downloads a whole list and looks for the model on your machine. So a resolver sees the name `_dnslink.notices.pcc.<domain>.` and a gateway sees the CID of the list. Neither learns which rule or model you check. Your own resolver is asked first. If it gives no signed answer, or none after one second, Ethotype asks 1.1.1.1 too, which then sees the name. With `IPFS_PATH` or `ETHOTYPE_DNS_SERVER` set, 1.1.1.1 is never asked. With `IPFS_PATH` set, the list also comes through your own node.
+Ethotype downloads a whole list and looks for the model on your machine. So a resolver sees the name `_dnslink.etho.<domain>.`, and a gateway sees the CIDs of the root and the list. Neither learns which rule or model you check. Your own resolver is asked first. If it gives no signed answer, or none after one second, Ethotype asks 1.1.1.1 too, which then sees the name. With `IPFS_PATH` or `ETHOTYPE_DNS_SERVER` set, 1.1.1.1 is never asked. With `IPFS_PATH` set, the blocks also come through your own node.
 
 ## How old a list can be
 
@@ -118,20 +116,20 @@ A check must not get slow or fail because of a list. So Ethotype keeps the last 
 - If the clock of the machine was set back after a copy was read, nobody knows how old the copy is. It keeps counting. Ethotype asks at once, and if that fails, the check says that the copy is of unknown age until the domain answers.
 
 ```
-The list of notices of winterlock.app could not be read. No validated DNS response for _dnslink.notices.pcc.winterlock.app. The copy in use is 8 days old, so a notice about a model can go unseen.
+The list of notices of winterlock.app could not be read. No validated DNS response for _dnslink.etho.winterlock.app. The copy in use is 8 days old, so a notice about a model can go unseen.
 ```
 
 The time of a copy is the time at which the domain named the list. Commands can run side by side, and one can come to its answer late. It then uses what another one has read after that, and never puts an older list back.
 
-A list that is named by its CID in `ETHOTYPE_NOTICES` is read each time and has no copy. The check waits at most four seconds for it.
+A list from a root that is named by its CID is read each time and has no copy. The check waits at most four seconds for it.
 
 This has a price, and you should know it:
 
 - **A new notice reaches a machine up to a day late.**
 - **Whoever can block the lookup can hide a new notice.** That is somebody who controls your network, your resolver or the gateways. For a week after the last read nothing shows this. After that every check says that the list could not be read, for as long as the lookup is blocked, and still gives its verdict. A script that does not read stderr or `unread_notice_lists` never notices.
-- **Whoever can answer DNS in place of the domain can repeat an old signed answer.** It names the old list, and the machine takes that for a fresh read. So a new notice stays hidden without a sign until the old signature expires. The zone decides when that is, often after days or weeks. Then the week above begins.
+- **Whoever can answer DNS in place of the domain can repeat an old signed answer.** It names the old root, and the machine takes that for a fresh read. So a new notice stays hidden without a sign until the old signature expires. The zone decides when that is, often after days or weeks. Then the week above begins.
 - Nobody can add a notice without the signature of the domain. A notice that your machine has read keeps counting while the list cannot be read, however long.
-- **Whoever can forge DNS answers can hide the list of a catalog's domain from a machine that never read it, without a sign, for as long as he does it and up to a day longer.** Most domains have no list. A machine can often not prove that: Ethotype's own DNSSEC check verifies records and not their absence, and only BIND `delv` does both. So an answer "no such record" without proof is believed for the domain of a catalog from which this machine never read a list. It is not believed for `winterlock.app`, for a source in `ETHOTYPE_NOTICES`, or for a domain whose list this machine has read. There it counts as a lookup that failed, also if it was believed before for a catalog.
+- An answer "no such record" counts only with a proof. For DNS that is a DNSSEC signature, and only BIND `delv` can check one here, because the validator that is part of Ethotype verifies records and not their absence. For ENS it is an empty text record from the Ethereum service. Without a proof the lookup has failed, and the check says so like in every other case. So nobody can hide a list by saying that there is none.
 - Whoever can write into the folder of copies can hide notices. Ethotype uses the folder only if it and the folders above it are yours and nobody else can write to them. With `ETHOTYPE_NO_CACHE=1` there are no copies and every check asks.
 
 If a verdict must not stand on an old list, treat a result with `unread_notice_lists` as UNKNOWN in your own code.
@@ -158,16 +156,20 @@ reason = "SSTORE refunds are wrong."
 
 ```console
 $ ethotype publish notices notices.toml --domain example.org
+Reading what example.org publishes now…
 bafyreihdtu…  The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.
 bafyreihdtu…  The model is known to be wrong. SSTORE refunds are wrong.
 list of notices bafkreigbyqlfb4pqxslcgounihphe5amc2rtbu6ksyhpoellqyinyahkoa (241 bytes)
-_dnslink.notices.pcc.example.org. IN TXT "dnslink=/ipfs/bafkreigbyqlfb4pqxslcgounihphe5amc2rtbu6ksyhpoellqyinyahkoa"
-bafkreigbyqlfb4pqxslcgounihphe5amc2rtbu6ksyhpoellqyinyahkoa
+root bafkreifvzidd2fba56zpyolljzuansviquv2b3rakpfc3omr3klq4fyh7a (239 bytes)
+Compared with bafkreig7tkndqfoqczy4csfch2keczrbg5huxfbhipdtzzbqsiqtrcdrha, the present root of example.org: rules kept, notices new, proofs kept.
+Put this record in place of the present one, before you publish anything else for the domain:
+_dnslink.etho.example.org. IN TXT "dnslink=/ipfs/bafkreifvzidd2fba56zpyolljzuansviquv2b3rakpfc3omr3klq4fyh7a"
+bafkreifvzidd2fba56zpyolljzuansviquv2b3rakpfc3omr3klq4fyh7a
 ```
 
-The command checks that each CID names a model, pins the list and prints its CID on stdout. With `--domain` it prints the record on stderr. It changes no domain. Only the owner of the domain can set the record, and the zone must be signed.
+The command checks that each CID names a model, pins the list and prints the CID of a root with it on stdout. With `--domain` that root keeps the [rules and proofs of the domain](catalogs.md#what-a-command-replaces-and-what-it-keeps), and the command prints the record on stderr. It changes no domain. Only the owner of the domain can set the record, and a DNS zone must be signed.
 
-A new list replaces the earlier one, so keep every notice that still holds. To withdraw all notices, publish a file with the single line `notices = []` and set the record to it. Removing the record works too, but readers believe that only from a signed answer. Keep a node serving the block.
+A new list replaces the earlier one, so keep every notice that still holds. To withdraw all notices, publish a file with the single line `notices = []` and set the record to its root. Keep a node serving the blocks. Whoever publishes rules or proofs for the domain later keeps the list, because `ethotype publish --domain` reads it first and refuses to go on without it.
 
 Readers see a change after a day at the latest, if nobody blocks their lookup.
 

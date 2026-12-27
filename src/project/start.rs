@@ -194,6 +194,38 @@ impl Sheet {
         })
     }
 
+    /// Another version of a rule that was saved from this source.
+    pub fn update(&mut self, label: &str, key: &str, source: &str, names: Option<&str>) -> Result {
+        let rules = catalog::table(&self.text)?;
+        let entry =
+            rules.get(label).filter(|entry| entry.get("source").is_some_and(|known| known.as_str() == Some(source)));
+        let entry = entry.ok_or_else(|| invalid!("No tracked property {source}/{label}"))?;
+        let line = |cid: &str| format!("{label} = {{ cid = \"{cid}\", source = \"{source}\"");
+        let original = line(entry.get("cid").and_then(toml::Value::as_str).unwrap_or_default());
+        let known = catalog::names(entry);
+        let names = names.filter(|_| known.is_some());
+        let field = |names: Option<&str>| names.map_or(String::new(), |names| format!(", names = \"{names}\""));
+        let (before, after) = (field(known.as_deref()), field(names));
+        // A description may follow the source on the same line.
+        let rows = self.text.split('\n').map(|row| match row.strip_prefix(&original) {
+            Some(rest) => line(key) + &rest.replacen(&before, &after, 1),
+            None => row.into(),
+        });
+        let text = rows.collect::<Vec<_>>().join("\n");
+        let mut changed = entry.clone();
+        self.take(text, "", |whole| {
+            if let Some(entry) = changed.as_table_mut() {
+                entry.insert("cid".into(), key.into());
+                entry.remove("names");
+                entry.extend(names.map(|names| ("names".into(), names.into())));
+            }
+            if let Some(toml::Value::Table(rules)) = whole.get_mut("properties") {
+                rules.insert(label.into(), changed);
+            }
+        })
+        .map_err(|_| invalid!("Cannot safely edit {}. Update the CID manually", catalog::FILE))
+    }
+
     pub fn contract(&mut self, name: &str, code: &str) -> Result {
         let line = format!("[contracts.{name}]\ncode = {}", quoted(code));
         let text = format!("{}\n\n{line}\n", self.text.trim_end_matches('\n'));
@@ -244,6 +276,7 @@ impl Sheet {
             return Ok(());
         }
         let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        need!(self.text.len() <= catalog::LOCAL_LIMIT, "Local TOML exceeds 256 KiB");
         Form::parse(folder, &self.text).map_err(|err| invalid!("Cannot safely edit {}. {err}", catalog::FILE))?;
         need!(!path.is_symlink(), "Refusing to edit a symlink");
         let now = if path.exists() { Some(catalog::read_text(path)?) } else { None };

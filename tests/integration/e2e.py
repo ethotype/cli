@@ -10,7 +10,7 @@ from local import run
 
 
 def publish_rule(community, hours="48", domain=None, label="exit"):
-    """The wallet's rule, on the model of the exit rules. Returns its CID and that of the catalog."""
+    """The wallet's rule, on the model of the exit rules. Returns its CID and that of the root."""
     folder, author = ROOT / "examples/wallet-rules", Project(community)
     source = (folder / "RightToExit.lean").read_text(encoding="utf-8")
     if hours == "0":
@@ -54,7 +54,7 @@ def slug(name):
 
 
 def prove_exits(developer, rule, build, names=tuple(CONTROLLERS), hours="48"):
-    """What a developer does who knows the rule by its name in a catalog. Returns the CID of each proof."""
+    """What a developer does who knows the rule by its published name. Returns the CID of each proof."""
     project = Project(developer)
     project.run("init", rule)
     # The text of a model has no equations and no default values, which these lemmas use. The author's file has them,
@@ -75,7 +75,7 @@ def exercise(hours):
         for role, env in zip(("community", "developer", "wallet"), nodes):
             print(role, run("ipfs", "id", "--format=<id>", env=env))
         prop, snapshot = publish_rule(lab.community, hours)
-        print(f"Catalog {snapshot}")
+        print(f"Root {snapshot}")
         print(f"Property {prop} ({size(lab.community, prop)} bytes)", flush=True)
 
         block = rpc(lab.url, "eth_blockNumber")

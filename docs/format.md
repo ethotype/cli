@@ -664,18 +664,50 @@ f3871a870476783b6261667972656968793570796b7a643533703576327a627262356a686c73746d
 38d82a58250001551220ea4f060ff3b68848c3d1fec7f35824bb3856145fc875f0ac06e9d9d83beac332
 ```
 
-## Catalogs
+## Roots
 
-A catalog is a list of rules with names. It is a raw block of canonical JSON of at most 32,768 bytes. `bafkreictaq5652dvfg3okgtgnax7msozyp5b3glt2xval445lsrs7n2pym` is one:
+A root is the one block that a domain names. It says where a publisher has rules, notices about models and proofs. It is a raw block of canonical JSON of at most 4,096 bytes. `bafkreigsjq4hatb2oofw7u3mkytfufmoaktnhue55juokakotniu6f5oge` is one:
 
 ```
-{"format":"pcc-catalog-v1","indexes":["bafyreihkdevl4qn3qz3hilzz5wj4kha46rctnbgc2uyhsot7tx7we7oeui"],"properties":{"room":{"cid":"bafyreicqgfjf2oic4i7q3wjyullqv7uoyq42hnjpeue7jcblkald5vtbyi","names":"bafkreiejf3axil2bblovsw2cf5iecamyiqx6ixeda66wdgh6otytajsmpi"},"three-bytes":{"cid":"bafyreihy5pykzd53p5v2zbrb5jhlstmkzbal7a44yron4u6hnf4ca7hlqa","summary":"Has the contract three bytes?"}}}
+{"format":"pcc-root-v1","notices":"bafkreigmqo6aunsy3bi3qinvnudvkrrqsul2dlqtlw2oj6ykcuejnkafzm","proofs":["bafyreihkdevl4qn3qz3hilzz5wj4kha46rctnbgc2uyhsot7tx7we7oeui","k51aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"rules":"bafkreidzb32bbrnknsjur7socz2yg2narq3hudcqz3ryorjcstnhn6epce"}
 ```
 
 **Canonical JSON** has the keys of every object in the order of their characters, no spaces between the parts and no line end. Every character outside of ASCII and every control character is written as `\n`, `\r`, `\t`, `\b`, `\f` or `\u` and four lowercase hex digits, as two of these if it is above U+FFFF. A quotation mark and a backslash have a backslash before them, and nothing else has one.
 
-- `format` is `pcc-catalog-v1`.
-- `indexes` is a list of up to 4 proof indexes, each the CID of a DAG-CBOR block or an IPNS name. A name begins with `k51` and has 62 lowercase letters and digits. The list is there, also if it is empty.
+- `format` is `pcc-root-v1`.
+- `rules` is the CID of a [catalog](#catalogs).
+- `notices` is the CID of a [list of notices](#notices-about-models). A root without it says that this publisher has no notices.
+- `proofs` is a list of 1 to 4 [indexes](#proof-indexes), each the CID of a DAG-CBOR block or an IPNS name. A name begins with `k51` and has 62 lowercase letters and digits.
+
+Each of the three is optional, and a root has at least one of them. A type that a publisher does not have has no key: `null` or an empty list in its place is wrong.
+
+**A later version can add a type under another key.** The key has the form of a [name](#the-head-of-a-table), and its value is any canonical JSON in which every number is whole, from 0 to 2^64 - 1. A reader ignores what it does not know, and whoever publishes a new root for the domain keeps it. So this one is a root too, and it leads this version to the rules alone:
+
+```
+{"attestations":{"chain":1,"schemas":["x"]},"format":"pcc-root-v1","rules":"bafkreidzb32bbrnknsjur7socz2yg2narq3hudcqz3ryorjcstnhn6epce"}
+```
+
+This has one condition. **A new type may only add places to look.** An old reader ignores it and has the same verdicts, or UNKNOWN because it finds less. Whatever can take a verdict away needs a new version of the format, `pcc-root-v2`, which an old reader refuses. The same holds if one of the three known types gets another meaning.
+
+### Where a domain names its root
+
+A name in DNS has one TXT record at `_dnslink.etho.DOMAIN` with the text `dnslink=/ipfs/ROOT`.
+
+A name in ENS has the text record with the key `eth.ethotype` on `NAME.eth` itself. Its value is `ipfs://ROOT`, 66 characters with nothing before or after them. An IPNS name, a path, a CID alone and the address of a gateway are wrong. Only an empty value says that the name has no root. A reader that gets anything else, or an error, has not found out what the name publishes.
+
+ENS has a record for the address of a website, which one name can use once and for one purpose. A text record leaves that one alone and needs no subname. It also makes publishers easy to find: a resolver writes each change into its log as `TextChanged(bytes32 indexed node, string indexed indexedKey, string key, string value)`, where the second search field is the Keccak-256 of the key. For `eth.ethotype` that is `87ef8a99d159d868c9cba060bec7dde91443534383c6b69a5dbc5344f257f57d`, so one query finds every name that has ever set it. **Such an entry is only a hint.** Anybody can write a contract that logs it, and the value can have changed since. A reader takes the value that the name has now.
+
+[Publishing under a domain](catalogs.md) and [notices](notices.md) say how Ethotype looks a record up. A checker of proofs needs none of this.
+
+## Catalogs
+
+A catalog is a list of rules with names. It is a raw block of canonical JSON of at most 32,768 bytes. `bafkreidzb32bbrnknsjur7socz2yg2narq3hudcqz3ryorjcstnhn6epce` is one:
+
+```
+{"format":"pcc-catalog-v1","properties":{"room":{"cid":"bafyreicqgfjf2oic4i7q3wjyullqv7uoyq42hnjpeue7jcblkald5vtbyi","names":"bafkreiejf3axil2bblovsw2cf5iecamyiqx6ixeda66wdgh6otytajsmpi"},"three-bytes":{"cid":"bafyreihy5pykzd53p5v2zbrb5jhlstmkzbal7a44yron4u6hnf4ca7hlqa","summary":"Has the contract three bytes?"}}}
+```
+
+- `format` is `pcc-catalog-v1`, and there is no other key beside it and `properties`. So the CID of a catalog changes only when a rule or its words change. Where the proofs are is in the [root](#roots).
 - `properties` has at least one name. A name has the form of an [input of a wallet](#the-head-of-a-table).
 - `cid` is the CID of the rule. `summary` and `fail` have 1 to 160 characters and `details` has 1 to 1,200. All three are optional. They are one line and have no control characters and no invisible ones.
 - `names` is the CID of a raw block with [names](#names) for the rule. It is optional too. There are no other keys.
@@ -827,6 +859,6 @@ The limits down to `rows` are part of the format. Whatever exceeds them is UNKNO
 
 - `blocks` maps each CID to its block in base64.
 - `checks` has a question under each name. `contracts` are the contract and then the contracts of its `code:` inputs, in hex. `values` are the rows of values. `proofs` are all proofs, premises first and the proof of the question last, each with the CID of its rule, its own CID, the `contracts` that it is about and the places of its `premises` in this list. `answers` has PASS, FAIL, UNKNOWN or UNCOVERED for each row. UNCOVERED is an UNKNOWN of the claim `IF`. If `answers` is null, a checker must refuse, and `because` says why.
-- `lists` has indexes, catalogs and lists of notices. `good` says whether a reader accepts the block, and `because` why it does not.
+- `lists` has the blocks of the other kinds: indexes, catalogs, lists of notices, roots and names for a rule. `good` says whether a reader accepts the block, and `because` why it does not. A reader gets a catalog or a list of notices only through a root that names it.
 
 The other keys of the file are the CIDs and verdicts of the examples in this repository.

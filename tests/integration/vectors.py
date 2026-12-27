@@ -11,7 +11,7 @@ import zlib
 
 from checker import BOOL, BYTES, NAT, PROP, c, eq, fun, headed, proof, refl, size, sized
 from formats import (DAG, RAW, REFERENCES, Link, Text, canonical, catalog_block, cid, dag_cbor, index_block, library_block,
-                     model_block, nameless, names_block, proof_about, proof_head, property_block, property_cid, rule_table, shapes,
+                     model_block, nameless, names_block, proof_about, proof_head, property_block, property_cid, root_block, rule_table, shapes,
                      text_blocks, undag, written_out)
 
 # PUSH1 f4 STOP, and the same without its last byte.
@@ -445,10 +445,8 @@ def build():
 
     entry = {"three-bytes": {"cid": rule, "summary": "Has the contract three bytes?"},
              "room": {"cid": valued, "names": v.lists["names of variables"]["cid"]}}
-    catalog = catalog_block(entry, [cid(index, DAG)])
-    v.list("catalog", "a catalog", catalog)
-    v.list("catalog", "a catalog without indexes", catalog_block(entry))
-    plain = {"format": "pcc-catalog-v1", "indexes": [], "properties": entry}
+    v.list("catalog", "a catalog", catalog_block(entry))
+    plain = {"format": "pcc-catalog-v1", "properties": entry}
     for name, because, data in (
             ("a catalog with spaces", "There is one spelling", json.dumps(plain, sort_keys=True).encode()),
             ("a catalog in another order", "Keys are sorted", json.dumps(dict(reversed(plain.items())), separators=(",", ":")).encode()),
@@ -457,8 +455,8 @@ def build():
             ("a catalog with an unknown field", "A rule has at most five fields", catalog_block({"three-bytes": {"cid": rule, "note": "x"}})),
             ("a catalog with names that are no raw block", "The CID of names is one of a raw block",
              catalog_block({"three-bytes": {"cid": rule, "names": rule}})),
-            ("a catalog without a list of indexes", "indexes is there, also if it is empty",
-             canonical({"format": "pcc-catalog-v1", "properties": entry})),
+            ("a catalog with indexes of proofs", "A root names the indexes, and a catalog has two keys",
+             canonical({**plain, "indexes": [cid(index, DAG)]})),
             ("a catalog with a capital in a name", "Names have small letters, digits and hyphens", catalog_block({"Three": {"cid": rule}})),
             ("a catalog with a rule that is a raw block", "The CID of a rule is one of DAG-CBOR", catalog_block({"three-bytes": {"cid": cid(three)}}))):
         v.list("catalog", name, data, because)
@@ -467,4 +465,33 @@ def build():
     v.list("notices", "a list of notices", canonical({"format": "pcc-notices-v1", "models": said}))
     v.list("notices", "a list of notices without its models", canonical({"format": "pcc-notices-v1"}), "models is there, also if it is empty")
     v.list("notices", "a list of notices with spaces", json.dumps({"format": "pcc-notices-v1", "models": said}).encode(), "There is one spelling")
+
+    rules, notices, proofs = (v.lists[name]["cid"] for name in ("a catalog", "a list of notices", "an index"))
+    whole = {"rules": rules, "notices": notices, "proofs": [proofs, f"k51{'a' * 59}"]}
+    v.list("root", "a root", root_block(**whole))
+    for name, types in {
+            "a root with rules alone": {"rules": rules}, "a root with notices alone": {"notices": notices},
+            "a root with proofs alone": {"proofs": [proofs]},
+            "a root with a type of a later version": {"rules": rules, "attestations": {"chain": 1, "schemas": ["x"]}}}.items():
+        v.list("root", name, root_block(**types))
+    plain = {"format": "pcc-root-v1", **whole}
+    room = 4097 - len(root_block(rules=rules, later=""))
+    for name, because, data in (
+            ("a root with spaces", "There is one spelling", json.dumps(plain, sort_keys=True).encode()),
+            ("a root in another order", "Keys are sorted", json.dumps(plain, separators=(",", ":")).encode()),
+            ("a root of another format", "The format is pcc-root-v1", canonical({**plain, "format": "pcc-root-v2"})),
+            ("a root without a format", "The first question is what a block is", canonical(whole)),
+            ("a root with nothing", "A root has rules, notices or proofs", root_block()),
+            ("a root with a later type alone", "A root has rules, notices or proofs", root_block(attestations="x")),
+            ("a root with rules that are a rule", "The CID of a catalog is one of a raw block", root_block(rules=rule)),
+            ("a root with notices that are null", "A type that is not there has no key", root_block(rules=rules, notices=None)),
+            ("a root with an empty list of proofs", "A type that is not there has no key", root_block(rules=rules, proofs=[])),
+            ("a root with five indexes", "A root names at most four indexes", root_block(proofs=[proofs] * 5)),
+            ("a root with a domain as an index", "An index has a CID or an IPNS name", root_block(proofs=["example.org"])),
+            ("a root with a capital in a type", "Types have small letters, digits and hyphens", root_block(rules=rules, Later=1)),
+            ("a root with a fraction", "Numbers have one spelling, so they are whole", root_block(rules=rules, later=1.5)),
+            ("a root with 4,097 bytes", "A root has at most 4,096 bytes", root_block(rules=rules, later="x" * room)),
+            ("a root that is a catalog", "A domain names a root and no catalog", catalog_block(entry))):
+        v.list("root", name, data, because)
+    assert v.lists["a root that is a catalog"]["cid"] == rules
     return v

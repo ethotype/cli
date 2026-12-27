@@ -1,6 +1,6 @@
 # Keep a property for offline inspection
 
-Use `ethotype fetch` to take a copy of one rule with you. To remember just its name and CID in a working directory, use [`ethotype add`](catalogs.md#use-a-short-name).
+Use `ethotype fetch` to take a copy of one rule with you. To remember just its name and CID in a working directory, use [`ethotype add`](catalogs.md#use-a-short-name). It saves DOMAIN/NAME, or ROOT_CID/NAME from the [root of a publisher at a fixed time](catalogs.md#read-what-a-domain-publishes). A rule that is saved from a fixed root gets only the [notices](notices.md#where-the-lists-come-from) in that root, so a later warning of the same publisher never reaches it. Save it from the domain if there is one.
 
 Run these commands in a writable directory with internet access.
 
@@ -13,15 +13,15 @@ cat statement.txt
 
 To choose a different directory, use `ethotype fetch winterlock.app/right-to-exit --out review`. The destination must be new, and its parent must exist. The short name stays `right-to-exit` even if you rename the directory.
 
-## Find saved copies and catalogs
+## Find saved copies and domains
 
 Run `ethotype list` outside a project, or `ethotype list --all` anywhere. The overview includes a command to reopen each fetched directory. If you move a directory or have a copy from an earlier release, run `ethotype list` inside it once to remember its location. Missing copies disappear from the overview. Ethotype only looks at recorded paths.
 
-No catalog comes with the CLI. Until you read one, the overview only says how: `ethotype list DOMAIN`, for example `ethotype list winterlock.app`. After a successful DNS or ENS catalog lookup, Ethotype remembers the latest list of names and CIDs it saw for that domain, and the [proof indexes](ipfs.md#proof-indexes) that the catalog names. Use `ethotype list DOMAIN` to refresh it. The offline overview is for discovery. A full reference such as `winterlock.app/right-to-exit` still resolves online and checks never fall back to a cached selection. Use `ethotype add` to pin a choice or `ethotype fetch` to keep the rule itself.
+No list of rules comes with the CLI. Until you read one, the overview only says how: `ethotype list DOMAIN`, for example `ethotype list winterlock.app`. After a successful lookup, Ethotype remembers the latest list of names and CIDs it saw for that domain, and the [proof indexes](ipfs.md#proof-indexes) that its root names. Use `ethotype list DOMAIN` to refresh it. The offline overview is for discovery. A full reference such as `winterlock.app/right-to-exit` still resolves online and checks never fall back to a cached selection. Use `ethotype add` to pin a choice or `ethotype fetch` to keep the rule itself.
 
-For scripts, `ethotype list --all --json` returns `catalogs` and `fetched`. A single catalog or project listing with `--json` returns its name-to-CID map.
+For scripts, `ethotype list --all --json` returns `catalogs` and `fetched`. A listing of one domain or project with `--json` returns its name-to-CID map.
 
-Ethotype stores catalog snapshots and absolute directory paths in `$XDG_CACHE_HOME/ethotype/library`, normally `~/.cache/ethotype/library`. Clearing that directory leaves fetched files and project choices in place. `ETHOTYPE_NO_CACHE=1` skips the browsing history, [downloaded blocks](ipfs.md#reading-through-https), the copies of [lists of notices](notices.md#how-old-a-list-can-be) and the Lean module cache.
+Ethotype stores these roots, lists and absolute directory paths in `$XDG_CACHE_HOME/ethotype/library`, normally `~/.cache/ethotype/library`. Clearing that directory leaves fetched files and project choices in place. `ETHOTYPE_NO_CACHE=1` skips the browsing history, [downloaded blocks](ipfs.md#reading-through-https), the copies of [lists of notices](notices.md#how-old-a-list-can-be) and the Lean module cache.
 
 ## Reopen the copy
 

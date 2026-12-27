@@ -1,4 +1,4 @@
-//! What `ethotype publish` sends: every block behind the catalog of the last build. Nothing here compiles or checks.
+//! What `ethotype publish` sends: every block behind the root of the last build. Nothing here compiles or checks.
 use super::{
     code_in,
     form::{Entry, Form, Source},
@@ -11,14 +11,17 @@ use crate::{
     index::Listed,
     limits,
     property_dag::{self, Get, MAX_INDEX},
+    root::Part,
 };
 use std::{collections::BTreeSet, path::Path};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Parcel {
-    /// The CIDs of all blocks, each one after those that it links. So nobody can read a catalog before its rules.
+    /// The CIDs of all blocks but the root, each one after those that it links. So nobody can read a catalog before its
+    /// rules.
     pub blocks: Vec<String>,
-    pub catalog: String,
+    /// What the project says in a root.
+    pub part: Part,
     pub index: Option<String>,
     pub proofs: Vec<Listed>,
     /// What all of this is, in a few words.
@@ -37,7 +40,7 @@ fn counted(count: usize, one: &str, many: &str) -> Option<String> {
 
 impl Parcel {
     /// Everything that the note of a build names, and what that links.
-    pub fn new(here: &Path, form: &Form, note: &Note, get: Get) -> Result<Self> {
+    pub fn new(here: &Path, form: &Form, note: &Note, part: Part, get: Get) -> Result<Self> {
         let (mut blocks, mut proofs) = (vec![], vec![]);
         for key in note.rules.values().chain(&note.model).chain(&note.library) {
             property_dag::blocks(get, key, &mut blocks)?;
@@ -66,10 +69,10 @@ impl Parcel {
             counted(proofs.len(), "proof", "proofs"),
             note.index.as_ref().map(|_| "the index".to_string()),
         ];
-        blocks.extend(names.into_iter().chain(proofs).chain(note.index.clone()).chain([note.catalog.clone()]));
+        blocks.extend(names.into_iter().chain(proofs).chain(note.index.clone()).chain(part.rules.clone()));
         Ok(Self {
             blocks,
-            catalog: note.catalog.clone(),
+            part,
             index: note.index.clone(),
             proofs: listed(&note.proofs),
             summary: format!("{} and the catalog", parts.into_iter().flatten().collect::<Vec<_>>().join(", ")),

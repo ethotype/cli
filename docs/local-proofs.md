@@ -33,7 +33,7 @@ As long as you leave this file as it is, `prove` also tries the opposite claim. 
 
 The proof is a block in `.ethotype/blocks`, the same block that goes to IPFS. `check` finds it in the current directory by the bytes that it is about.
 
-If you rename the rule, keep the definition and the filename in sync. For example, `def TinyRuntime` goes in `TinyRuntime.lean`. Update the filename in `ethotype.toml`. The catalog name can still be `size-limit`.
+If you rename the rule, keep the definition and the filename in sync. For example, `def TinyRuntime` goes in `TinyRuntime.lean`. Update the filename in `ethotype.toml`. The name of the rule can still be `size-limit`.
 
 ## Replay from a separate directory
 

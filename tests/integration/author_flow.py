@@ -24,7 +24,7 @@ def run_flow():
 
         def publish(bound):
             author.write(Small=f"def Small (code : ByteArray) : Prop := code.size < {bound}\n")
-            key = author.publish("--domain", "example.org")
+            key = author.publish()
             assert valid(key)
             entries = json.loads(lab.wallet("list", key, "--json"))
             assert entries == json.loads(author.run("list", "--json", IPFS_PATH="/nonexistent"))

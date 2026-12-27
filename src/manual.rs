@@ -75,8 +75,14 @@ Use ethotype help publish catalog for a nested command.
          Two names can refer to the same property.",
     );
     page.paragraph(
+        "Root",
+        "The one block that a domain names, in a DNSLink at _dnslink.etho.DOMAIN or in the text record \
+         eth.ethotype of an ENS name. It names the catalog of the rules, the notices about models and the indexes \
+         of proofs of a publisher. The CID of a root is a snapshot of all of them, and a domain can change its root.",
+    );
+    page.paragraph(
         "Catalog",
-        "A map from names to property CIDs. A domain can change the catalog it publishes. \
+        "A map from names to property CIDs. \
          No catalog comes with Ethotype. It remembers the ones that you read, and these cached lists \
          are browsing aids. Checks never use a cached domain selection.",
     );
@@ -90,17 +96,21 @@ Use ethotype help publish catalog for a nested command.
         "Notice",
         "What a publisher says against a model: that it is wrong, or that it describes a chain only \
          before some time. Lean checks proofs and nothing checks a model, and a published model cannot \
-         be corrected. The domain of a catalog and winterlock.app can each publish a list of notices. \
+         be corrected. The publisher of a rule and winterlock.app can each publish a list of notices. \
          ethotype check answers UNKNOWN where a notice speaks against the model of its rule, and \
          --accept-model lets the verdict stand. A notice never makes a PASS or a FAIL.",
     );
     page.raw(".SH PROPERTY REFERENCES");
     page.paragraph(
         "DOMAIN/NAME",
-        "Look up the current DNSLink or ENS catalog and read a rule via IPFS. \
+        "Look up the root that the domain names now with DNSLink or ENS, and read a rule via IPFS. \
          Browsing can show an unsigned DNS answer with a warning. Checking and pinning by DNS require DNSSEC.",
     );
-    page.paragraph("CATALOG_CID/NAME", "Use a specific IPFS catalog snapshot without resolving a domain.");
+    page.paragraph(
+        "ROOT_CID/NAME",
+        "Use one fixed root without resolving a domain. What its publisher changes later, notices too, does not \
+         reach you.",
+    );
     page.paragraph(
         "CID",
         "Select one immutable property directly. Ethotype reads it through HTTPS gateways by default.",
@@ -127,7 +137,7 @@ For a file, supply deployed runtime bytes as pairs of hex digits with an optiona
 .SH OUTPUT
 Progress and diagnostics go to standard error. Redirect standard output to save data. Raw exports print a receipt on a terminal and write bytes when redirected.
 .PP
-ethotype list \-\-all \-\-json returns catalogs and fetched paths. A single catalog or project returns a name-to-CID map.
+ethotype list \-\-all \-\-json returns catalogs and fetched paths. A single publisher or project returns a name-to-CID map.
 .PP
 ethotype check \-\-json accepts one property and one target. A verified result records verdict, property, target, runtime_sha256, proof, checker, inputs and any block details. UNKNOWN includes a reason and may omit unavailable fields. Usage errors leave standard output empty.
 .PP
@@ -149,7 +159,7 @@ If a list has a notice about the model of the rule, the result also has model an
     page.paragraph("130", "Interrupted by the user.");
     page.raw(
         ".PP
-For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. ethotype env lean ends with 2 when Lean reports an error.
+If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, then PASS. ethotype env lean ends with 2 when Lean reports an error.
 .SH ENVIRONMENT",
     );
     page.paragraph(
@@ -176,31 +186,31 @@ For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. etho
     page.paragraph(
         "ETHOTYPE_INDEXES",
         "Comma-separated list of up to 32 proof index CIDs or IPNS names. \
-         Searched before the indexes named by the catalog in use. Without it, Ethotype also searches the \
-         indexes of every catalog it has read. No index comes with Ethotype, so a check that knows none \
+         Searched before the indexes that the publisher of the rule names. Without it, Ethotype also searches \
+         the indexes of every root that it has read. No index comes with Ethotype, so a check that knows none \
          answers UNKNOWN. Include the indexes that hold the proofs of premises. \
          A reader can always supply a specific top-level proof with --proof.",
     );
     page.paragraph(
         "ETHOTYPE_NOTICES",
-        "Comma-separated list of up to 8 domains or CIDs of lists of notices about models. A check reads \
-         these and no others. Without it, a check reads the list of the domain whose catalog names the \
-         rule, at _dnslink.notices.pcc.DOMAIN with DNSSEC or at the ENS name notices.pcc.NAME.eth, \
-         and the list of winterlock.app. Set to none to read no list. A list that is named by its CID \
-         can be a block in the folder of ETHOTYPE_BLOCKS.",
+        "Comma-separated list of up to 8 domains or CIDs of roots whose notices about models count. A check \
+         reads these and no others. Without it, a check reads the notices of the domain or the root that the \
+         rule was read through or saved from, and those of winterlock.app. The record of a domain, \
+         _dnslink.etho.DOMAIN in DNS, needs DNSSEC for that. Set to none to read no list. A root that is named by its \
+         CID can be a block in the folder of ETHOTYPE_BLOCKS.",
     );
     page.paragraph(
         "ETHOTYPE_PUBLISH_INDEX",
         "Optional secondary IPNS name from ethotype init --index. ethotype publish adds the proofs of the project \
-         to this collection. Without it, they are only in the index that the published catalog names. \
+         to this collection. Without it, they are only in the index that the published root names. \
          The node's own IPNS name and mutable files stay untouched.",
     );
     page.paragraph(
         "ETHOTYPE_DNS_SERVER",
         "Resolver IP, used instead of any other. By default the system resolver \
-         comes first, then 1.1.1.1 if the answer has no verifiable DNSSEC data. For a list of notices \
+         comes first, then 1.1.1.1 if the answer has no verifiable DNSSEC data. For the notices of a domain \
          1.1.1.1 is also asked if there is no answer after one second. Signatures are checked \
-         locally. Reading through Kubo turns off 1.1.1.1. A fixed catalog CID bypasses DNS.",
+         locally. Reading through Kubo turns off 1.1.1.1. The CID of a root bypasses DNS.",
     );
     let services: Vec<_> = ethereum::PUBLIC.iter().filter_map(|url| url.split('/').nth(2)).collect();
     page.paragraph(
@@ -213,7 +223,7 @@ For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. etho
     );
     page.paragraph(
         "ENS_RPC_URL",
-        "Ethereum mainnet RPC endpoint for ENS. Defaults to ETH_RPC_URL if that is mainnet, \
+        "Ethereum mainnet RPC endpoint for the text records of ENS names. Defaults to ETH_RPC_URL if that is mainnet, \
          otherwise to the public services.",
     );
     page.paragraph(
@@ -244,7 +254,7 @@ For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. etho
     );
     page.paragraph(
         "$XDG_CACHE_HOME/ethotype/library",
-        "Catalog snapshots and absolute paths of fetched copies. \
+        "The last root and catalog of each domain, and absolute paths of fetched copies. \
          Defaults to ~/.cache/ethotype/library. Run ethotype list inside a moved copy to remember it again.",
     );
     page.paragraph(
@@ -275,12 +285,12 @@ This makes the rules and proofs available on the configured IPFS network. Review
     );
     page.literal(
         r#"ethotype build
-catalog=$(ethotype publish --domain example.org)
-ethotype check "$catalog/size-limit" stop.hex"#,
+root=$(ethotype publish --domain example.org)
+ethotype check "$root/size-limit" stop.hex"#,
     );
     page.raw(
-        ".PP
-Replace example.org with a domain you control. Install the printed DNS or ENS record separately. The catalog names the index of your proofs, so readers need nothing but the domain or the catalog CID.",
+        r".PP
+Replace example.org with a domain you control, and set the one record that the command prints. The root names your rules, your notices and the index of your proofs, so readers need nothing but the domain or the CID of the root. If the command cannot prove that the domain has no record yet, it refuses and says when to add \-\-first.",
     );
     page.raw(".SH SEE ALSO\n.BR man (1)");
     page.0

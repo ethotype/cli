@@ -1,7 +1,7 @@
-# Source of the catalog at winterlock.app. Publish it with
+# Source of the rules at winterlock.app. Publish them with
 #   ethotype publish catalog catalogs/winterlock.app.toml --domain winterlock.app
-# The proof index has to be published first, because the CIDs of the rules are new. Then name it here.
-indexes = []
+# The proof index has to be published first, because the CIDs of the rules are new. Then name it here:
+#   indexes = ["CID or IPNS name"]
 
 [properties.restore-both-keys]
 cid = "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
