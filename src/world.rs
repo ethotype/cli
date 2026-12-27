@@ -6,7 +6,7 @@ use crate::{
     domains::{self, Record},
     error::Result,
     ethereum::{self, Snapshot, Target},
-    index::{Index, Listed},
+    index::{Listed, Listing},
     ipfs, lean, library,
     models::Rule,
     notices::{self, Answer, Source},
@@ -87,18 +87,16 @@ pub trait World {
 
     /// CIDs of published proofs, until visit returns false.
     fn discover(&self, prop: &str, digest: &str, visit: &mut dyn FnMut(String) -> Result<bool>) -> Result {
-        let (named, known) = library::indexes();
-        ipfs::discover(prop, digest, &named, &known, visit)
+        ipfs::discover(prop, digest, &library::sources(), visit)
     }
 
-    /// The indexes that discover asks now. The user, a root that was read or the project file names them.
+    /// Who discover asks now. The user, a publisher that was read or ethotype.eth names them.
     fn sources(&self) -> Result<Vec<String>> {
-        let (named, known) = library::indexes();
-        ipfs::sources(&named, &known)
+        ipfs::sources(&library::sources())
     }
 
-    /// The whole of one of these indexes.
-    fn index(&self, source: &str) -> Result<Index> {
+    /// Everything that one of these lists.
+    fn index(&self, source: &str) -> Result<Listing> {
         ipfs::listing(source)
     }
 
@@ -374,9 +372,22 @@ pub mod fake {
             key
         }
 
-        /// The indexes that a search asks, if they are known here.
-        fn named(&self) -> impl Iterator<Item = &BTreeMap<(String, String), Vec<String>>> {
-            self.sources().unwrap().into_iter().filter_map(|index| self.indexes.get(&index))
+        /// What a source lists: one that is only a name here, or a real block. Others have nothing.
+        fn listing(&self, source: &str) -> Result<Listing> {
+            crate::need!(!self.broken.iter().any(|known| known == source), "It is gone");
+            if let Some(known) = self.indexes.get(source) {
+                let rows = known.iter().flat_map(|((property, digest), proofs)| {
+                    let row = |proof: &String| Listed {
+                        property: property.clone(),
+                        digest: digest.clone(),
+                        proof: proof.clone(),
+                    };
+                    proofs.iter().map(row).collect::<Vec<_>>()
+                });
+                return Ok(Listing { proofs: rows.collect(), more: vec![] });
+            }
+            let known = self.blocks.borrow().contains_key(source);
+            if known { self.index(source) } else { Ok(Listing::default()) }
         }
 
         /// Write a file into the folder and return its path as an argument.
@@ -483,32 +494,29 @@ pub mod fake {
         fn discover(&self, prop: &str, digest: &str, visit: &mut dyn FnMut(String) -> Result<bool>) -> Result {
             self.call(format!("discover {prop}"));
             let wanted = (prop.to_string(), digest.to_string());
-            let listed = self.named().filter_map(|index| index.get(&wanted)).flatten();
-            let mut seen = false;
-            for key in self.proofs.get(&wanted).into_iter().flatten().chain(listed) {
-                seen = true;
+            for key in self.proofs.get(&wanted).into_iter().flatten() {
                 if !visit(key.clone())? {
                     return Ok(());
                 }
             }
-            // Like the real search: an index that cannot be read is an error only if no other one had a proof.
-            if !seen && self.sources()?.iter().any(|index| self.broken.contains(index)) {
-                return Err(Error::new(Kind::Ipfs, "Could not read proof index. It is gone"));
-            }
-            Ok(())
+            // The real search, unless this world has a proof without saying who lists it.
+            let ask = |source: &str| self.listing(source);
+            let sources = if self.proofs.contains_key(&wanted) { vec![] } else { self.sources()? };
+            ipfs::discover_with(&sources, &ask, prop, digest, visit)
         }
 
         fn sources(&self) -> Result<Vec<String>> {
-            let (named, remembered) = library::indexes();
-            ipfs::indexes(self.chosen.clone(), &named, &remembered)
+            ipfs::indexes(self.chosen.as_deref(), &library::sources())
         }
 
-        fn index(&self, source: &str) -> Result<Index> {
-            Index::decode(&self.get(source, crate::limits::BLOCK)?)
+        fn index(&self, source: &str) -> Result<Listing> {
+            Listing::decode(&self.get(source, crate::limits::BLOCK)?)
         }
 
         fn indexed(&self) -> Result<bool> {
-            Ok(self.indexed || self.named().next().is_some())
+            let known =
+                |source: &String| self.indexes.contains_key(source) || self.blocks.borrow().contains_key(source);
+            Ok(self.indexed || self.sources()?.iter().any(known))
         }
 
         fn subject(&self, target: &Target) -> Result<Snapshot> {

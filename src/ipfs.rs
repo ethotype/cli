@@ -1,14 +1,22 @@
 //! Read verified blocks via HTTPS. Use a Kubo node only when the user has configured one.
 use crate::{
-    cache,
+    cache, catalog,
     content::{Codec, cid, hex, valid},
+    document::{self, Document},
+    domains,
     error::{Error, Kind, Result},
     gateway, http,
-    index::{Index, Listed},
-    invalid, json, limits, need, sys,
+    index::{Index, Listed, Listing},
+    invalid, json,
+    library::Sources,
+    limits, need,
+    root::{self, Publisher},
+    sys,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use std::{
+    collections::VecDeque,
+    mem,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Command,
@@ -218,93 +226,206 @@ fn lock(folder: &Path, name: &str) -> Result<std::fs::File> {
     open().map_err(|err| Error::file(&path, err))
 }
 
-/// The indexes that a search asks, in this order. The user's choice, then the catalog in use. Other known catalogs
-/// only help without a choice.
-pub fn indexes(chosen: Option<String>, named: &[String], known: &[String]) -> Result<Vec<String>> {
-    let (first, rest, limit) = match &chosen {
-        None => (named.to_vec(), known, MAX_INDEXES),
-        Some(chosen) => (chosen.split(',').map(String::from).collect(), named, usize::MAX),
+/// The value of ETHOTYPE_INDEXES for a search that asks nobody but the publishers of the rules in use.
+const NONE: &str = "none";
+
+/// Whether a user can name this as a place to look for proofs: a publisher, an indexer, or an index of version 0.3.
+fn is_source(value: &str) -> bool {
+    root::is_key(value) || is_name(value) || document::is_address(value) || domains::name(value).is_ok()
+}
+
+/// Who a search asks, in this order: the user's choice, then the publishers in use. Without a choice other known
+/// publishers follow, and in the end services that collect the proofs of everybody.
+pub fn indexes(chosen: Option<&str>, sources: &Sources) -> Result<Vec<String>> {
+    let mut found: Vec<String> = vec![];
+    let mut add = |names: &[String], most: usize| {
+        for name in names {
+            if found.len() < most && !found.contains(name) {
+                found.push(name.clone());
+            }
+        }
     };
-    need!(
-        chosen.is_none() || first.len() <= MAX_INDEXES && first.iter().all(|index| is_index(index)),
-        "Set ETHOTYPE_INDEXES to 1–{MAX_INDEXES} comma-separated index CIDs or IPNS names"
-    );
-    let mut found = Vec::new();
-    for index in first.iter().chain(rest) {
-        if found.len() < limit && !found.contains(index) {
-            found.push(index.clone());
+    match chosen {
+        None => {
+            add(&sources.named, MAX_INDEXES);
+            add(&sources.known, MAX_INDEXES);
+            add(&sources.indexers, usize::MAX);
+        }
+        Some(NONE) => add(&sources.named, usize::MAX),
+        Some(chosen) => {
+            let first: Vec<_> = chosen.split(',').map(String::from).collect();
+            need!(
+                first.len() <= MAX_INDEXES && first.iter().all(|name| is_source(name)),
+                "Set ETHOTYPE_INDEXES to 1–{MAX_INDEXES} comma-separated domains, CIDs of publishers or addresses of \
+                 indexers like https://index.example.org, or to {NONE}"
+            );
+            add(&first, usize::MAX);
+            add(&sources.named, usize::MAX);
         }
     }
     Ok(found)
 }
 
 /// The index that a name leads to now. A name is one hop.
-fn root(name: &str, kubo: Kubo) -> Result<Option<String>> {
+fn target(name: &str, kubo: Kubo) -> Result<Option<String>> {
     let path = text(kubo, &["name", "resolve", "--recursive=false", "--nocache", name], b"", 15)?;
     Ok(path.strip_prefix("/ipfs/").filter(|root| valid(root, Codec::Dag)).map(String::from))
 }
 
-/// Read a whole index, by its CID or by the name that leads to it. A search looks into it on this machine, so nobody
-/// learns which rule and contract it is about.
-pub fn listing(source: &str) -> Result<Index> {
+/// Everything that one source lists. A search looks into it on this machine, so nobody learns which rule and contract it
+/// is about.
+pub fn listing(source: &str) -> Result<Listing> {
+    if document::is_address(source) {
+        return indexer(source).map_err(ours);
+    }
+    let named = !is_name(source) && !root::is_key(source);
+    let source = &if named { domains::resolve(source, false)? } else { source.into() };
+    let codec = if valid(source, Codec::Raw) { Codec::Raw } else { Codec::Dag };
     let raw = if use_kubo() {
-        let key = if is_name(source) { root(source, &kubo).map_err(ours)? } else { Some(source.into()) };
+        let key = if is_name(source) { target(source, &kubo).map_err(ours)? } else { Some(source.clone()) };
         let key = key.ok_or_else(|| ours(invalid!("{source} leads to no index")))?;
         let folder = |codec, limit| gateway::given(&key, codec, limit);
         get_with(&key, limits::BLOCK, &folder, None, &|args, data, _| kubo(args, data, 15)).map_err(ours)?
     } else {
-        gateway::read(source, (!is_name(source)).then_some(Codec::Dag), limits::BLOCK)?
+        gateway::read(source, (!is_name(source)).then_some(codec), limits::BLOCK)?
     };
-    Index::decode(&raw)
+    if codec == Codec::Raw {
+        need!(raw.len() <= catalog::LIMIT, "Expected a root of at most {} bytes", catalog::LIMIT);
+        let Publisher::Root(root) = Publisher::decode(source, &raw)? else { return Ok(Listing::default()) };
+        return Ok(Listing { proofs: vec![], more: root.proofs });
+    }
+    if document::is_one(&raw) {
+        return opened(&raw).map(Listing::from);
+    }
+    Listing::decode(&raw)
 }
 
-/// The indexes that discover asks. No index comes with the program, so without one it finds nothing.
-pub fn sources(named: &[String], known: &[String]) -> Result<Vec<String>> {
-    indexes(sys::setting("INDEXES"), named, known).map_err(ours)
+/// Read a document, and keep the blocks that came with it for whoever asks for them next.
+fn opened(raw: &[u8]) -> Result<Document> {
+    let document = Document::decode(raw)?;
+    gateway::bring(&document.blocks);
+    Ok(document)
 }
 
-/// Proof CIDs from the indexes, one after the other, until visit returns false. Only the verifier accepts a proof.
-/// named: indexes of the catalog in use. known: those of other known catalogs.
+/// What an indexer lists. This machine keeps its last document, so the indexer sends a new one only if there is one.
+/// Without an answer the kept one counts. Lean checks every proof, so an old list can lack one and never be wrong.
+fn indexer(address: &str) -> Result<Listing> {
+    let ask = |known: Option<&str>| http::newer(&format!("{address}/document"), known, limits::BLOCK);
+    let host = address.trim_start_matches("https://");
+    let folder = cache::directory("indexers");
+    let document = indexer_with(folder.as_deref(), &format!("{host}.document"), &ask)?;
+    // What it lists, it also has. So a proof is there before any gateway has found it.
+    gateway::also(host);
+    Ok(document.into())
+}
+
+/// Asks for the document of an indexer. It gets the CID of the one that is here, and None means that this is the last one.
+type Newer<'a> = &'a dyn Fn(Option<&str>) -> Result<Option<Vec<u8>>>;
+
+fn indexer_with(folder: Option<&Path>, filename: &str, ask: Newer) -> Result<Document> {
+    let read = |folder: &Path| {
+        let path = folder.join(filename);
+        let raw = sys::regular(&path).then(|| sys::read_limited(&path, limits::BLOCK).ok()?)??;
+        Some((cid(&raw, Codec::Dag), opened(&raw).ok()?))
+    };
+    let kept = folder.and_then(read);
+    match (ask(kept.as_ref().map(|(key, _)| &**key)), kept) {
+        (Ok(Some(raw)), kept) => match (opened(&raw), kept) {
+            (Ok(document), _) => {
+                if let Some(folder) = folder {
+                    let _ = cache::write(folder, filename, &raw);
+                }
+                Ok(document)
+            }
+            (Err(_), Some((_, document))) => Ok(document),
+            (Err(err), None) => Err(err),
+        },
+        (_, Some((_, document))) => Ok(document),
+        (Ok(None), None) => Err(invalid!("The indexer sent nothing")),
+        (Err(err), None) => Err(err),
+    }
+}
+
+/// Who discover asks. No address comes with the program, so without a publisher it finds nothing.
+pub fn sources(sources: &Sources) -> Result<Vec<String>> {
+    indexes(sys::setting("INDEXES").as_deref(), sources).map_err(ours)
+}
+
+/// CIDs of proofs about this rule and contract, one after the other, until visit returns false. Only the verifier accepts
+/// a proof.
 pub fn discover(
-    property_cid: &str,
-    runtime_sha256: &str,
-    named: &[String],
-    known: &[String],
+    property: &str,
+    digest: &str,
+    known: &Sources,
     visit: &mut dyn FnMut(String) -> Result<bool>,
 ) -> Result {
-    let ask = |source: &str| Ok(listing(source)?.proof(property_cid, runtime_sha256).cloned());
-    each(&sources(named, known)?, &ask, visit)
+    discover_with(&sources(known)?, &listing, property, digest, visit)
 }
 
-/// Read one index after the other. One that fails must not hide the proofs of the others.
-fn each(
+pub fn discover_with(
     sources: &[String],
-    ask: &dyn Fn(&str) -> Result<Option<String>>,
+    ask: &dyn Fn(&str) -> Result<Listing>,
+    property: &str,
+    digest: &str,
     visit: &mut dyn FnMut(String) -> Result<bool>,
 ) -> Result {
-    let (mut seen, mut failed) = (Vec::new(), None);
-    for source in sources {
-        match ask(source) {
-            Err(err) => failed = Some(err),
-            Ok(Some(proof)) if !seen.contains(&proof) => {
+    let mut seen = vec![];
+    let failed = each(sources, ask, &mut |listing| {
+        for proof in listing.about(property, digest) {
+            if !seen.contains(&proof) {
                 seen.push(proof.clone());
                 if !visit(proof)? {
-                    return Ok(());
+                    return Ok(false);
                 }
             }
-            Ok(_) => {}
+        }
+        Ok(true)
+    })?;
+    unread(failed.filter(|_| seen.is_empty()))
+}
+
+/// No proof is no answer if a list could not be read.
+fn unread(failed: Option<Error>) -> Result {
+    failed.map_or(Ok(()), |err| Err(Error::new(Kind::Ipfs, format!("Could not read a list of proofs. {err}"))))
+}
+
+/// Read one source after the other, each followed by what else its publisher has, until visit returns false. One that
+/// cannot be read must not hide the others, so its error is returned in the end.
+pub fn each(
+    sources: &[String],
+    ask: &dyn Fn(&str) -> Result<Listing>,
+    visit: &mut dyn FnMut(Listing) -> Result<bool>,
+) -> Result<Option<Error>> {
+    let (mut seen, mut failed) = (Vec::<String>::new(), None);
+    for source in sources {
+        // Only the source itself can name more, so nobody can send a reader from one block to the next without end.
+        let (mut waiting, mut first) = (VecDeque::from([source.clone()]), true);
+        while let Some(source) = waiting.pop_front() {
+            if seen.contains(&source) {
+                continue;
+            }
+            let read = ask(&source);
+            seen.push(source);
+            match read {
+                Err(err) => failed = Some(err),
+                Ok(mut listing) => {
+                    if mem::take(&mut first) {
+                        waiting.extend(mem::take(&mut listing.more));
+                    }
+                    if !visit(listing)? {
+                        return Ok(failed);
+                    }
+                }
+            }
         }
     }
-    match failed {
-        Some(err) if seen.is_empty() => Err(Error::new(Kind::Ipfs, format!("Could not read proof index. {err}"))),
-        _ => Ok(()),
-    }
+    Ok(failed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{content::unhex, index::tests::listed, sys::TempDir};
+    use crate::{composition::Claim, content::unhex, index::tests::listed, sys::TempDir};
     use std::cell::RefCell;
 
     fn name() -> String {
@@ -419,49 +540,126 @@ mod tests {
     #[test]
     fn own_choice_then_catalog_in_use_then_known_catalogs() {
         let [own, named, known] = [b"own" as &[u8], b"named", b"known"].map(|data| cid(data, Codec::Dag));
+        let service = "https://index.example.org".to_string();
+        let of = |named: &[String], known: &[String]| Sources {
+            named: named.to_vec(),
+            known: known.to_vec(),
+            indexers: vec![service.clone()],
+        };
         let (first, both) = ([named.clone()], [known.clone(), named.clone()]);
-        assert_eq!(indexes(None, &first, &both).unwrap(), [&*named, &*known]);
-        assert_eq!(indexes(None, &[], &[]).unwrap().len(), 0);
+        assert_eq!(indexes(None, &of(&first, &both)).unwrap(), [&*named, &*known, &*service]);
+        assert_eq!(indexes(None, &Sources::default()).unwrap().len(), 0);
         let both = [named.clone(), own.clone()];
-        assert_eq!(indexes(Some(own.clone()), &both, &[known]).unwrap(), [&*own, &*named]);
+        // The choice of the user takes the place of the services and of what this machine remembers.
+        assert_eq!(indexes(Some(&own), &of(&both, std::slice::from_ref(&known))).unwrap(), [&*own, &*named]);
+        assert_eq!(indexes(Some(NONE), &of(&both, &[known])).unwrap(), both);
         let many: Vec<_> = (0..40u8).map(|n| cid(&[n], Codec::Dag)).collect();
-        assert_eq!(indexes(None, &many, &[]).unwrap(), many[..32]);
-        assert_eq!(indexes(Some(own), &many, &[]).unwrap().len(), 41);
-        for bad in ["", "self", &format!("{},", rule()), &format!("{}/foo", rule()), &vec![rule(); 33].join(",")] {
-            let text = indexes(Some(bad.into()), &[], &[]).unwrap_err().text;
-            assert_eq!(text, "Set ETHOTYPE_INDEXES to 1–32 comma-separated index CIDs or IPNS names");
+        assert_eq!(indexes(None, &of(&many, &[])).unwrap(), [&many[..32], std::slice::from_ref(&service)].concat());
+        assert_eq!(indexes(Some(&own), &of(&many, &[])).unwrap().len(), 41);
+        for good in ["example.org", "alice.eth", &name(), &cid(b"root", Codec::Raw), &service, "https://a.example:444"]
+        {
+            assert_eq!(indexes(Some(good), &Sources::default()).unwrap(), [good]);
+        }
+        let (more, below) = (vec![rule(); 33].join(","), format!("{}/foo", rule()));
+        for bad in ["", "self", "disabled", &format!("{},", rule()), &below, &more, "none,none", "http://a.example"] {
+            let text = indexes(Some(bad), &Sources::default()).unwrap_err().text;
+            assert!(text.starts_with("Set ETHOTYPE_INDEXES to 1–32 comma-separated domains, CIDs"), "{bad}: {text}");
         }
     }
 
     #[test]
     fn indexes_are_read_one_after_the_other() {
         let [proof, other] = [b"proof" as &[u8], b"other"].map(|data| cid(data, Codec::Raw));
-        let run = |answers: Vec<Result<Option<String>>>, stop: bool| {
-            let (asked, mut found) = (RefCell::new(answers), vec![]);
-            let sources = strings(&["a"; 9])[..asked.borrow().len()].to_vec();
-            let ask = |_: &str| asked.borrow_mut().remove(0);
-            let result = each(&sources, &ask, &mut |proof| {
-                found.push(proof);
-                Ok(!stop)
-            });
-            (result.map_err(|err| (err.kind, err.text)), found, asked.borrow().len())
+        let lists = |proof: &String, more: &[&str]| {
+            let listed = Listed { property: rule(), digest: "00".repeat(32), proof: proof.clone() };
+            Ok(Listing { proofs: vec![listed], more: strings(more) })
         };
-        let (one, two) = (|| Ok(Some(proof.clone())), || Ok(Some(other.clone())));
-        let bad = || Err(invalid!("timeout"));
-        assert_eq!(run(vec![one(), one(), two()], false), (Ok(()), vec![proof.clone(), other.clone()], 0));
-        assert_eq!(run(vec![one(), two()], true), (Ok(()), vec![proof.clone()], 1));
-        assert_eq!(run(vec![bad(), one(), bad(), Ok(None)], false), (Ok(()), vec![proof.clone()], 0));
-        let text = "Could not read proof index. timeout".to_string();
-        assert_eq!(run(vec![bad(), Ok(None)], false), (Err((Kind::Ipfs, text)), vec![], 0));
-        let failed = each(&strings(&["a"]), &|_| one(), &mut |_| Err(invalid!("stop"))).unwrap_err();
-        assert_eq!((failed.kind, &*failed.text), (Kind::Invalid, "stop"));
+        let run = |sources: &[&str], most: usize| {
+            let (asked, mut found) = (RefCell::new(String::new()), vec![]);
+            let ask = |source: &str| {
+                asked.borrow_mut().push_str(source);
+                match source {
+                    "a" => lists(&proof, &["p", "x", "b"]),
+                    "b" => lists(&other, &["p"]),
+                    // Nobody follows what a page says about more of them.
+                    "p" => lists(&other, &["z"]),
+                    _ => Err(invalid!("timeout")),
+                }
+            };
+            let failed = each(&strings(sources), &ask, &mut |listing| {
+                found.push(listing.proofs[0].proof.clone());
+                Ok(found.len() < most)
+            });
+            (asked.take(), found, failed.unwrap().map(|err| err.text))
+        };
+        let (one, two) = (proof.clone(), other.clone());
+        let failed = || Some("timeout".to_string());
+        // Each source once, and what it names right after it.
+        assert_eq!(run(&["a", "b", "a"], 9), ("apxb".into(), vec![one.clone(), two.clone(), two.clone()], failed()));
+        assert_eq!(run(&["b", "a"], 9), ("bpax".into(), vec![two.clone(), two.clone(), one.clone()], failed()));
+        assert_eq!(run(&["a", "b"], 1), ("a".into(), vec![one.clone()], None));
+        assert_eq!(run(&["x", "b"], 1), ("xb".into(), vec![two], failed()));
+        assert_eq!(run(&["x"], 9), ("x".into(), vec![], failed()));
+        // What goes wrong with a proof is something else than a list that cannot be read.
+        let stopped = each(&strings(&["a"]), &|_| lists(&one, &[]), &mut |_| Err(invalid!("stop"))).unwrap_err();
+        assert_eq!((stopped.kind, &*stopped.text), (Kind::Invalid, "stop"));
+        assert!(unread(None).is_ok());
+        let err = unread(Some(invalid!("timeout"))).unwrap_err();
+        assert_eq!((err.kind, &*err.text), (Kind::Ipfs, "Could not read a list of proofs. timeout"));
+    }
+
+    #[test]
+    fn an_indexer_sends_only_what_is_new() {
+        let work = TempDir::new().unwrap();
+        let folder = work.path().join("indexers");
+        let document = |byte: u8| {
+            let proof = document::Proof {
+                rule: rule(),
+                contract: hex(&[byte; 32]),
+                claim: Claim::Pass,
+                proof: cid(&[byte], Codec::Raw),
+                library: None,
+                code: None,
+                others: document::Others::new(),
+            };
+            Document { proofs: vec![proof], ..Document::default() }
+        };
+        let (old, new) = (document(1), document(2));
+        let raw = |document: &Document| document.raw().unwrap();
+        let known = RefCell::new(vec![]);
+        let read = |folder: Option<&Path>, answer: Result<Option<Vec<u8>>>| {
+            let ask = |tag: Option<&str>| {
+                known.borrow_mut().push(tag.map(String::from));
+                answer.clone()
+            };
+            indexer_with(folder, "a.example:444.document", &ask).map_err(|err| err.text)
+        };
+        let last = || known.borrow().last().cloned().flatten();
+        let (here, down) = (Some(&*folder), || Err(invalid!("timed out")));
+        // Nothing is here yet, so an answer that says so is as wrong as none.
+        assert_eq!(read(here, down()), Err("timed out".into()));
+        assert_eq!(read(here, Ok(None)), Err("The indexer sent nothing".into()));
+        assert!(read(here, Ok(Some(b"no document".to_vec()))).is_err() && last().is_none());
+        assert_eq!(read(here, Ok(Some(raw(&old)))), Ok(old.clone()));
+        // From now on the indexer learns what is here, and that counts until there is something better.
+        assert_eq!((read(here, Ok(None)), last()), (Ok(old.clone()), Some(cid(&raw(&old), Codec::Dag))));
+        assert_eq!(read(here, down()), Ok(old.clone()));
+        assert_eq!(read(here, Ok(Some(b"no document".to_vec()))), Ok(old.clone()));
+        assert_eq!(read(here, Ok(Some(raw(&new)))), Ok(new.clone()));
+        assert_eq!(read(here, Ok(None)), Ok(new));
+        // A copy that somebody has broken is none.
+        std::fs::write(folder.join("a.example:444.document"), b"broken").unwrap();
+        assert_eq!((read(here, down()), last()), (Err("timed out".into()), None));
+        // Without a cache there is never one.
+        assert_eq!(read(None, Ok(Some(raw(&old)))), Ok(old));
+        assert_eq!((read(None, down()), last()), (Err("timed out".into()), None));
     }
 
     #[test]
     fn a_name_is_one_hop() {
         let run = |answer: &str| {
             let kubo = Fake::new(&[answer]);
-            let found = root(&name(), &|a, b, c| kubo.answer(a, b, c)).unwrap();
+            let found = target(&name(), &|a, b, c| kubo.answer(a, b, c)).unwrap();
             assert_eq!(kubo.commands(), [format!("15s name resolve --recursive=false --nocache {}", name())]);
             found
         };

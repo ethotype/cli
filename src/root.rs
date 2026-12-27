@@ -3,9 +3,9 @@
 use crate::{
     catalog,
     content::{self, Codec, cid, valid},
-    document::Document,
+    document::{self, Document},
     error::Result,
-    invalid, ipfs, json, need, notices,
+    gateway, invalid, ipfs, json, limits, need, notices,
     world::World,
 };
 use serde_json::{Map, Value, json};
@@ -192,16 +192,45 @@ pub fn get(get: &dyn Fn(&str, usize) -> Result<Vec<u8>>, key: &str) -> Result<Ro
     decode(&get(key, catalog::LIMIT)?)
 }
 
-/// Whether this can only name a root and all of its rules: a domain, or the CID of a root.
+/// Whether this can only name a publisher and all of its rules: a domain, or the CID of a root.
 pub fn is_reference(text: &str) -> bool {
     valid(text, Codec::Raw) || text.contains('.') && !text.contains('/')
 }
 
-/// The root that a domain names now, or the one with this CID. Also returns the block.
-pub fn load(world: &dyn World, source: &str, browse: bool) -> Result<(Root, Vec<u8>)> {
-    let key = if valid(source, Codec::Raw) { source.into() } else { world.domain(source, browse)? };
-    let raw = world.get(&key, catalog::LIMIT)?;
-    Ok((decode(&raw)?, raw))
+/// The same, also for the CID of a document. A rule has a CID of the same kind, so its block is read.
+pub fn is_publisher(world: &dyn World, text: &str) -> bool {
+    let document = || world.get(text, limits::BLOCK).is_ok_and(|raw| document::is_one(&raw));
+    is_reference(text) || valid(text, Codec::Dag) && document()
+}
+
+/// What a publisher says, with the block that says it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub key: String,
+    pub raw: Vec<u8>,
+    pub publisher: Publisher,
+}
+
+impl Found {
+    /// Where the proofs of this publisher are. A document lists its own, so that is the document itself.
+    pub fn proofs(&self) -> Vec<String> {
+        match &self.publisher {
+            Publisher::Document(document) if document.proofs.is_empty() && document.older.is_empty() => vec![],
+            Publisher::Document(_) => vec![self.key.clone()],
+            Publisher::Root(root) => root.proofs.clone(),
+        }
+    }
+}
+
+/// What a domain says now, or what the block with this CID says.
+pub fn load(world: &dyn World, source: &str, browse: bool) -> Result<Found> {
+    let key = if is_key(source) { source.into() } else { world.domain(source, browse)? };
+    let raw = world.get(&key, if valid(&key, Codec::Dag) { limits::BLOCK } else { catalog::LIMIT })?;
+    let publisher = Publisher::decode(&key, &raw)?;
+    if let Publisher::Document(document) = &publisher {
+        gateway::bring(&document.blocks);
+    }
+    Ok(Found { key, raw, publisher })
 }
 
 #[cfg(test)]

@@ -37,6 +37,28 @@ pub fn get(url: &str, headers: &[(&str, &str)], header: &str, limit: usize) -> R
     get_with(&agent(url)?, TOTAL, url, headers, header, limit)
 }
 
+/// GET without redirects, or None if the server still has the version with this ETag.
+pub fn newer(url: &str, known: Option<&str>, limit: usize) -> Result<Option<Vec<u8>>> {
+    newer_with(&agent(url)?, TOTAL, url, known, limit)
+}
+
+fn newer_with(agent: &Agent, total: Duration, url: &str, known: Option<&str>, limit: usize) -> Result<Option<Vec<u8>>> {
+    let tag = known.map(|tag| format!("\"{tag}\""));
+    let headers: Vec<_> = tag.iter().map(|tag| ("If-None-Match", &**tag)).collect();
+    let response = call(agent, total, url, &headers)?;
+    // Without a version to compare, "not modified" is no answer.
+    if known.is_some() && response.status() == 304 {
+        return Ok(None);
+    }
+    need!(response.status() == 200, "HTTP {}", response.status().as_u16());
+    body(response, limit, "oversized document").map(Some)
+}
+
+fn call(agent: &Agent, total: Duration, url: &str, headers: &[(&str, &str)]) -> Result<Response<Body>> {
+    let request = headers.iter().fold(agent.get(url), |request, (name, value)| request.header(*name, *value));
+    timed(request, 15).timeout_global(Some(total)).max_redirects(0).build().call().map_err(failure)
+}
+
 fn get_with(
     agent: &Agent,
     total: Duration,
@@ -45,8 +67,7 @@ fn get_with(
     header: &str,
     limit: usize,
 ) -> Result<(Vec<u8>, String)> {
-    let request = headers.iter().fold(agent.get(url), |request, (name, value)| request.header(*name, *value));
-    let response = timed(request, 15).timeout_global(Some(total)).max_redirects(0).build().call().map_err(failure)?;
+    let response = call(agent, total, url, headers)?;
     need!(response.status() == 200, "HTTP {}", response.status().as_u16());
     // Two values are as wrong as none.
     let values = response.headers().get_all(header).iter().map(|value| value.to_str().unwrap_or("?"));
@@ -398,6 +419,28 @@ mod tests {
             assert_eq!(first.matches(&format!("{line}\r\n")).count(), 1, "{first}");
         }
         assert_eq!(first.matches("accept").count(), 1, "{first}");
+    }
+
+    #[test]
+    fn a_document_is_sent_again_only_if_it_is_new() {
+        let not = || answer("304 Not Modified", "", b"");
+        let (address, asked) = serve(vec![
+            answer("200 OK", "", b"12345678"),
+            answer("200 OK", "", b"123456789"),
+            answer("302 Found", "Location: http://127.0.0.1:1/\r\n", b""),
+            not(),
+            not(),
+        ]);
+        let agent = plain();
+        let read = |known| newer_with(&agent, TOTAL, &format!("http://{address}/document"), known, 8);
+        assert_eq!(read(None).unwrap(), Some(b"12345678".to_vec()));
+        assert_eq!(text(read(Some("bafy"))), "oversized document");
+        assert_eq!(text(read(None)), "HTTP 302");
+        assert_eq!(read(Some("bafy")).unwrap(), None);
+        // There is nothing here that this could be about.
+        assert_eq!(text(read(None)), "HTTP 304");
+        let tags = asked.iter().map(|request| request.to_lowercase().contains("if-none-match: \"bafy\"\r\n"));
+        assert_eq!(tags.collect::<Vec<_>>(), [false, true, false, true, false]);
     }
 
     #[test]

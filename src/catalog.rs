@@ -1,11 +1,13 @@
 //! An IPFS catalog is canonical JSON. It names rules and describes them. Only local TOML remembers where they came from.
 use crate::{
     content::{self, Codec, cid, suggestion, valid, validate_name},
+    document::Document,
     domains,
     error::Result,
     invalid, ipfs, json, library, need,
     project::start::Sheet,
-    root, sys,
+    root::{self, Publisher},
+    sys,
     world::World,
 };
 use serde_json::{Value, json};
@@ -94,6 +96,21 @@ impl Catalog {
         Ok(result)
     }
 
+    /// The rules of a document. It has been checked as a whole, and it can have more of them than a catalog.
+    pub fn of(document: &Document) -> Self {
+        let mut found = Self::default();
+        for rule in &document.rules {
+            let texts = [("summary", &rule.summary), ("fail", &rule.fail), ("details", &rule.details)];
+            let note: Note = texts.into_iter().filter_map(|(name, text)| Some((name.into(), text.clone()?))).collect();
+            found.entries.insert(rule.name.clone(), rule.rule.clone());
+            found.names.extend(rule.names.iter().map(|names| (rule.name.clone(), names.clone())));
+            if !note.is_empty() {
+                found.notes.insert(rule.name.clone(), note);
+            }
+        }
+        found
+    }
+
     pub fn raw(&self) -> Vec<u8> {
         let rules = self.entries.iter().map(|(label, key)| {
             let mut rule = self.notes.get(label).cloned().unwrap_or_default();
@@ -134,7 +151,7 @@ pub fn decode(raw: &[u8]) -> Result<Catalog> {
     Ok(result)
 }
 
-/// Read the rules of a domain, of a root that is named by its CID or, without a source, of ethotype.toml. library
+/// Read the rules of a domain, of a publisher that is named by a CID or, without a source, of ethotype.toml. library
 /// remembers what they say.
 pub fn load(world: &dyn World, source: Option<&str>, browse: bool) -> Result<Catalog> {
     let Some(source) = source else {
@@ -143,26 +160,31 @@ pub fn load(world: &dyn World, source: Option<&str>, browse: bool) -> Result<Cat
         library::saw(FILE, Some(&result), &extras(&path)?.1.unwrap_or_default());
         return Ok(result);
     };
-    let (root, whole) = root::load(world, source, browse)?;
-    let Some(key) = &root.rules else { return Err(invalid!("{source} publishes no rules")) };
-    let raw = world.get(key, LIMIT)?;
-    let result = decode(&raw)?;
-    library::saw(source, Some(&result), &root.proofs);
-    if !valid(source, Codec::Raw) {
-        library::remember(source, &whole, Some(&raw))?;
+    let found = root::load(world, source, browse)?;
+    let rules = match &found.publisher {
+        Publisher::Document(document) => Some(Catalog::of(document)).filter(|rules| !rules.entries.is_empty()),
+        Publisher::Root(root) => {
+            let read = |key: &String| decode(&world.get(key, LIMIT)?);
+            root.rules.as_ref().map(read).transpose()?
+        }
+    };
+    let Some(result) = rules else { return Err(invalid!("{source} publishes no rules")) };
+    library::saw(source, Some(&result), &found.proofs());
+    if !root::is_key(source) {
+        library::remember(source, &found, Some(&result))?;
     }
     Ok(result)
 }
 
-/// Where the root of a domain or the one with this CID says that proofs are, for a choice that was saved from it. The
-/// rules of the root are not read. The saved CID stays the rule, whatever is published under its name today.
+/// Where a domain or the publisher with this CID says that proofs are, for a choice that was saved from it. The rules
+/// are not looked at. The saved CID stays the rule, whatever is published under its name today.
 pub fn indexes(world: &dyn World, source: &str) -> Result<Vec<String>> {
-    let (root, whole) = root::load(world, source, false)?;
-    library::saw(source, None, &root.proofs);
-    if !valid(source, Codec::Raw) {
-        library::remember(source, &whole, None)?;
+    let found = root::load(world, source, false)?;
+    library::saw(source, None, &found.proofs());
+    if !root::is_key(source) {
+        library::remember(source, &found, None)?;
     }
-    Ok(root.proofs)
+    Ok(found.proofs())
 }
 
 /// The property CID behind a CID, a local name, DOMAIN/NAME or ROOT_CID/NAME.
@@ -285,7 +307,7 @@ pub fn names(entry: &toml::Value) -> Option<String> {
 
 /// Refuse what is neither a domain nor the CID of a root.
 fn check_source(source: &str) -> Result {
-    if valid(source, Codec::Raw) { Ok(()) } else { domains::name(source).map(drop) }
+    if root::is_key(source) { Ok(()) } else { domains::name(source).map(drop) }
 }
 
 /// The domain that an entry of a local file was saved from, or the CID of the root.
@@ -602,8 +624,7 @@ mod tests {
             "[properties]\na = { cid = \"KEY\", other = 1 }\n",
             "[properties]\na = { cid = \"KEY\", source = 1 }\n",
             "[properties]\na = { cid = \"KEY\", source = \"Example.org\" }\n",
-            // This is the CID of a rule, and a root is a raw block.
-            "[properties]\na = { cid = \"KEY\", source = \"KEY\" }\n",
+            "[properties]\na = { cid = \"KEY\", source = \"KEY/a\" }\n",
             "[[properties]]\na = \"KEY\"\n",
         ] {
             assert!(parse(&bad.replace("KEY", &key)).is_err(), "{bad}");

@@ -527,12 +527,12 @@ fn listing(world: &dyn World, source: Option<&str>) -> Result<Catalog> {
 /// name of this directory.
 fn origin(reference: &str) -> Option<&str> {
     let (source, _) = reference.split_once('/')?;
-    Some(source).filter(|source| valid(source, Codec::Raw) || domains::name(source).is_ok())
+    Some(source).filter(|source| root::is_key(source) || domains::name(source).is_ok())
 }
 
 /// What somebody has to know who saves a rule from a root that is named by its CID.
 fn fixed(world: &dyn World, source: Option<&str>) {
-    if source.is_some_and(|source| valid(source, Codec::Raw)) {
+    if source.is_some_and(root::is_key) {
         world.progress(
             "Later notices of its publisher do not reach a rule that was saved from a fixed root. If there is a \
              domain, use DOMAIN/NAME.",
@@ -572,7 +572,7 @@ fn resolve(world: &dyn World, reference: &str, browse: bool) -> Result<(String, 
         return Ok((identity::property_id(&rule)?, Some(rule)));
     }
     need!(
-        !root::is_reference(reference),
+        !root::is_publisher(world, reference),
         "Choose a property from ethotype list {reference}, then use {reference}/NAME"
     );
     Ok((catalog::lookup(world, reference, browse)?, None))
@@ -829,7 +829,7 @@ fn render(world: &dyn World, key: &str, rule: &Rule, definition: Option<&str>) -
 }
 
 fn show(world: &dyn World, reference: &str, definition: Option<&str>) -> Result {
-    if definition.is_none() && root::is_reference(reference) {
+    if definition.is_none() && root::is_publisher(world, reference) {
         world.print(&display::listing(&listing(world, Some(reference))?, Some(reference), world.terminal()))?;
         world.progress(&format!("Read one of these rules with ethotype show {reference}/NAME."));
         return Ok(());
@@ -902,7 +902,7 @@ fn track(world: &dyn World, reference: &str, update: bool, expected: Option<&str
     let file = world.folder().join(catalog::FILE);
     need!(!bundle::saved(world.folder())?, "Use a separate directory for saved choices");
     if update {
-        need!(!valid(source, Codec::Raw), "A root with a CID never changes. Update works for DOMAIN/NAME");
+        need!(!root::is_key(source), "A root with a CID never changes. Update works for DOMAIN/NAME");
         need!(
             saved_source(world, label)?.is_some_and(|known| known == source),
             "No tracked property {reference}. Run ethotype add {reference} first"
@@ -927,7 +927,7 @@ fn outdated(world: &dyn World) -> Result {
     let (entries, sources) = catalog::saved(&world.folder().join(catalog::FILE))?;
     let mut snapshots = BTreeMap::new();
     // What a fixed root says never changes.
-    for (label, domain) in sources.iter().filter(|(_, source)| !valid(source, Codec::Raw)) {
+    for (label, domain) in sources.iter().filter(|(_, source)| !root::is_key(source)) {
         if !snapshots.contains_key(domain) {
             snapshots.insert(domain, catalog::load(world, Some(domain), false)?.entries);
         }
@@ -950,14 +950,19 @@ fn check_command(world: &dyn World, args: &Args) -> Result<i32> {
     }
     let target = words.pop().unwrap_or_default();
     let reference = words.pop();
-    let every = local || reference.as_deref().is_some_and(root::is_reference);
     let also = args.all("--also");
-    if !also.is_empty() && (every || !target.starts_with("0x") || !also.iter().all(|address| is_address(address))) {
-        return Err(usage("--also requires one property and deployed addresses"));
-    }
-    if args.has("--json") && (every || !also.is_empty()) {
-        return Err(usage("--json currently supports one property and one target"));
-    }
+    // What a check of all rules cannot do.
+    let single = |every: bool| {
+        if !also.is_empty() && (every || !target.starts_with("0x") || !also.iter().all(|address| is_address(address))) {
+            return Err(usage("--also requires one property and deployed addresses"));
+        }
+        if args.has("--json") && (every || !also.is_empty()) {
+            return Err(usage("--json currently supports one property and one target"));
+        }
+        if every && args.has("--proof") { Err(usage("--proof requires a single property")) } else { Ok(()) }
+    };
+    let every = local || reference.as_deref().is_some_and(root::is_reference);
+    single(every)?;
     let accepted = args.all("--accept-model");
     if !accepted.iter().all(|model| valid(model, Codec::Dag)) {
         return Err(usage("--accept-model requires the CID of a model, which ethotype show prints as Definitions"));
@@ -965,16 +970,19 @@ fn check_command(world: &dyn World, args: &Args) -> Result<i32> {
     let reference = match reference {
         Some(reference) if !every => reference,
         whole => {
-            if args.has("--proof") {
-                return Err(usage("--proof requires a single property"));
-            }
             let target = target_of(&target).map_err(|err| usage(&err.text))?;
             return check_all(world, whole.as_deref(), &target, &wallet, accepted);
         }
     };
     let proof = proof_source(args)?;
     // A name that is neither an address nor a file is a wrong command line. Nothing was checked.
-    let target = target_of(&target).map_err(|err| usage(&err.text))?;
+    let found = target_of(&target).map_err(|err| usage(&err.text))?;
+    // Only its block says whether a CID is a rule or a whole document, so this comes after all that needs no block.
+    if root::is_publisher(world, &reference) {
+        single(true)?;
+        return check_all(world, Some(&reference), &found, &wallet, accepted);
+    }
+    let target = found;
     let (prop, local) = resolve(world, &reference, false)?;
     let source = saved_source(world, &reference)?;
     let source = source.as_deref();
@@ -1151,6 +1159,8 @@ mod tests {
     use crate::{
         catalog::Note,
         composition::{Claim, Header},
+        content::{hex, sha256},
+        document::{self, Document},
         index::Listed,
         models::deflate,
         project::Parcel,
@@ -1640,7 +1650,7 @@ mod tests {
         world.domains.insert("old.example".into(), world.root(&old, std::slice::from_ref(&gone)));
         assert_eq!(catalog::indexes(&world, "old.example").unwrap(), std::slice::from_ref(&gone));
         world.broken = vec![gone];
-        let lost = "IPFS proof discovery failed. Retry or use --proof CID_OR_FILE. Could not read proof index.";
+        let lost = "IPFS proof discovery failed. Retry or use --proof CID_OR_FILE. Could not read a list of proofs.";
         // The root of the choice cannot be read either, or names nothing new. Then the first error stands.
         for step in 0..2 {
             library::start(Some(cache.path().join("library")));
@@ -1794,6 +1804,73 @@ mod tests {
             assert!(err.contains("--help"), "{err}");
         }
         assert!(world.calls.take().is_empty() && world.verified.take().is_empty());
+    }
+
+    /// A document says everything that a root and its lists have said, so every command takes it in place of one.
+    #[test]
+    fn a_document_in_place_of_a_root() {
+        let mut world = Fake::new();
+        let cache = sys::TempDir::new().unwrap();
+        library::start(Some(cache.path().join("library")));
+        let code = world.file("code.hex", "00");
+        let [prop, second] = [term(), other()].map(|rule| world.publish(&rule));
+        let proof = world.block(&made(&prop, b"\0", "listed"), Codec::Raw);
+        let page = world.block(&made(&second, b"\0", "older"), Codec::Raw);
+        let row = |rule: &String, proof: &String| document::Proof {
+            rule: rule.clone(),
+            contract: hex(&sha256(b"\0")),
+            claim: Claim::Pass,
+            proof: proof.clone(),
+            library: None,
+            code: None,
+            others: document::Others::new(),
+        };
+        let older = document::Page { proofs: vec![row(&second, &page)], ..document::Page::default() };
+        let rule = |name: &str, rule: &Rule| document::Rule {
+            name: name.into(),
+            rule: key(rule),
+            model: identity::model_cid(rule.model()),
+            summary: Some(format!("Is this {name}?")),
+            ..document::Rule::default()
+        };
+        let mut whole = Document {
+            rules: vec![rule("first", &term()), rule("second", &other())],
+            proofs: vec![row(&prop, &proof)],
+            older: vec![world.block(&older.raw().unwrap(), Codec::Dag)],
+            ..Document::default()
+        };
+        whole.sort();
+        let source = world.block(&whole.raw().unwrap(), Codec::Dag);
+        world.domains.insert(DOMAIN.into(), source.clone());
+        for name in [DOMAIN, &source] {
+            library::start(None);
+            let (status, out, _) = run(&world, &["list", name]);
+            assert!(status == 0 && out.contains("/first ") && out.contains(&second), "{out}");
+            assert_eq!(library::about(&prop).unwrap().1["summary"], "Is this first?");
+            // The proofs come from the document and from its page.
+            world.verdicts.borrow_mut().extend([Pass, Pass, Pass]);
+            let (status, out, _) = run(&world, &["check", name, &code]);
+            assert_eq!((status, out.lines().count()), (0, 2), "{out}");
+            assert!(out.contains(&proof) && out.contains(&page), "{out}");
+            let (status, out, _) = run(&world, &["check", &format!("{name}/second"), &code]);
+            assert!(status == 0 && out.contains(&page), "{out}");
+            assert_eq!(run(&world, &["check", &format!("{name}/gone"), &code]).0, 2);
+        }
+        // A whole document is no single rule, and only its block says that.
+        world.verified.take();
+        for args in [&["check", &source, &code, "--json"][..], &["check", &source, &code, "--proof", &proof]] {
+            assert_eq!((run(&world, args).0, world.verified.take().len()), (64, 0), "{args:?}");
+        }
+        assert!(run(&world, &["show", &source]).1.contains("/first "));
+        // Another command finds the proofs of a domain that this machine has read, for the CID of a rule alone.
+        library::start(Some(cache.path().join("library")));
+        run(&world, &["list", DOMAIN]);
+        library::start(Some(cache.path().join("library")));
+        world.domains.clear();
+        world.verdicts.borrow_mut().push_back(Pass);
+        let (status, out, _) = run(&world, &["check", &second, &code]);
+        assert!(status == 0 && out.contains(&page), "{out}");
+        library::start(None);
     }
 
     #[test]

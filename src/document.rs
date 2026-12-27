@@ -372,14 +372,16 @@ impl Row for Replaced {
     }
 }
 
-/// A namespace and a reference, as CAIP-2 writes them.
+/// A namespace and a reference, as CAIP-2 writes them. The number of an Ethereum chain has one spelling.
 fn is_chain(text: &str) -> bool {
-    text.split_once(':').is_some_and(|(space, name)| {
-        (3..=8).contains(&space.len())
-            && space.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-            && (1..=32).contains(&name.len())
-            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-    })
+    let number = |name: &str| !name.starts_with('0') && name.bytes().all(|c| c.is_ascii_digit());
+    text.strip_prefix(ETHEREUM).is_none_or(number)
+        && text.split_once(':').is_some_and(|(space, name)| {
+            (3..=8).contains(&space.len())
+                && space.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                && (1..=32).contains(&name.len())
+                && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        })
 }
 
 /// The number of a fork ID such as `0x07c9462e`, if it is written like that.
@@ -520,6 +522,16 @@ fn no_document(err: Error) -> Error {
 
 fn no_page(err: Error) -> Error {
     Error { text: format!("Invalid page of proofs. {}", err.text), ..err }
+}
+
+/// Whether a block says that it is a document, right or wrong.
+pub fn is_one(raw: &[u8]) -> bool {
+    format(raw).as_deref() == Some(FORMAT)
+}
+
+/// The format that a DAG-CBOR block names.
+pub fn format(raw: &[u8]) -> Option<String> {
+    Entries::new(cbor::decode(raw).ok()?).ok()?.0.remove("format").and_then(text)
 }
 
 impl Document {
@@ -674,11 +686,13 @@ impl Document {
     }
 }
 
-/// An HTTPS address without a path. Capital letters would be a second spelling of the same one.
-fn is_address(text: &str) -> bool {
+/// An HTTPS address without a path. Capital letters and a port that begins with 0 would be a second spelling of the same
+/// one.
+pub fn is_address(text: &str) -> bool {
     let hosts = gateway::origins(text).unwrap_or_default();
     text.len() <= ADDRESS
         && !text.bytes().any(|c| c.is_ascii_uppercase())
+        && !text.rsplit(':').next().is_some_and(|port| port.starts_with('0'))
         && matches!(&hosts[..], [host] if text.strip_prefix("https://") == Some(host))
 }
 
@@ -1116,6 +1130,20 @@ mod tests {
 
     fn slices(lists: &[Vec<Place>]) -> Vec<&[Place]> {
         lists.iter().map(Vec::as_slice).collect()
+    }
+
+    /// The same file is a test of the readers in the explorer and in the indexer. So all three accept the same documents.
+    #[test]
+    fn every_reader_gives_the_same_answers() {
+        let raw = fs::read(folder() + "/vectors.json").unwrap();
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&raw).unwrap();
+        let wrong = rows.iter().filter_map(|row| {
+            let raw = unhex(row["hex"].as_str()?.as_bytes())?;
+            let read = if row["page"] == true { Page::decode(&raw).err() } else { Document::decode(&raw).err() };
+            (row["ok"].as_bool()? != read.is_none()).then(|| format!("{}: {read:?}", row["what"]))
+        });
+        let wrong: Vec<_> = wrong.collect();
+        assert!(rows.len() > 200 && wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

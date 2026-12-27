@@ -3,6 +3,7 @@
 use crate::{
     content::{Codec, link_target, valid},
     display,
+    document::{self, Document, Page, Proof},
     error::Result,
     identity::link,
     invalid, limits, need,
@@ -18,6 +19,43 @@ pub struct Listed {
     /// The SHA-256 of the contract in lowercase hex.
     pub digest: String,
     pub proof: String,
+}
+
+/// What one source says about proofs, whichever format it has.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listing {
+    pub proofs: Vec<Listed>,
+    /// More sources of the same publisher, in the order in which they are read: the pages of a document, or the indexes of
+    /// a root.
+    pub more: Vec<String>,
+}
+
+impl Listing {
+    /// Read a DAG-CBOR block: a document, one of its pages, or an index of version 0.3.
+    pub fn decode(raw: &[u8]) -> Result<Self> {
+        match document::format(raw).as_deref() {
+            Some(document::FORMAT) => Document::decode(raw).map(Self::from),
+            Some(document::PAGE) => Ok(Self { proofs: listed(Page::decode(raw)?.proofs), more: vec![] }),
+            _ => Ok(Self { proofs: Index::decode(raw)?.proofs().collect(), more: vec![] }),
+        }
+    }
+
+    /// The proofs about this rule and this contract.
+    pub fn about(&self, property: &str, digest: &str) -> Vec<String> {
+        let fits = |listed: &&Listed| listed.property == property && listed.digest == digest;
+        self.proofs.iter().filter(fits).map(|listed| listed.proof.clone()).collect()
+    }
+}
+
+impl From<Document> for Listing {
+    fn from(document: Document) -> Self {
+        Self { proofs: listed(document.proofs), more: document.older }
+    }
+}
+
+fn listed(proofs: Vec<Proof>) -> Vec<Listed> {
+    let row = |proof: Proof| Listed { property: proof.rule, digest: proof.contract, proof: proof.proof };
+    proofs.into_iter().map(row).collect()
 }
 
 /// One proof for each rule and contract: the CID of the rule, then the SHA-256 of the contract, then the CID of the
@@ -179,6 +217,35 @@ pub mod tests {
     fn many(rules: u32, contracts: u32) -> Index {
         let pairs = (0..rules).flat_map(|name| (0..contracts).map(move |contract| listed(name, contract)));
         Index::new(&pairs.collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn one_answer_for_every_format() {
+        let whole = Document::decode(include_bytes!("../tests/data/documents/wallet.winterlock.app.cbor")).unwrap();
+        let first = &whole.proofs[0];
+        let expected =
+            |more: &[String]| Listing { proofs: whole.proofs.iter().map(row).collect(), more: more.to_vec() };
+        fn row(proof: &Proof) -> Listed {
+            Listed { property: proof.rule.clone(), digest: proof.contract.clone(), proof: proof.proof.clone() }
+        }
+        let page = Page { proofs: whole.proofs.clone(), ..Page::default() };
+        let older = vec![cid(b"page", Codec::Dag)];
+        let document = Document { older: older.clone(), ..whole.clone() };
+        let index = Index::new(&expected(&[]).proofs).unwrap();
+        assert_eq!(Listing::decode(&document.raw().unwrap()).unwrap(), expected(&older));
+        assert_eq!(Listing::decode(&page.raw().unwrap()).unwrap(), expected(&[]));
+        let old = Listing::decode(&index.raw().unwrap()).unwrap();
+        for listing in [&old, &expected(&[])] {
+            let found = listing.about(&first.rule, &first.contract);
+            assert!(found.contains(&first.proof), "{found:?}");
+            assert!(listing.about(&first.rule, &"00".repeat(32)).is_empty());
+            assert!(listing.about(&first.proof, &first.contract).is_empty());
+        }
+        // What only says that it is one of them is an error, and so is everything else.
+        let half = document.raw().unwrap();
+        for bad in [&half[..half.len() - 1], b"", b"{}", b"\xa1\x66format\x6bpcc-root-v2"] {
+            assert_eq!(Listing::decode(bad).is_ok(), bad.len() == 20, "{bad:?}");
+        }
     }
 
     #[test]

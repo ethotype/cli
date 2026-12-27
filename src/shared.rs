@@ -5,7 +5,7 @@ use crate::{
     error::Result,
     identity,
     index::Listed,
-    limits,
+    ipfs, limits,
     models::{Library, Rule},
     property_dag::{self, MAX_INDEX},
     world::World,
@@ -31,15 +31,13 @@ pub fn library(world: &dyn World, rule: &Rule) -> Result<Option<(String, Vec<Arc
         below(world, &composition::about(&raw)?.library?, &model)
     };
     let (mut found, mut others) = (None, vec![]);
-    for source in world.sources()? {
-        let (own, rest): (Vec<_>, Vec<_>) =
-            world.index(&source).unwrap_or_default().proofs().partition(|listed| listed.property == property);
+    let read = |source: &str| Ok(world.index(source).unwrap_or_default());
+    ipfs::each(&world.sources()?, &read, &mut |listing| {
+        let (own, rest): (Vec<_>, Vec<_>) = listing.proofs.into_iter().partition(|listed| listed.property == property);
         found = own.into_iter().find_map(&mut suggested);
-        if found.is_some() {
-            break;
-        }
         others.extend(rest);
-    }
+        Ok(found.is_none())
+    })?;
     // Rules on one model often have one author, who has one library for all of them.
     let Some(key) = found.or_else(|| others.into_iter().find_map(suggested)) else { return Ok(None) };
     let libraries = property_dag::libraries(&|key, limit| world.get(key, limit), &key, rule)?;

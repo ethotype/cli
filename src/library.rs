@@ -3,10 +3,13 @@
 use crate::{
     bundle, cache,
     catalog::{self, Catalog, Note},
-    content::{Codec, hex, sha256, valid},
+    content::{Codec, cid, hex, sha256},
+    document::Document,
     domains,
     error::{Error, Result},
-    root, sys,
+    limits,
+    root::{self, Found, Publisher},
+    sys,
 };
 use serde_json::{Value, json};
 use std::{
@@ -18,12 +21,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// What a source says: its rules, and the indexes of proofs that it names.
+/// What a source says: its rules, and where its proofs are.
 type Said = (Catalog, Vec<String>);
 
 thread_local! {
     /// What this command has read, the last one at the end. A command runs in one thread.
     static SEEN: RefCell<Vec<(String, Said)>> = const { RefCell::new(vec![]) };
+    /// The services that this command asks if nobody else has a proof.
+    static INDEXERS: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
+}
+
+/// Remember which services to ask if nobody else has a proof.
+pub fn ask_too(indexers: Vec<String>) {
+    INDEXERS.set(indexers);
 }
 
 /// Remember what this command has read from a source. Without a catalog only its root was read.
@@ -44,7 +54,7 @@ pub fn saw(source: &str, catalog: Option<&Catalog>, proofs: &[String]) {
 /// Who describes this rule, and how. The words come from a catalog and nobody verifies them.
 pub fn about(key: &str) -> Option<(String, Note)> {
     let (source, note) = said(key, |known| &known.notes)?;
-    Some((if valid(&source, Codec::Raw) { "the root".into() } else { source }, note))
+    Some((if root::is_key(&source) { "the root".into() } else { source }, note))
 }
 
 /// The CID of the names that a catalog has for this rule.
@@ -63,10 +73,23 @@ fn said<T: Clone>(key: &str, part: impl Fn(&Catalog) -> &BTreeMap<String, T>) ->
     seen.or_else(|| remembered().iter().find_map(|(source, (known, _))| find(source, known)))
 }
 
-/// Indexes of proofs from the sources read by this command, then the remembered ones. None comes with the program.
-pub fn indexes() -> (Vec<String>, Vec<String>) {
-    let named = SEEN.with_borrow(|seen| seen.iter().rev().flat_map(|(_, (_, proofs))| proofs.clone()).collect());
-    (named, remembered().into_values().flat_map(|(_, proofs)| proofs).collect())
+/// Who can know proofs. None of them comes with the program.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sources {
+    /// Those of the publishers that this command has read.
+    pub named: Vec<String>,
+    /// Those of other publishers, from an earlier command.
+    pub known: Vec<String>,
+    /// Services that collect proofs of everybody.
+    pub indexers: Vec<String>,
+}
+
+pub fn sources() -> Sources {
+    Sources {
+        named: SEEN.with_borrow(|seen| seen.iter().rev().flat_map(|(_, (_, proofs))| proofs.clone()).collect()),
+        known: remembered().into_values().flat_map(|(_, proofs)| proofs).collect(),
+        indexers: INDEXERS.with_borrow(Clone::clone),
+    }
 }
 
 #[cfg(not(test))]
@@ -90,13 +113,17 @@ fn write(filename: &str, data: &[u8]) {
     }
 }
 
-/// Keep the root of a domain, and its catalog if that was read too. The two are hints on their own, so nothing breaks if
-/// one of them is older.
-pub fn remember(domain: &str, root: &[u8], catalog: Option<&[u8]>) -> Result {
+/// Keep what a domain says. A document is one file. A root of version 0.3 is one, and its catalog another one if that was
+/// read too. These two are hints on their own, so nothing breaks if one of them is older.
+pub fn remember(domain: &str, found: &Found, catalog: Option<&Catalog>) -> Result {
     domains::name(domain)?;
-    write(&format!("{domain}.root"), root);
+    if let Publisher::Document(_) = found.publisher {
+        write(&format!("{domain}.document"), &found.raw);
+        return Ok(());
+    }
+    write(&format!("{domain}.root"), &found.raw);
     if let Some(catalog) = catalog {
-        write(&format!("{domain}.rules"), catalog);
+        write(&format!("{domain}.rules"), &catalog.raw());
     }
     Ok(())
 }
@@ -133,17 +160,26 @@ fn copy(data: &[u8]) -> Option<Saved> {
 /// The usable records. Stale paths and malformed files are ignored one by one.
 fn records() -> (BTreeMap<String, Said>, Vec<Saved>) {
     let (mut domains, mut copies) = (BTreeMap::<String, Said>::new(), vec![]);
+    let mut documents = BTreeMap::new();
     let entries = directory().and_then(|root| fs::read_dir(root).ok());
     for path in entries.into_iter().flatten().flatten().map(|entry| entry.path()) {
         let (Some(stem), Some(kind)) = (path.file_stem().and_then(OsStr::to_str), path.extension()) else { continue };
-        if !["path", "root", "rules"].iter().any(|known| kind == *known) || !sys::regular(&path) {
+        if !["document", "path", "root", "rules"].iter().any(|known| kind == *known) || !sys::regular(&path) {
             continue;
         }
-        let Ok(Some(raw)) = sys::read_limited(&path, catalog::LIMIT) else { continue };
+        let limit = if kind == "document" { limits::BLOCK } else { catalog::LIMIT };
+        let Ok(Some(raw)) = sys::read_limited(&path, limit) else { continue };
         if kind == "path" {
             copies.extend(copy(&raw).filter(|_| hex(&sha256(&raw)) == stem));
         } else if domains::name(stem).is_err() {
             continue;
+        } else if kind == "document" {
+            if let Ok(document) = Document::decode(&raw) {
+                let rules = Catalog::of(&document);
+                let key = cid(&raw, Codec::Dag);
+                let found = Found { key, raw, publisher: Publisher::Document(Box::new(document)) };
+                documents.insert(stem.to_string(), (rules, found.proofs()));
+            }
         } else if kind == "root"
             && let Ok(root) = root::decode(&raw)
         {
@@ -155,6 +191,8 @@ fn records() -> (BTreeMap<String, Said>, Vec<Saved>) {
         }
     }
     copies.sort();
+    // Who has a document had a root before, and never again.
+    domains.extend(documents);
     (domains, copies)
 }
 
@@ -196,7 +234,7 @@ impl Overview {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{content::cid, identity, json, models::Rule, sys::TempDir, world::fake::Fake};
+    use crate::{identity, json, models::Rule, sys::TempDir, world::fake::Fake};
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     const RULE: &[u8] = b"pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
@@ -226,6 +264,11 @@ mod tests {
         identity::property_id(&Rule::plain(RULE)).unwrap()
     }
 
+    /// What a domain with a root of version 0.3 says.
+    fn old(raw: &[u8]) -> Found {
+        Found { key: cid(raw, Codec::Raw), raw: raw.to_vec(), publisher: Publisher::Root(root::Root::default()) }
+    }
+
     fn plain(label: &str) -> Catalog {
         Catalog { entries: [(label.into(), key())].into(), ..Catalog::default() }
     }
@@ -236,7 +279,7 @@ mod tests {
         let info = overview();
         assert!(info.catalogs.is_empty() && info.fetched.is_empty());
         assert_eq!(json::canonical(&info.json()), r#"{"catalogs":{},"fetched":[]}"#);
-        assert_eq!(indexes(), (vec![], vec![]));
+        assert_eq!(sources(), Sources::default());
         assert_eq!(about(&key()), None);
         assert!(!root.exists());
     }
@@ -245,30 +288,30 @@ mod tests {
     fn remembered_catalogs_replace_older_ones() {
         let (_folder, root) = cache();
         for domain in ["example.org", "alice.eth"] {
-            remember(domain, b"{}", Some(&plain("rule").raw())).unwrap();
+            remember(domain, &old(b"{}"), Some(&plain("rule"))).unwrap();
         }
-        remember("example.org", b"{}", Some(&plain("new").raw())).unwrap();
+        remember("example.org", &old(b"{}"), Some(&plain("new"))).unwrap();
         let info = overview();
         assert_eq!(info.catalogs.keys().collect::<Vec<_>>(), ["alice.eth", "example.org"]);
         assert_eq!(info.catalogs["example.org"], plain("new").entries);
         let expected = json!({"source": "cached", "properties": plain("new").entries});
         assert_eq!(info.json()["catalogs"]["example.org"], expected);
         assert_eq!(fs::metadata(&root).unwrap().permissions().mode() & 0o077, 0);
-        assert!(remember("../escape", b"{}", None).is_err());
+        assert!(remember("../escape", &old(b"{}"), None).is_err());
     }
 
     #[test]
     fn bad_records_are_ignored() {
         let (_folder, root) = cache();
         let raw = plain("rule").raw();
-        remember("test.eth", b"no root", Some(&raw)).unwrap();
+        remember("test.eth", &old(b"no root"), Some(&plain("rule"))).unwrap();
         fs::write(root.join("oops.org.rules"), "not JSON").unwrap();
         fs::write(root.join("invalid.rules"), &raw).unwrap();
         fs::write(root.join("large.org.rules"), vec![b' '; catalog::LIMIT + 1]).unwrap();
         symlink(root.join("test.eth.rules"), root.join("link.eth.rules")).unwrap();
         assert_eq!(overview().catalogs.keys().collect::<Vec<_>>(), ["test.eth"]);
         start(None);
-        remember("disabled.eth", b"{}", Some(&raw)).unwrap();
+        remember("disabled.eth", &old(b"{}"), Some(&plain("rule"))).unwrap();
         assert!(overview().catalogs.is_empty());
     }
 
@@ -305,13 +348,40 @@ mod tests {
         saw("example.org", None, std::slice::from_ref(&index));
         assert_eq!(about(&key()), Some(("example.org".into(), note("New?"))));
         assert_eq!(about("other"), None);
-        assert_eq!(indexes().0, std::slice::from_ref(&index));
-        let named = |index: &str| root::Root { proofs: vec![index.into()], ..root::Root::default() }.raw().unwrap();
-        remember("example.org", &named(&cid(b"older", Codec::Dag)), Some(&known.raw())).unwrap();
+        assert_eq!(sources().named, std::slice::from_ref(&index));
+        let named =
+            |index: &str| old(&root::Root { proofs: vec![index.into()], ..root::Root::default() }.raw().unwrap());
+        remember("example.org", &named(&cid(b"older", Codec::Dag)), Some(&known)).unwrap();
         remember("example.org", &named(&index), None).unwrap();
         // A later command finds the remembered copy.
         start(Some(root));
         assert_eq!(about(&key()), Some(("example.org".into(), note("New?"))));
-        assert_eq!(indexes(), (vec![], vec![index]));
+        assert_eq!((sources().named, sources().known), (vec![], vec![index]));
+        ask_too(vec!["https://index.example.org".into()]);
+        assert_eq!(sources().indexers, ["https://index.example.org"]);
+    }
+
+    #[test]
+    fn a_kept_document_has_rules_and_proofs() {
+        let (_folder, root) = cache();
+        let raw = include_bytes!("../tests/data/documents/wallet.winterlock.app.cbor");
+        let key = cid(raw, Codec::Dag);
+        let publisher = Publisher::decode(&key, raw).unwrap();
+        let found = Found { key: key.clone(), raw: raw.to_vec(), publisher };
+        // What the domain had before, in the format of version 0.3.
+        let before = root::Root { proofs: vec![cid(b"index", Codec::Dag)], ..root::Root::default() };
+        remember("example.org", &old(&before.raw().unwrap()), Some(&plain("before"))).unwrap();
+        remember("example.org", &found, None).unwrap();
+        start(Some(root.clone()));
+        let names: Vec<_> = overview().catalogs.remove("example.org").unwrap().into_iter().collect();
+        let Publisher::Document(document) = &found.publisher else { panic!("a document") };
+        assert_eq!(names, document.rules.iter().map(|rule| (rule.name.clone(), rule.rule.clone())).collect::<Vec<_>>());
+        assert_eq!(sources().known, [key]);
+        let rule = &document.rules[0];
+        let (source, note) = about(&rule.rule).unwrap();
+        assert_eq!((&*source, note.get("summary")), ("example.org", rule.summary.as_ref()));
+        // A broken one hides nothing else.
+        fs::write(root.join("example.org.document"), b"broken").unwrap();
+        assert_eq!(sources().known, before.proofs);
     }
 }

@@ -7,9 +7,10 @@ use crate::{
     http, invalid, need, sys,
 };
 use std::{
+    collections::BTreeMap,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::Path,
-    sync::{Arc, Mutex, Once, mpsc},
+    sync::{Arc, Mutex, MutexGuard, Once, mpsc},
     thread,
     time::Duration,
 };
@@ -149,6 +150,35 @@ impl Memory {
     }
 }
 
+/// Blocks that came inside a document, by both CIDs that their bytes can have. They need no request.
+static BROUGHT: Mutex<BTreeMap<String, Arc<[u8]>>> = Mutex::new(BTreeMap::new());
+/// Services that have the blocks which they list. A gateway may not have found those yet.
+static ALSO: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn locked<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
+/// Use these blocks from now on when somebody asks for one of them. The CID is computed here, so nobody can put a wrong
+/// block in the place of another one.
+pub fn bring(blocks: &[Vec<u8>]) {
+    let mut brought = locked(&BROUGHT);
+    for block in blocks {
+        let shared: Arc<[u8]> = block[..].into();
+        for codec in [Codec::Raw, Codec::Dag] {
+            brought.insert(cid(block, codec), shared.clone());
+        }
+    }
+}
+
+/// Ask this host for a block too, after the gateways.
+pub fn also(host: &str) {
+    let mut also = locked(&ALSO);
+    if !also.iter().any(|known| known == host) {
+        also.push(host.into());
+    }
+}
+
 static MEMORY: Mutex<Memory> = Mutex::new(Memory(Vec::new()));
 
 /// A block from a folder of blocks: the file whose name is the CID, if its bytes are that block. A file that is
@@ -160,8 +190,14 @@ fn stored(folder: &Path, key: &str, codec: Codec, limit: usize) -> Result<Option
     Ok(found.filter(|data| cid(data, codec) == key))
 }
 
-/// A verified block from the folder that ETHOTYPE_BLOCKS names. None without the setting or without the block.
+/// A verified block that is here already: from a document that the command has read, or from the folder that
+/// ETHOTYPE_BLOCKS names.
 pub fn given(key: &str, codec: Codec, limit: usize) -> Result<Option<Vec<u8>>> {
+    if valid(key, codec)
+        && let Some(block) = locked(&BROUGHT).get(key).filter(|block| block.len() <= limit)
+    {
+        return Ok(Some(block.to_vec()));
+    }
     match sys::setting("BLOCKS") {
         Some(folder) => stored(Path::new(&folder), key, codec, limit),
         None => Ok(None),
@@ -186,6 +222,11 @@ fn unasked(key: &str, folder: &str) -> String {
     format!("Could not retrieve {key}. {folder}ETHOTYPE_GATEWAYS is {NONE}, so no gateway was asked.")
 }
 
+/// The gateways, and after them the services that are none of these.
+fn together(hosts: &[String], also: &[String]) -> Vec<String> {
+    hosts.iter().chain(also.iter().filter(|host| !hosts.contains(host))).cloned().collect()
+}
+
 /// Read one verified block. Without a codec, key is an IPNS name of an index. A block comes from the folder of
 /// ETHOTYPE_BLOCKS if it is there, and from nowhere else then.
 pub fn read(key: &str, codec: Option<Codec>, limit: usize) -> Result<Vec<u8>> {
@@ -201,6 +242,8 @@ pub fn read(key: &str, codec: Option<Codec>, limit: usize) -> Result<Vec<u8>> {
     let ask = || {
         need!(!hosts.is_empty(), "{}", unasked(key, &lacking()));
         let wanted = key.to_string();
+        // A name is no block, so only a gateway knows where it leads.
+        let hosts = if codec.is_some() { together(&hosts, &locked(&ALSO)) } else { hosts.clone() };
         race(&hosts, key, HEAD_START, Arc::new(move |host| fetch(host, &wanted, codec, limit)), &over_limit)
             .map_err(|err| Error::new(err.kind, format!("{err} {}", lacking()).trim_end().to_string()))
     };
@@ -226,7 +269,7 @@ fn cached(
     if let Some(data) = load().filter(|data| cid(data, codec) == key) {
         return Ok(data);
     }
-    let memory = || memory.lock().unwrap_or_else(|broken| broken.into_inner());
+    let memory = || locked(memory);
     let entry = (key.to_string(), codec, limit);
     let found = memory().get(&entry);
     let data = match found {
@@ -361,6 +404,25 @@ mod tests {
         ] {
             assert!(origins(bad).unwrap_err().text.contains("ETHOTYPE_GATEWAYS"), "{bad}");
         }
+    }
+
+    #[test]
+    fn blocks_that_came_with_a_document() {
+        let (block, other) = (b"brought with a document".to_vec(), b"asked for");
+        for codec in [Codec::Raw, Codec::Dag] {
+            assert_eq!(given(&cid(&block, codec), codec, 99).unwrap(), None);
+        }
+        bring(std::slice::from_ref(&block));
+        for codec in [Codec::Raw, Codec::Dag] {
+            let key = cid(&block, codec);
+            assert_eq!(given(&key, codec, 99).unwrap(), Some(block.clone()));
+            // The limit and the kind of a block count here too.
+            assert_eq!(given(&key, codec, block.len() - 1).unwrap(), None);
+            assert_eq!(given(&cid(other, codec), codec, 99).unwrap(), None);
+        }
+        assert_eq!(given(&cid(&block, Codec::Raw), Codec::Dag, 99).unwrap(), None);
+        let [a, b, c] = ["a.example", "b.example", "c.example:444"].map(String::from);
+        assert_eq!(together(&[a.clone(), b.clone()], &[b.clone(), c.clone()]), [a, b, c]);
     }
 
     #[test]
