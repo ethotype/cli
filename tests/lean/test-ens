@@ -202,10 +202,12 @@ def main():
         other = {
             "bare": root, "ipns": "ipns://k51" + "a" * 59, "path": good + "/rules", "slash": good + "/",
             "gateway": f"https://ipfs.io/ipfs/{root}", "dnslink": f"dnslink=/ipfs/{root}", "upper": f"IPFS://{root}",
-            "space": f" {good}", "line": f"{good}\n", "rule": f"ipfs://{rule}", "hostile": "\x1b[2J\nPASS source=runtime"}
+            "space": f" {good}", "line": f"{good}\n", "hostile": "\x1b[2J\nPASS source=runtime"}
         form = "Expected ipfs:// and the CID of a root, and nothing else, in the text record eth.ethotype of {}.eth"
         failures = {name: why for name, (_, why) in broken.items()}
         failures.update((name, form.format(name)) for name in other)
+        # A document has a CID of the same kind as a rule, so only the block shows that this is none.
+        other["rule"], failures["rule"] = f"ipfs://{rule}", "Expected a canonical Ethotype root"
         records = {f"{name}.eth": record for name, (record, _) in broken.items()}
         records.update((f"{name}.eth", answer(text.encode())) for name, text in other.items())
         records.update({"wallet.eth": named(root), "empty.eth": answer(b"")})
@@ -231,11 +233,16 @@ def main():
                     assert "Nothing is published" not in text, (args, said)
                 said = with_notices(domain).run(*check)
                 assert said.stdout.startswith("PASS "), said
-                assert f"The list of notices of {domain} could not be read. " in said.stderr and why in said.stderr, said
+                # Notices can be in a document, so there the block is read as one.
+                unread = "Invalid publisher document. format is missing" if name == "rule" else why
+                assert f"The list of notices of {domain} could not be read. " in said.stderr and unread in said.stderr, said
                 assert "\x1b" not in said.stderr, said
                 for first in ((), ("--first",)):
                     said, sent = reader.publish(work / f"node-{name}", *publish, domain, *first, status=2)
-                    assert "Nothing was published, because the present root of" in said.stderr and why in said.stderr, said
+                    if first and name == "rule":
+                        assert f"Nothing was published. {domain} has a record already" in said.stderr, said
+                    else:
+                        assert "Nothing was published, because the present root of" in said.stderr and why in said.stderr, said
                     assert not sent and "\x1b" not in said.stderr, (said, sent)
                 return name
 
