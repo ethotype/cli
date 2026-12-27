@@ -3,6 +3,8 @@
 ethotype check reads an account from the endpoint in ETH_RPC_URL. Here the wallet is that endpoint, for one question
 and on this machine alone. So the check sees the values that the wallet has verified, also for an account that is not
 deployed yet, and no server chooses any of them.
+
+Nobody else is asked. So the check reads no notices about models, unless ETHOTYPE_NOTICES says where to get them.
 """
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -52,7 +54,8 @@ def ask(prop, address, runtime, slots, signer, proof=None, settings=None):
     with endpoint(runtime, slots) as url:
         try:
             done = subprocess.run([PROGRAM, "check", prop, "0x" + address.hex(), "--input", f"signer={signer}", "--json", *more],
-                                  env=dict(os.environ if settings is None else settings, ETH_RPC_URL=url),
+                                  env={"ETHOTYPE_NOTICES": "none", **(os.environ if settings is None else settings),
+                                       "ETH_RPC_URL": url},
                                   capture_output=True, text=True, timeout=300)
             answer = json.loads(done.stdout)
         except (OSError, ValueError, subprocess.SubprocessError) as err:
