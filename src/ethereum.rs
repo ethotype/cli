@@ -13,7 +13,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     path::PathBuf,
-    sync::OnceLock,
+    sync::{OnceLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -26,7 +26,7 @@ pub const PUBLIC: [&str; 4] = [
     "https://eth-mainnet.public.blastapi.io",
 ];
 
-/// The public service that this command uses.
+/// The public service that this command reads contracts from.
 static CHOSEN: OnceLock<&str> = OnceLock::new();
 
 /// How often a read at a block is asked once more, if the service does not have the block there.
@@ -48,7 +48,7 @@ pub fn endpoint(name: &str) -> Option<String> {
     std::env::var_os(name).map(|url| url.to_string_lossy().into_owned()).filter(|url| !url.is_empty())
 }
 
-/// The first service that answers. One command reads everything there, so that all of it is one chain.
+/// The first service that answers. One command reads every contract there, so that all of it is one chain.
 pub fn public() -> Result<&'static str> {
     match CHOSEN.get() {
         Some(url) => Ok(url),
@@ -62,20 +62,83 @@ fn first<'a>(urls: &[&'a str], ask: impl Fn(&str, &str, Value) -> Result<Value>)
     )
 }
 
+/// How long a question to two services takes, each time counted from its start.
+#[derive(Debug, Clone, Copy)]
+pub struct Times {
+    /// After so long without news, others are asked beside the silent ones.
+    pub silent: Duration,
+    /// Then one answer alone is as good as none, and the question ends.
+    pub alone: Duration,
+    /// Then it ends without any answer.
+    pub all: Duration,
+}
+
+/// What two public services say alike. Nothing signs what a service says, so one alone cannot make it up or leave it
+/// out. Two are asked at the same time. The next one of the list takes the place of one that fails or is silent, and
+/// nobody outvotes a different answer. `what` they are asked for is in the errors. The answers never are.
+pub fn agreed<T: PartialEq + Send + 'static>(
+    urls: &[&'static str],
+    times: Times,
+    what: &str,
+    ask: impl Fn(&str) -> Result<T> + Clone + Send + 'static,
+) -> Result<T> {
+    let host = |url: &'static str| url.split('/').nth(2).unwrap_or(url);
+    let (send, receive) = mpsc::channel();
+    let (began, mut others) = (Instant::now(), urls.iter().copied());
+    let (mut heard, mut open, mut missing) = (None::<(&str, T)>, 0, 2);
+    loop {
+        for url in others.by_ref().take(missing) {
+            let (send, ask) = (send.clone(), ask.clone());
+            // The thread of a silent service ends with the command.
+            let work = move || {
+                let _ = send.send((url, ask(url)));
+            };
+            open += usize::from(thread::Builder::new().spawn(work).is_ok());
+        }
+        let left = if heard.is_some() { times.alone } else { times.all }.saturating_sub(began.elapsed());
+        if open == 0 || left.is_zero() {
+            break;
+        }
+        missing = match receive.recv_timeout(if others.len() > 0 { left.min(times.silent) } else { left }) {
+            Ok((url, Ok(said))) => {
+                open -= 1;
+                match &heard {
+                    Some((_, same)) if *same == said => return Ok(said),
+                    Some((other, _)) => {
+                        return Err(invalid!("{} and {} gave different answers for {what}", host(other), host(url)));
+                    }
+                    None => heard = Some((url, said)),
+                }
+                0
+            }
+            Ok((_, Err(_))) => {
+                open -= 1;
+                1
+            }
+            Err(_) => 2 - usize::from(heard.is_some()),
+        };
+    }
+    Err(match heard {
+        Some((url, _)) => {
+            invalid!("Only {} gave {what}, and two public Ethereum services have to say the same", host(url))
+        }
+        None => invalid!("No public Ethereum service gave {what}. Set ENS_RPC_URL to use your own"),
+    })
+}
+
 /// Name the preset service that was used. A configured address can hold a key, so never print that.
 pub fn service() -> Option<&'static str> {
     CHOSEN.get().filter(|_| endpoint("ETH_RPC_URL").is_none())?.split('/').nth(2)
 }
 
-/// url: ENS_RPC_URL for lookups of names, otherwise None.
-pub fn rpc(method: &str, params: Value, url: Option<&str>) -> Result<Value> {
-    match url.map(String::from).or_else(|| endpoint("ETH_RPC_URL")) {
+fn rpc(method: &str, params: Value) -> Result<Value> {
+    match endpoint("ETH_RPC_URL") {
         Some(url) => exchange(&url, method, params),
         None => exchange(public()?, method, params),
     }
 }
 
-fn exchange(url: &str, method: &str, params: Value) -> Result<Value> {
+pub fn exchange(url: &str, method: &str, params: Value) -> Result<Value> {
     need!(
         url.starts_with("http://") || url.starts_with("https://"),
         "ETH_RPC_URL and ENS_RPC_URL must start with https:// or http://"
@@ -165,7 +228,7 @@ fn patient(call: Call, waiting: &Waiting, method: &str, params: Value) -> Result
 
 fn chain(method: &str, params: Value) -> Result<Value> {
     static WAITING: Waiting = Waiting::new(PAUSE, PATIENCE);
-    patient(&|method, params| rpc(method, params, None), &WAITING, method, params)
+    patient(&|method, params| rpc(method, params), &WAITING, method, params)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -326,7 +389,14 @@ mod tests {
         http::testing::{answer, serve},
         sys::TempDir,
     };
-    use std::cell::Cell;
+    use std::{
+        cell::Cell,
+        net::TcpListener,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
 
     const ADDRESS: &str = "0x00000000000000000000000000000000000000aA";
     const HASH: &str = "0x0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
@@ -400,6 +470,87 @@ mod tests {
         for bad in ["file:///etc/passwd", "node.example", "ws://node"] {
             assert!(exchange(bad, "eth_chainId", json!([])).unwrap_err().text.contains("must start with"));
         }
+    }
+
+    /// So long that a busy machine is not taken for a silent service.
+    const SHORT: Duration = Duration::from_millis(500);
+
+    /// Four services with these answers to one question. None takes the connection and says nothing. Returns what two
+    /// of them say alike, how long that took, and how many were asked.
+    fn two(answers: [Option<Vec<u8>>; 4]) -> (Result<String>, Duration, usize) {
+        let mut asked = vec![];
+        let urls = answers.map(|answer| {
+            // This listener is never closed, so that a silent service is not one that refuses.
+            let (address, requests) = match answer {
+                Some(answer) => serve(vec![answer]),
+                None => {
+                    let listener = Box::leak(Box::new(TcpListener::bind("127.0.0.1:0").unwrap()));
+                    (listener.local_addr().unwrap().to_string(), mpsc::channel().1)
+                }
+            };
+            asked.push(requests);
+            &*format!("http://{address}/secret-key").leak()
+        });
+        let count = Arc::new(AtomicUsize::new(0));
+        let counter = count.clone();
+        let ask = move |url: &str| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(exchange(url, "eth_call", json!([]))?.as_str().unwrap_or_default().to_string())
+        };
+        let times = Times { silent: SHORT, alone: SHORT * 3, all: SHORT * 5 };
+        let began = Instant::now();
+        let said = agreed(&urls, times, "the record", ask);
+        // The errors name the hosts, which are A to D here.
+        let said = said.map_err(|err| {
+            let name = |text: String, (url, name)| text.replace(str::split(url, '/').nth(2).unwrap(), name);
+            invalid!("{}", urls.into_iter().zip(["A", "B", "C", "D"]).fold(err.text, name))
+        });
+        (said, began.elapsed(), count.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn two_services_have_to_say_the_same() {
+        let say = |text: &str| {
+            let body = json!({"jsonrpc": "2.0", "id": 1, "result": text}).to_string();
+            Some(answer("200 OK", "", body.as_bytes()))
+        };
+        let down = || Some(answer("503 Service Unavailable", "", b""));
+        let failed = |answers| {
+            let (said, time, asked) = two(answers);
+            (said.unwrap_err().text, time, asked)
+        };
+        // An empty text needs two services like every other one, and the others are left alone.
+        for text in ["root", ""] {
+            let (said, _, asked) = two([say(text), say(text), down(), down()]);
+            assert_eq!((said.unwrap(), asked), (text.into(), 2));
+            // The next one of the list takes the place of one that is down.
+            let (said, _, asked) = two([down(), say(text), say(text), say("other")]);
+            assert_eq!((said.unwrap(), asked), (text.into(), 3));
+            let (said, _, asked) = two([down(), down(), say(text), say(text)]);
+            assert_eq!((said.unwrap(), asked), (text.into(), 4));
+            // It also takes the place of one that is silent, and nobody waits for that one.
+            assert_eq!(two([None, say(text), say(text), down()]).0.unwrap(), text);
+            assert_eq!(two([None, None, say(text), say(text)]).0.unwrap(), text);
+        }
+        // Nobody outvotes a different answer. The message has no answer and no more of an address than its host.
+        for (one, other) in [("root", "other"), ("root", ""), ("", "root")] {
+            let (said, _, asked) = failed([say(one), say(other), say(one), say(one)]);
+            let both = ["A and B", "B and A"].map(|both| format!("{both} gave different answers for the record"));
+            assert!(both.contains(&said) && asked == 2, "{said}");
+        }
+        let (said, ..) = failed([down(), say("root"), say("other"), say("root")]);
+        assert!(said.ends_with(" gave different answers for the record") && !said.contains(['A', 'D']), "{said}");
+        // One answer alone is a failure of its own, also an empty one. It does not wait long for a second one.
+        let alone = "Only C gave the record, and two public Ethereum services have to say the same";
+        assert_eq!(failed([down(), down(), say(""), down()]).0, alone);
+        let (said, time, asked) = failed([None, down(), say("root"), None]);
+        assert_eq!((said.as_str(), asked), (alone, 4));
+        assert!((SHORT * 3..SHORT * 5).contains(&time), "{time:?}");
+        // Without any answer it takes longer, because the network can be slow. It ends all the same.
+        let nobody = "No public Ethereum service gave the record. Set ENS_RPC_URL to use your own";
+        assert_eq!(failed([down(), down(), down(), down()]).0, nobody);
+        let (said, time, _) = failed([None, None, None, None]);
+        assert!(said == nobody && time >= SHORT * 5, "{said} {time:?}");
     }
 
     #[test]

@@ -1,96 +1,149 @@
 #!/usr/bin/env -S python3 -IB
-"""The text record eth.ethotype of an ENS name, from a service that this test plays.
+"""The text record eth.ethotype of an ENS name, from services that this test plays.
 
 It names the root of the rules, notices and proofs. An empty text says that there is none. Everything else is a lookup
 that failed: a call that reverts, a service that is down, an answer that is no text, and a text in another form. Then
 nobody can read a rule by this name, a check says that the notices of the name could not be read, and nothing is
 published for it, whatever the publisher says. No message repeats what is in the record.
+
+Without a service of the user, two public ones have to say the same. That holds for rules, for notices and
+before a publication.
 """
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from copy import copy
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import sys
 import tempfile
-import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
 from formats import DAG, canonical, catalog_block, cid, property_block, model_block, root_block  # noqa: E402
 from projects import Project  # noqa: E402
+from services import DOWN, PUBLIC, REVERTED, SILENT, answer, ethereum, named, public  # noqa: E402
 
-DOWN, REVERTED = object(), object()
 RULE = b"pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n"
 
 
-def words(*values):
-    return b"".join(value.to_bytes(32, "big") for value in values)
+def two_services(reader, work, root, rule, wrong, bare):
+    """The four public services in one state after the other. `root` has a notice against the model, `wrong` is the list
+    with it, and `bare` is a root with the same rules and no notices."""
+    empty, good, other = answer(b""), named(root), named(bare)
+    differ, only, nobody = "{} and {} gave different answers for ", "Only {} gave ", "No public Ethereum service gave "
+    # What the services say, the reason of a failure, and the hosts that it names.
+    states = {
+        "agree": ((good, good, other, other), None, ()),
+        "next": ((DOWN, good, good, other), None, ()),
+        "slow": ((SILENT, good, good, other), None, ()),
+        "last": ((SILENT, DOWN, good, good), None, ()),
+        "empty": ((empty, empty, good, good), "", ()),
+        "empty-next": ((SILENT, empty, empty, good), "", ()),
+        "bare": ((other, other, good, good), "", ()),
+        "differ": ((good, other, good, good), differ, (0, 1)),
+        "emptied": ((DOWN, good, empty, empty), differ, (1, 2)),
+        "one": ((DOWN, good, DOWN, DOWN), only, (1,)),
+        "one-empty": ((DOWN, DOWN, empty, DOWN), only, (2,)),
+        "one-slow": ((SILENT, SILENT, SILENT, good), only, (3,)),
+        "down": ((DOWN,) * 4, nobody, ()),
+        "silent": ((SILENT,) * 4, nobody, ()),
+        "reverted": ((REVERTED, REVERTED, good, good), "The call reverted. ", ()),
+    }
 
+    def state(name):
+        records, why, hosts = states[name]
+        domain, failed = f"{name}.eth", bool(why)
+        with public(work / f"public-{name}") as services:
+            services.say(domain, *records)
 
-def packed(data):
-    return words(len(data)) + data + bytes(-len(data) % 32)
+            def user(notices="none", kept=False, **settings):
+                """Somebody with the usual settings, and with a list from eight days ago or none."""
+                home = work / f"user-{name}-{notices}-{kept}"
+                folder = home / "ethotype/notices"
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+                (home / "ethotype").chmod(0o700)
+                if kept:
+                    time_then = int(time.time()) - 8 * 86400
+                    copied = canonical({"asked": time_then, "read": time_then, "list": wrong.decode()})
+                    (folder / f"{notices}.json").write_bytes(copied)
+                    (folder / f"{notices}.json").chmod(0o600)
+                found = copy(reader)
+                found.env = dict(reader.env, XDG_CACHE_HOME=str(home), **services.settings, **settings)
+                found.env["ETHOTYPE_NOTICES"] = notices
+                return found
 
+            def reason(name, text):
+                """The failure is in the message, with these hosts in any order, no other one and no record."""
+                named_hosts = {host for host in PUBLIC if host in text}
+                assert why.split("{}")[-1] in text and named_hosts == {PUBLIC[at] for at in hosts}, text
+                assert f"text record eth.ethotype of {name}" in text and "ipfs://" not in text, text
 
-def answer(text):
-    """What the Universal Resolver returns for this text, and the address of a resolver."""
-    inner = words(32) + packed(text)
-    return "0x" + (words(64, 123) + packed(inner)).hex()
-
-
-def asked(data):
-    """The name in a call of resolve(bytes,bytes) for text(bytes32,string) with the one key."""
-    data = bytes.fromhex(data.removeprefix("0x"))
-    assert data[:4].hex() == "9061b923", data[:4].hex()
-
-    def dynamic(body, position):
-        start = int.from_bytes(body[position:position + 32], "big")
-        size = int.from_bytes(body[start:start + 32], "big")
-        return body[start + 32:start + 32 + size]
-
-    wire, call = dynamic(data[4:], 0), dynamic(data[4:], 32)
-    assert call[:4].hex() == "59d1d43c" and dynamic(call[4:], 32) == b"eth.ethotype", call.hex()
-    labels = []
-    while wire[0]:
-        labels.append(wire[1:1 + wire[0]].decode())
-        wire = wire[1 + wire[0]:]
-    return ".".join(labels)
-
-
-@contextmanager
-def ethereum(records):
-    """A mainnet with these records. Yields its URL."""
-    class Node(BaseHTTPRequestHandler):
-        def do_POST(self):
-            call = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            said = {"jsonrpc": "2.0", "id": call["id"]}
-            if call["method"] == "eth_chainId":
-                said["result"] = "0x1"
+            # The rules of the name.
+            began = time.monotonic()
+            said = user().run("list", domain, "--json", status=2 if failed or name.startswith("empty") else 0)
+            took = time.monotonic() - began
+            if failed:
+                reason(domain, said.stderr)
+            elif name.startswith("empty"):
+                assert f"Nothing is published at {domain}." in said.stderr, said
             else:
-                record = records[asked(call["params"][0]["data"])]
-                if record is DOWN:
-                    return self.send_error(503)
-                if record is REVERTED:
-                    said["error"] = {"code": 3, "message": "execution reverted", "data": "0x77209fe8"}
+                assert json.loads(said.stdout) == {"always": rule}, said
+            # A silent service holds up nobody, unless there are not two others.
+            assert took < (20 if name in ("silent", "one-slow") else 8), took
+            asked = services.asked()
+            assert {about for _, about in asked} == {domain} and len(asked) == len(set(asked)), asked
+            if name in ("agree", "empty", "differ"):
+                assert sorted(host for host, _ in asked) == sorted(PUBLIC[:2]), asked
+
+            # The notices of the name, for a user without and with an old list.
+            for kept in (False, True):
+                counts = kept if failed else why is None
+                said = user(domain, kept).run("check", "always", "token.hex", status=2 if counts else 0)
+                assert said.stdout.startswith("UNKNOWN " if counts else "PASS "), said
+                assert (f"{domain}: The model is known to be wrong. A test." in said.stdout) == counts, said
+                lines = [line for line in said.stderr.splitlines() if "otice" in line]
+                if not failed:
+                    assert not lines, said
+                    continue
+                line, = lines
+                assert line.startswith(f"The list of notices of {domain} could not be read. "), line
+                instead = "The copy in use is 8 days old" if kept else "There is no earlier copy"
+                assert line.endswith(f". {instead}, so a notice about a model can go unseen."), line
+                if name == "silent":
+                    assert " No answer within 4 seconds. " in line, line
                 else:
-                    said["result"] = record
-            data = json.dumps(said).encode()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+                    reason(domain, line)
 
-        def log_message(self, *_):
-            pass
+            # Whoever publishes needs to know what is there.
+            publisher = user("none")
+            said, sent = publisher.publish(work / f"node-public-{name}", "notices", "notices.toml", "--domain", domain,
+                                           status=2 if failed else 0)
+            if failed:
+                assert not sent and "Nothing was published, because the present root of" in said.stderr, said
+                reason(domain, said.stderr)
+            elif name.startswith("empty"):
+                assert f"The first root of {domain}: notices new." in said.stderr, said
+            else:
+                present = bare if name == "bare" else root
+                assert f"Compared with {present}, the present root of {domain}: rules kept, notices " in said.stderr, said
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Node)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}"
-    finally:
-        server.shutdown()
-        server.server_close()
+            # The service of the user is the only one, whatever the public ones say. Another chain has no ENS.
+            if name == "differ":
+                services.asked()
+                heard = []
+                for setting, chain in (("ENS_RPC_URL", "0x1"), ("ETH_RPC_URL", "0x1"), ("ETH_RPC_URL", "0x2105")):
+                    with ethereum({domain: good}, chain, heard.append) as url:
+                        own = copy(publisher)
+                        own.env = dict(publisher.env, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", **{setting: url})
+                        said = own.run("list", domain, status=0 if chain == "0x1" else 2)
+                    assert bool(services.asked()) == (chain != "0x1"), setting
+                assert heard == ["eth_chainId", domain] * 2 + ["eth_chainId"], heard
+            assert all(about for _, about in services.asked()), "Somebody else was asked"
+        return name
+
+    with ThreadPoolExecutor(3) as pool:
+        assert set(pool.map(state, states)) == set(states)
+    return len(states)
 
 
 def main():
@@ -105,12 +158,13 @@ def main():
         keep(RULE)
         model, rule = keep(model_block(), DAG), keep(property_block(RULE), DAG)
         wrong = {"kind": "wrong", "reason": "A test."}
-        notices = keep(canonical({"format": "pcc-notices-v1", "models": {model: [wrong]}}))
+        listed = canonical({"format": "pcc-notices-v1", "models": {model: [wrong]}})
+        notices = keep(listed)
         rules = keep(catalog_block({"always": {"cid": rule}}))
         root = keep(root_block(rules=rules, notices=notices))
         good = f"ipfs://{root}"
         broken = {
-            "reverted": (REVERTED, "execution reverted. The name can be unknown, or have no resolver on the chain"),
+            "reverted": (REVERTED, "The call reverted. The name can be unknown, or have no resolver on the chain"),
             "down": (DOWN, "HTTP 503"), "nothing": ("0x", "Invalid ENS response"),
             "cut": (answer(good.encode())[:-64], "Invalid ENS response"),
             "bytes": (answer(b"ipfs://\xff\xfe"), "It is no valid UTF-8"),
@@ -124,7 +178,7 @@ def main():
         failures.update((name, form.format(name)) for name in other)
         records = {f"{name}.eth": record for name, (record, _) in broken.items()}
         records.update((f"{name}.eth", answer(text.encode())) for name, text in other.items())
-        records.update({"wallet.eth": answer(good.encode()), "empty.eth": answer(b"")})
+        records.update({"wallet.eth": named(root), "empty.eth": answer(b"")})
         with ethereum(records) as url:
             settings = dict(ENS_RPC_URL=url, ETHOTYPE_BLOCKS=str(blocks), ETHOTYPE_GATEWAYS="none")
             # A theorem for the one rule, so that a check has a verdict that a notice can take away.
@@ -194,7 +248,9 @@ def main():
             assert said.stdout.startswith("PASS ") and "otice" not in said.stderr, said
             said, sent = reader.publish(work / "node", *publish, "empty.eth")
             assert "The first root of empty.eth: notices new." in said.stderr and sent[-1] == said.stdout.strip(), said
+        count = two_services(reader, work, root, rule, listed, keep(root_block(rules=rules)))
     print(f"A name in ENS has a root, or none, or a lookup that failed in one of {len(failures)} ways")
+    print(f"The public services were in {count} states, and only what two of them said alike counted")
 
 
 if __name__ == "__main__":

@@ -3,12 +3,14 @@
 use crate::{
     content::{Codec, valid},
     dnssec::{self, Status},
-    ens,
+    ens::{self, Said},
     error::Result,
-    ethereum, invalid, ipfs, need, sys,
+    ethereum::{self, Times},
+    invalid, ipfs, need, sys,
 };
 use serde_json::{Value, json};
 use std::{
+    fmt::Display,
     net::IpAddr,
     process::Command,
     sync::{Arc, mpsc},
@@ -26,6 +28,9 @@ const HEAD_START: Duration = Duration::from_secs(1);
 /// After this time an answer that proves nothing ends a lookup for notices. A check that waits for the list waits a
 /// little longer.
 const ENOUGH: Duration = Duration::from_secs(3);
+/// The same for the services that say what an ENS name has.
+const SOON: Times = Times { silent: HEAD_START, alone: ENOUGH, all: TIMEOUT };
+const CALM: Times = Times { alone: TIMEOUT, ..SOON };
 
 /// Check a domain. Returns the name that has its record: an ENS name itself, and in DNS the one below _dnslink.
 pub fn name(domain: &str) -> Result<String> {
@@ -70,7 +75,7 @@ pub fn resolve(domain: &str, browse: bool) -> Result<String> {
     if !host.ends_with(".eth") {
         return dns()?.link(&host, browse);
     }
-    match chain(&host)? {
+    match chain(&host, CALM)? {
         Record::Link(key) => Ok(key),
         Record::Nothing { .. } => Err(invalid!("Nothing is published at {host}. Check the name.")),
     }
@@ -81,7 +86,7 @@ pub fn resolve(domain: &str, browse: bool) -> Result<String> {
 pub enum Record {
     /// The CID of the root.
     Link(String),
-    /// The domain has no record. `proved`: a signed answer says so, or the service that is trusted for ENS. Otherwise
+    /// The domain has no record. `proved`: a signed answer says so, or the services that are trusted for ENS. Otherwise
     /// anybody on the way could have said it.
     Nothing { proved: bool },
 }
@@ -90,13 +95,13 @@ pub enum Record {
 /// is an error, whatever it says.
 pub fn soon(domain: &str) -> Result<Record> {
     let host = name(domain)?;
-    if host.ends_with(".eth") { chain(&host) } else { dns()?.soon(&host, HEAD_START, ENOUGH) }
+    if host.ends_with(".eth") { chain(&host, SOON) } else { dns()?.soon(&host, HEAD_START, ENOUGH) }
 }
 
 /// The same for somebody who is about to replace the record, with all the time that a lookup takes.
 pub fn present(domain: &str) -> Result<Record> {
     let host = name(domain)?;
-    if host.ends_with(".eth") { chain(&host) } else { dns()?.present(&host) }
+    if host.ends_with(".eth") { chain(&host, CALM) } else { dns()?.present(&host) }
 }
 
 /// DNS the way the settings of the user say.
@@ -350,59 +355,55 @@ impl Dns {
     }
 }
 
-/// Asks an Ethereum service, or the public one that this command uses.
-type Rpc<'a> = &'a dyn Fn(&str, Value, Option<&str>) -> Result<Value>;
+/// Asks the Ethereum service at an address.
+type Rpc = Arc<dyn Fn(&str, &str, Value) -> Result<Value> + Send + Sync>;
 
-fn rpc(method: &str, params: Value, url: Option<&str>) -> Result<Value> {
-    let url = match url {
-        Some(url) => url,
-        None => ethereum::public()?,
-    };
-    ethereum::rpc(method, params, Some(url))
-}
-
-fn stored(host: &str, ens: Option<String>, eth: Option<String>, rpc: Rpc) -> Result<String> {
-    let chosen = ens.is_some();
-    let mut url = ens.or(eth);
-    if url.is_some() && rpc("eth_chainId", json!([]), url.as_deref())? != "0x1" {
-        need!(!chosen, "ENS_RPC_URL must point to Ethereum mainnet");
-        url = None; // ETH_RPC_URL serves the contract's chain. ENS lives on mainnet.
-    }
-    ens::text(host, &|params| Ok(rpc("eth_call", params, url.as_deref())?.as_str().unwrap_or_default().to_string()))
+/// The service that the user has set for ENS, and the setting. Only that one is asked then. ENS lives on mainnet, and
+/// ETH_RPC_URL can serve another chain, on which the contracts are.
+fn own(ens: Option<String>, eth: Option<String>, rpc: &Rpc) -> Result<Option<(String, &'static str)>> {
+    let named = ens.map(|url| (url, "ENS_RPC_URL")).or(eth.map(|url| (url, "ETH_RPC_URL")));
+    let Some((url, setting)) = named else { return Ok(None) };
+    let mainnet = rpc(&url, "eth_chainId", json!([])).map_err(|err| invalid!("{setting}: {err}"))? == "0x1";
+    need!(mainnet || setting == "ETH_RPC_URL", "ENS_RPC_URL must point to Ethereum mainnet");
+    Ok(mainnet.then_some((url, setting)))
 }
 
 /// The root behind an ENS name.
-fn chain(host: &str) -> Result<Record> {
-    chain_with(host, ethereum::endpoint("ENS_RPC_URL"), ethereum::endpoint("ETH_RPC_URL"), &rpc)
+fn chain(host: &str, times: Times) -> Result<Record> {
+    let (ens, eth) = (ethereum::endpoint("ENS_RPC_URL"), ethereum::endpoint("ETH_RPC_URL"));
+    chain_with(host, ens, eth, times, Arc::new(ethereum::exchange))
 }
 
-/// An empty text or no resolver means that the name has no record. The service is trusted for that, as for every answer
-/// about ENS. Everything else is a lookup that failed, and no message repeats what somebody wrote there.
-fn chain_with(host: &str, ens: Option<String>, eth: Option<String>, rpc: Rpc) -> Result<Record> {
-    let stored = match stored(host, ens, eth, rpc) {
-        Ok(stored) => stored,
-        Err(err) if err.text.starts_with("No ENS resolver") => return Ok(Record::Nothing { proved: true }),
-        Err(err) => {
-            let reverted = err.text.to_ascii_lowercase().contains("revert");
-            let why = if reverted { ". The name can be unknown, or have no resolver on the chain" } else { "" };
-            return Err(invalid!("The text record {} of {host} could not be read. {err}{why}", ens::KEY));
-        }
+/// An empty text or no resolver means that the name has no record. The service of the user is trusted for that, or two
+/// public ones that say the same, as for every answer about ENS. Everything else is a lookup that failed, and no
+/// message repeats what somebody wrote there.
+fn chain_with(host: &str, ens: Option<String>, eth: Option<String>, times: Times, rpc: Rpc) -> Result<Record> {
+    let record = format!("text record {} of {host}", ens::KEY);
+    let unread = |why: &dyn Display| invalid!("The {record} could not be read. {why}");
+    let own = own(ens, eth, &rpc).map_err(|err| unread(&err))?;
+    let name = host.to_string();
+    let ask = move |url: &str| {
+        ens::text(&name, &|params| Ok(rpc(url, "eth_call", params)?.as_str().unwrap_or_default().to_string()))
     };
-    if stored.is_empty() {
-        return Ok(Record::Nothing { proved: true });
+    let said = match own {
+        Some((url, setting)) => ask(&url).map_err(|err| unread(&format!("{setting}: {err}")))?,
+        None => ethereum::agreed(&ethereum::PUBLIC, times, &format!("the {record}"), ask)?,
+    };
+    match said {
+        Said::Text(text) if text.is_empty() => Ok(Record::Nothing { proved: true }),
+        Said::Text(text) => match text.strip_prefix(IPFS).filter(|key| valid(key, Codec::Raw)) {
+            Some(key) => Ok(Record::Link(key.into())),
+            None => Err(invalid!("Expected {IPFS} and the CID of a root, and nothing else, in the {record}")),
+        },
+        Said::Unreadable(why) => Err(unread(&why)),
     }
-    let key = stored.strip_prefix(IPFS).filter(|key| valid(key, Codec::Raw));
-    let wrong = || {
-        invalid!("Expected {IPFS} and the CID of a root, and nothing else, in the text record {} of {host}", ens::KEY)
-    };
-    key.map(|key| Record::Link(key.into())).ok_or_else(wrong)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{content::cid, ens::tests::response, error::Error};
-    use std::{cell::RefCell, sync::Mutex};
+    use std::sync::Mutex;
 
     const DOMAIN: &str = "example.org";
     const QUERY: &str = "_dnslink.etho.example.org.";
@@ -828,52 +829,72 @@ mod tests {
     fn ens_names() {
         let good = format!("ipfs://{}", key());
         let whole = response(good.as_bytes());
-        let ask = |ens: Option<&str>, eth: Option<&str>, chain: &str, answer: &str| {
-            let calls = RefCell::new(vec![]);
-            let rpc = |method: &str, _, url: Option<&str>| {
-                calls.borrow_mut().push(format!("{method} {}", url.unwrap_or("public")));
-                Ok(json!(if method == "eth_chainId" { chain } else { answer }))
+        let ask = |ens: Option<&str>, eth: Option<&str>, chain: &'static str| {
+            let (calls, whole) = (Arc::new(Mutex::new(vec![])), whole.clone());
+            let log = calls.clone();
+            let rpc = move |url: &str, method: &str, _: Value| {
+                log.lock().unwrap().push(format!("{method} {url}"));
+                Ok(json!(if method == "eth_chainId" { chain } else { &whole }))
             };
-            let found = match chain_with("example.eth", ens.map(String::from), eth.map(String::from), &rpc) {
-                Ok(Record::Link(key)) => Ok(key),
-                Ok(nothing) => Err(format!("{nothing:?}")),
-                Err(err) => Err(err.text),
-            };
-            (found, calls.into_inner())
+            let found = chain_with("example.eth", ens.map(String::from), eth.map(String::from), SOON, Arc::new(rpc));
+            let mut calls = calls.lock().unwrap().clone();
+            calls.sort();
+            (found.map_err(|err| err.text), calls)
         };
-        let calls = |chain: &str, used: &str| vec![format!("eth_chainId {chain}"), format!("eth_call {used}")];
+        let link = || Ok(Record::Link(key()));
+        let own = |url: &str| vec![format!("eth_call {url}"), format!("eth_chainId {url}")];
+        let mut public: Vec<_> = ethereum::PUBLIC[..2].iter().map(|url| format!("eth_call {url}")).collect();
+        public.sort();
+        // The service of the user is the only one that is asked. Without one it is two of the public ones.
+        assert_eq!(ask(Some("ens"), Some("node"), "0x1"), (link(), own("ens")));
+        assert_eq!(ask(None, Some("node"), "0x1"), (link(), own("node")));
+        assert_eq!(ask(None, None, ""), (link(), public.clone()));
         // Another chain's endpoint is no reason to fail, but an explicit ENS endpoint must be right.
-        assert_eq!(ask(Some("ens"), Some("node"), "0x1", &whole), (Ok(key()), calls("ens", "ens")));
-        assert_eq!(ask(None, Some("node"), "0x1", &whole), (Ok(key()), calls("node", "node")));
-        assert_eq!(ask(None, Some("node"), "0x2105", &whole), (Ok(key()), calls("node", "public")));
-        assert_eq!(ask(None, None, "", &whole), (Ok(key()), vec!["eth_call public".into()]));
-        let (found, asked) = ask(Some("ens"), Some("node"), "0x5", &whole);
+        let (found, mut calls) = ask(None, Some("node"), "0x2105");
+        assert_eq!((found, calls.pop()), (link(), Some("eth_chainId node".into())));
+        assert_eq!(calls, public);
+        let (found, calls) = ask(Some("ens"), Some("node"), "0x5");
         assert!(found.unwrap_err().ends_with("ENS_RPC_URL must point to Ethereum mainnet"));
-        assert_eq!(asked, ["eth_chainId ens"]);
+        assert_eq!(calls, ["eth_chainId ens"]);
         // Everything but an empty text and the one form is a lookup that failed, and never a name without a record.
         let chain = |answer: Result<&str>| {
-            let rpc = |_: &str, _: Value, _: Option<&str>| answer.clone().map(|answer| json!(answer));
-            chain_with("example.eth", None, None, &rpc).map_err(|err| err.text)
+            let answer = answer.map(|answer| json!(answer));
+            let say = |ens: Option<String>| {
+                let (answer, own) = (answer.clone(), ens.is_some());
+                let rpc = move |_: &str, method: &str, _: Value| {
+                    if own && method == "eth_chainId" { Ok(json!("0x1")) } else { answer.clone() }
+                };
+                chain_with("example.eth", ens, None, SOON, Arc::new(rpc)).map_err(|err| err.text)
+            };
+            (say(Some("ens".into())), say(None))
         };
-        assert_eq!(chain(Ok(&whole)), Ok(Record::Link(key())));
-        assert_eq!(chain(Ok(&response(b""))), Ok(Record::Nothing { proved: true }));
+        let nothing = || Ok(Record::Nothing { proved: true });
+        assert_eq!(chain(Ok(&whole)), (link(), link()));
+        assert_eq!(chain(Ok(&response(b""))), (nothing(), nothing()));
         let mut unset = whole.clone();
         unset.replace_range(2 + 64..2 + 128, &"0".repeat(64));
-        assert_eq!(chain(Ok(&unset)), Ok(Record::Nothing { proved: true }));
+        assert_eq!(chain(Ok(&unset)), (nothing(), nothing()));
         let unread = "The text record eth.ethotype of example.eth could not be read. ";
-        let whys = [
+        let nobody = "No public Ethereum service gave the text record eth.ethotype of example.eth. Set ENS_RPC_URL to use your own";
+        // A service that does not know what the chain says is not the same as a chain that has no text.
+        for (answer, why) in [
             (Ok("0x".into()), "Invalid ENS response"),
-            (Ok(whole[..whole.len() - 64].into()), "Invalid ENS response"),
+            (Ok(whole[..whole.len() - 64].to_string()), "Invalid ENS response"),
+            (Err(invalid!("eth_call failed: timeout")), "eth_call failed: timeout"),
+        ] {
+            let said = chain(answer.as_deref().map_err(Error::clone));
+            assert_eq!(said, (Err(format!("{unread}ENS_RPC_URL: {why}")), Err(nobody.into())));
+        }
+        for (answer, why) in [
             (Ok(response(b"ipfs://\xff")), "It is no valid UTF-8"),
             (Ok(response(good.repeat(4).as_bytes())), "It has 264 bytes, and at most 256 are read"),
-            (Err(invalid!("eth_call failed: timeout")), "eth_call failed: timeout"),
             (
                 Err(invalid!("eth_call failed: execution reverted")),
-                "eth_call failed: execution reverted. The name can be unknown, or have no resolver on the chain",
+                "The call reverted. The name can be unknown, or have no resolver on the chain",
             ),
-        ];
-        for (answer, why) in whys {
-            assert_eq!(chain(answer.as_deref().map_err(Error::clone)), Err(format!("{unread}{why}")));
+        ] {
+            let said = || Err(format!("{unread}{why}"));
+            assert_eq!(chain(answer.as_deref().map_err(Error::clone)), (said(), said()));
         }
         let other = cid(b"{}", Codec::Dag);
         for wrong in [
@@ -894,10 +915,12 @@ mod tests {
             " ".into(),
             "\u{1b}[2J".into(),
         ] {
-            let said = chain(Ok(&response(wrong.as_bytes()))).unwrap_err();
-            let expected = "Expected ipfs:// and the CID of a root, and nothing else, in the text record eth.ethotype of \
-                            example.eth";
-            assert_eq!(said, expected, "{wrong:?}");
+            let said = || {
+                Err("Expected ipfs:// and the CID of a root, and nothing else, in the text record eth.ethotype of \
+                     example.eth"
+                    .to_string())
+            };
+            assert_eq!(chain(Ok(&response(wrong.as_bytes()))), (said(), said()), "{wrong:?}");
         }
     }
 }

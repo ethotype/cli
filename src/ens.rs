@@ -1,5 +1,5 @@
 //! Read the text record of an ENS name that names its root, through the Universal Resolver. Never follow offchain redirects.
-use crate::{content, error::Result, invalid, need, uint::U256};
+use crate::{content, error::Result, invalid, uint::U256};
 use serde_json::{Value, json};
 
 const UNIVERSAL: &str = "0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe";
@@ -111,17 +111,40 @@ fn request(name: &str) -> Value {
     json!({"to": UNIVERSAL, "data": format!("0x{}", content::hex(&data))})
 }
 
-/// Ask through call(params), an eth_call. An empty text means that the record is not set.
-pub fn text(name: &str, call: &dyn Fn(Value) -> Result<String>) -> Result<String> {
-    let raw = call(json!([request(name), "latest"]))?;
+/// What an Ethereum service says about the record of a name. Two services that say the same have equal values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Said {
+    /// The text. It is empty if the record is not set, or if the name has no resolver that could have one.
+    Text(String),
+    /// Why the name has no text that can be read. The chain says so, and the service did its work.
+    Unreadable(String),
+}
+
+/// Ask through call(params), an eth_call. An error means that the service did not say anything about the name.
+pub fn text(name: &str, call: &dyn Fn(Value) -> Result<String>) -> Result<Said> {
+    let raw = match call(json!([request(name), "latest"])) {
+        // Every service words this in its own way.
+        Err(err) if err.text.to_ascii_lowercase().contains("revert") => {
+            let why = "The call reverted. The name can be unknown, or have no resolver on the chain";
+            return Ok(Said::Unreadable(why.into()));
+        }
+        raw => raw?,
+    };
     let bad = || invalid!("Invalid ENS response");
     let data = raw.strip_prefix("0x").and_then(|digits| content::unhex(digits.as_bytes())).ok_or_else(bad)?;
     let answer = bytes(&data, 0).ok_or_else(bad)?;
     let resolver = data.get(WORD..2 * WORD).ok_or_else(bad)?;
-    need!(resolver.iter().any(|&byte| byte != 0), "No ENS resolver for {name}");
+    if resolver.iter().all(|&byte| byte == 0) {
+        return Ok(Said::Text(String::new()));
+    }
     let text = bytes(answer, 0).ok_or_else(bad)?;
-    need!(text.len() <= LIMIT, "It has {} bytes, and at most {LIMIT} are read", text.len());
-    String::from_utf8(text.to_vec()).map_err(|_| invalid!("It is no valid UTF-8"))
+    if text.len() > LIMIT {
+        return Ok(Said::Unreadable(format!("It has {} bytes, and at most {LIMIT} are read", text.len())));
+    }
+    Ok(match String::from_utf8(text.to_vec()) {
+        Ok(text) => Said::Text(text),
+        Err(_) => Said::Unreadable("It is no valid UTF-8".into()),
+    })
 }
 
 #[cfg(test)]
@@ -165,10 +188,14 @@ pub mod tests {
                 Ok(answer.clone())
             })
         };
+        let set = |answer: String| match read(answer) {
+            Ok(Said::Text(text)) => text,
+            other => panic!("{other:?}"),
+        };
         let payload = format!("ipfs://{}", "b".repeat(59));
         let whole = response(payload.as_bytes());
-        assert_eq!(read(whole.clone()).unwrap(), payload);
-        assert_eq!(read(response(b"")).unwrap(), "");
+        assert_eq!(set(whole.clone()), payload);
+        assert_eq!(set(response(b"")), "");
         // Made with Foundry: cast calldata "text(bytes32,string)" $(cast namehash example.eth) eth.ethotype gives the
         // inner call, and cast calldata "resolve(bytes,bytes)" 0x076578616d706c650365746800 $INNER all of it.
         let data = concat!(
@@ -186,13 +213,19 @@ pub mod tests {
         );
         assert_eq!(*asked.borrow(), json!([{"to": UNIVERSAL, "data": data}, "latest"]));
         // What is too long or no text is no record that somebody could take for an empty one.
-        assert_eq!(read(response(&[b'b'; LIMIT])).unwrap().len(), LIMIT);
+        assert_eq!(set(response(&[b'b'; LIMIT])).len(), LIMIT);
         for (wrong, reason) in [(&[b'b'; LIMIT + 1][..], "at most 256 are read"), (b"ipfs://\xff", "no valid UTF-8")] {
-            assert!(read(response(wrong)).unwrap_err().text.ends_with(reason));
+            assert!(matches!(read(response(wrong)), Ok(Said::Unreadable(why)) if why.ends_with(reason)));
         }
+        // Services have their own words for a call that reverts. Every other refusal is no answer about the name.
+        let refused = |said: &str| text("example.eth", &|_| Err(invalid!("eth_call failed: {said}")));
+        let reverted = refused("execution reverted").unwrap();
+        assert!(matches!(&reverted, Said::Unreadable(why) if why.contains("have no resolver on the chain")));
+        assert_eq!(refused("VM Exception: Reverted 0x77209fe8").unwrap(), reverted);
+        assert_eq!(refused("rate limit").unwrap_err().text, "eth_call failed: rate limit");
         let mut unset = whole.clone();
         unset.replace_range(2 + 64..2 + 128, &"0".repeat(64));
-        assert_eq!(read(unset).unwrap_err().text, "No ENS resolver for example.eth");
+        assert_eq!(set(unset), "");
         for bad in [
             "",
             "0x",

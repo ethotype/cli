@@ -180,8 +180,8 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
     page.paragraph(
         "IPFS_PATH",
         "Set to the repository of your own Kubo node to read and publish through it. This disables public \
-         gateway requests, as does LIBP2P_FORCE_PNET=1. Unset, Ethotype reads through gateways, never \
-         touches a node on this machine and cannot publish.",
+         gateway requests, as does LIBP2P_FORCE_PNET=1. ENS names are still looked up \
+         on Ethereum. Unset, Ethotype reads through gateways, never touches a node on this machine and cannot publish.",
     );
     page.paragraph(
         "ETHOTYPE_INDEXES",
@@ -223,8 +223,10 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
     );
     page.paragraph(
         "ENS_RPC_URL",
-        "Ethereum mainnet RPC endpoint for the text records of ENS names. Defaults to ETH_RPC_URL if that is mainnet, \
-         otherwise to the public services.",
+        "Ethereum mainnet RPC endpoint for the text records of ENS names. \
+         Defaults to ETH_RPC_URL if that is mainnet. Without either, Ethotype asks two of the public services at the \
+         same time, and only what both say counts. The next one takes the place of one that fails or is silent for a \
+         second.",
     );
     page.paragraph(
         "ETHOTYPE_NO_CACHE",
