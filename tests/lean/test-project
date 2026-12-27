@@ -523,6 +523,25 @@ def meaning(work, home):
            model='model = ["Rule"]\n')
 
 
+def sides(work, home):
+    """The rule can stand on either side of ↔, also beside a function that returns a Bool."""
+    bounded = "Bounded Token.code most"
+    said = {"left": f"{bounded} ↔ 1 ≤ most", "right": f"1 ≤ most ↔ {bounded}",
+            "test": f"{bounded} ↔ enough most = true", "tested": f"enough most = true ↔ {bounded}"}
+    names = ", ".join(f'{{ file = "Token.lean", theorem = "Token.{name}" }}' for name in said)
+    project = Project(work / "sides", {
+        "ethotype.toml": '[properties]\nbounded = { file = "Bounded.lean", inputs = ["wallet:most"] }\n'
+                         f'[contracts.token]\ncode = "token.hex"\nproofs = [{names}]\n',
+        "token.hex": "00", "Bounded.lean": AUTHOR["rules/Bounded.lean"],
+        "Token.lean": "import Bounded\nimport Ethotype.Token\ndef enough (most : Nat) : Bool := Nat.ble 1 most\n"
+                      + "".join(f"theorem Token.{name} (most : Nat) : {text} := by\n"
+                                "  have h : Token.code.size = 1 := by decide +kernel\n  simp [Bounded, enough, h]\n"
+                                for name, text in said.items())}, home)
+    project.run("build")
+    assert [(proof["theorem"], proof["claim"]) for proof in project.note()["proofs"]] == [
+        (f"Token.{name}", "IFF") for name in said]
+
+
 def limits(work, home):
     """A build says which limit a project is above, by how much and for which contract."""
     words = "def Words.limit : Nat := 9\ndef Words.walk : Nat → Nat → Nat\n  | 0, sum => sum\n  | n + 1, sum => walk n (sum + n % 7)\n"
@@ -574,7 +593,8 @@ def main():
             jobs = [pool.submit(stranger, work, blocks, note), pool.submit(newcomer, work, blocks, note),
                     pool.submit(prover, work, blocks, note), pool.submit(renamed, work, home),
                     pool.submit(mistakes, work, home), pool.submit(unasked, work, home),
-                    pool.submit(meaning, work, home), pool.submit(limits, work, home), pool.submit(lake, work, home, note)]
+                    pool.submit(meaning, work, home), pool.submit(limits, work, home), pool.submit(lake, work, home, note),
+                    pool.submit(sides, work, home)]
             for job in jobs:
                 job.result()
     print("A project, what it publishes, a stranger's proofs of its rules, Lake, and what each of them can get wrong")

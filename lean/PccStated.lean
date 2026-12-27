@@ -322,6 +322,10 @@ private def reading (rules : Array Known) (info : ConstantInfo) : MetaM (Option 
     if let some test := test then
       if test.hasAnyFVar fun id => !numbers.any (·.fvarId? == some id) then refuse "its condition is about more than the numbers"
     let proof := mkAppN (mkConst info.name) xs
+    -- The rule can stand on either side, and in the statement of a proof it is on the left one.
+    let proof := match body.iff? with
+      | some (a, b) => if a == said then proof else mkApp3 (mkConst ``Iff.symm) a b proof
+      | none => proof
     let bool := fun (value : Bool) => mkConst (if value then ``Bool.true else ``Bool.false)
     -- A proof table has a function that computes the condition, and shows the rule for the numbers for which it is true.
     let (claim, evaluator, proof) ← match test with
@@ -358,9 +362,6 @@ where
       throwError "Lean cannot decide its condition on the numbers. State it with a function that returns a Bool, as f x = true"
     let bridge ← mkAppOptM ``decide_eq_true_iff #[some test, some value.appArg!]
     if claim == .iff then
-      -- The rule can stand on either side.
-      let said ← inferType proof
-      let proof := if (said.iff?.map (·.2)) == some test then proof else mkApp3 (mkConst ``Iff.symm) test (said.iff?.map (·.2)).get! proof
       return (claim, some value, ← mkAppM ``Iff.trans #[proof, ← mkAppM ``Iff.symm #[bridge]])
     withLocalDeclD `h (← mkEq value (mkConst ``Bool.true)) fun h => do
       let holds ← mkAppM ``Iff.mp #[bridge, h]
