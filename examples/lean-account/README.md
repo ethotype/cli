@@ -75,16 +75,16 @@ Proxy runtime from [OpenZeppelin Contracts](https://github.com/OpenZeppelin/open
 
 ## What to reuse in a wallet
 
-The property root is 99 bytes, the predicate is 2,096 bytes and the compressed proof is 3,387 bytes. Different users of this exact proxy runtime can share all three. No public key from a particular account is embedded in the rule.
+The property root is 99 bytes, the predicate is 2,336 bytes and the compressed proof is 3,797 bytes. Different users of this exact proxy runtime can share all three. No public key from a particular account is embedded in the rule.
 
 A timing experiment on one development host with other tests running gave the following results. These timings exclude RPC and IPFS.
 
 | Experiment | Observation |
 | --- | --- |
-| Start the current portable verifier from scratch, compile the local modules, check one proof and evaluate one input tuple | 15.7–17.3 seconds across two runs, about 1.8 GiB peak RSS |
-| Start with precompiled local model and predicate modules | 4.5–6.1 seconds across two runs |
+| Start with an empty cache, compile the checker's modules and prepare one proof with `ethotype prepare` | 28.9–29.5 seconds across three runs, about 1.8 GiB peak RSS |
+| The same with the compiled modules in the cache | 0.5 seconds across three runs, about 0.7 GiB peak RSS |
 | Keep the kernel environment after checking the proof and run only the input-dependent check 1,000 times | 0.63 seconds total, 500 matches and 500 mismatches |
 
-The last two rows used temporary instrumentation. The last row varied the stored key and expected address, rebuilding and kernel-checking the equality for every result. The shipped CLI starts fresh each time.
+The last row used temporary instrumentation. It varied the stored key and expected address, rebuilding and kernel-checking the equality for every result. The shipped CLI starts fresh each time.
 
 A companion app could keep a verified evaluator in memory for the exact property CID, runtime digest, proof CID and installed verifier version. Each check would collect fresh observations and evaluate them. A cached PASS would be unsafe after a signer rotation. Following implementation and verifier pointers would also require checking the code at those addresses at the same block.

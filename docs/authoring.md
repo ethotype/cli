@@ -2,7 +2,7 @@
 
 [Try a local proof before publishing](local-proofs.md) · [Inspect and type-check Lean files](lean-env.md)
 
-An organization can publish a rule from its own repository. An account developer imports the rule by CID, then supplies a proof about a specific runtime. The wallet verifies both against the installed Lean model.
+An organization can publish a rule from its own repository. An account developer imports the rule by CID, then supplies a proof about a specific runtime. The wallet verifies both with Lean's kernel.
 
 ```mermaid
 flowchart LR
@@ -35,12 +35,10 @@ This creates two files. The catalog label goes in `ethotype.toml`.
 size-limit = "SizeLimit.lean"
 ```
 
-For a bytecode-only rule, the public definition matches the filename and has type `Demo.Code → Prop`.
+A rule is a definition of type `ByteArray → Prop`. Its name matches the filename.
 
 ```lean
-import Bytecode
-
-def SizeLimit (code : Demo.Code) : Prop := code.size < 512
+def SizeLimit (code : ByteArray) : Prop := code.size < 512
 ```
 
 Run the following only on trusted local sources. Compiling Lean can execute code.
@@ -52,25 +50,37 @@ ethotype show size-limit
 ethotype id size-limit
 ```
 
-The build prints the catalog CID on stdout and the rules and sizes on stderr. It inlines local helpers, exports the predicate as a compact Lean expression, and checks its type and dependencies with the installed kernel. It rejects unfinished terms and unauthorized axioms. Review what the predicate actually says. Lean can also type-check a rule that always returns true. Notation can hide something too, for example an unusual meaning of `<`. `show` then prints the rule a second time with everything spelled out.
+The build prints the catalog CID on stdout and the rules and sizes on stderr. It inlines local helpers, exports the predicate as a [table of its terms](format.md#rules), and checks its type and dependencies with the installed kernel. It rejects unfinished terms and unauthorized axioms. Review what the predicate actually says. Lean can also type-check a rule that always returns true. Notation can hide something too, for example an unusual meaning of `<`. `show` then prints the rule a second time with everything spelled out.
 
-Keep one file per property in the project directory. Put any helper definitions in that file. Import [Bytecode](../lean/Bytecode.lean) for byte-level rules or [ExitModel](../lean/ExitModel.lean) for the exit interpreter. A proof must work with the same definitions as its rule. The portable format supports closed predicates and a bounded subset of Lean expressions.
+Keep one file per property in the project directory. Put small helper definitions in that file. They are written out in the rule, so their names are not part of it. A rule can name everything that Lean's own `Init` and `Std` declare.
+
+### Look at the bytes of a contract
+
+The contract is Lean's own `ByteArray`. `code.size` is its length and `code.data.toList` is the list of its bytes. The checker applies the rule to one closed term, the one that Lean itself writes for these bytes:
+
+```lean
+ByteArray.mk (@List.toArray UInt8 [b₀, b₁, …])   -- each bᵢ is @OfNat.ofNat UInt8 n (@UInt8.instOfNat n)
+```
+
+Every byte of the contract is in the list, leading zero bytes too. `Target.runtime` is this term in a proof.
+
+If a rule asks something about every instruction, walk over the bytes once, by recursion on `code.data.toList`, and do little work for each byte. Do not read by position in a loop: the kernel goes through the whole list each time a rule asks for the length or for a byte by its place, and a contract can have 24,576 bytes. Collect plain numbers with `byte.toNat`. The kernel decides `∀ n ∈ …` quickly over a list of `Nat` and extremely slowly over a list of `UInt8`. [This model](../examples/own-model/Opcodes.lean) does all of that. Its rule about the largest possible contract takes most of the [5,000,000 steps](format.md#limits) that the kernel has for a proof.
 
 ## Bring your own definitions
 
-Some rules need more than byte access or the exit interpreter, for example a list of all instructions or a larger part of the EVM. Put such definitions into one Lean file and name it at the top of `ethotype.toml`, above `[properties]`.
+Some rules need more than the bytes, for example a list of all instructions, an interpreter or a larger part of the EVM. Put such definitions into one Lean file and name it at the top of `ethotype.toml`, above `[properties]`. The file must be in the folder of the project.
 
 ```toml
 model = "Opcodes.lean"
 ```
 
-Rules and proofs can then `import Opcodes`. The file itself can import `Bytecode` or `ExitModel`. New inductive types, structures and recursive functions are fine. Axioms, `sorry` and unsafe code are not. `build` exports what the file defines, and `publish` uploads the export with the rules that use it. Theorems, notation and tactics stay with you. The export also contains the usual logic, numbers and lists. If a rule uses something else from the Lean library, `build` asks you to use it in the file too. So the CID fixes the meaning of everything in the rule.
+Rules and proofs can then `import Opcodes`. New inductive types, structures and recursive functions are fine. Axioms, `sorry` and unsafe code are not. `build` exports what the file defines, and `publish` uploads the export with the rules that use it. This export is the [model](format.md#models) of these rules. It leaves out what `Init` and `Std` declare, because every wallet has them with the same Lean. Notation and tactics stay with you.
 
-Wallets need no update. They fetch the definitions with the rule and check them with Lean's kernel. The CID of the rule covers them, so any change to a definition gives the rule a new CID. Rules that use none of your definitions keep the CID that they have without the file.
+Wallets need no update. They fetch the definitions with the rule and check them with Lean's kernel. The CID of the rule covers them and the version of Lean, so any change to a definition gives the rule a new CID. Rules that use none of your definitions keep the CID that they have without the file.
 
-Whoever writes a proof for such a rule needs your Lean file and the same line in their `ethotype.toml`. The compressed export is limited to 1 MiB. Wallets also read [models in up to sixteen such blocks](ipfs.md#models-in-several-parts), which `build` does not write yet.
+Whoever writes a proof for such a rule needs your Lean file and the same line in their `ethotype.toml`. A model has at most 96 MiB of text in sixteen compressed blocks of 1 MiB. `build` cuts it for you.
 
-[This example](../examples/own-model/) asks whether a contract is free of instructions that run foreign code.
+[This example](../examples/own-model/) asks whether a contract is free of instructions that run foreign code. The [exit model](../examples/wallet-rules/Exit.lean) is a small interpreter for a wallet that can change its implementation.
 
 ## Publish the reviewed build
 
@@ -87,7 +97,7 @@ Commit the Lean sources and `ethotype.toml`. The local `.ethotype-build.json` is
 
 ## Prove and verify
 
-A developer can inspect that predicate from the catalog CID alone. `fetch --predicate` writes its expression table. `fetch --definitions` writes the shared model export. The installed Lean environment supplies the standard library.
+A developer can inspect that predicate from the catalog CID alone. `fetch --predicate` writes its table. `fetch --definitions` writes the text of its model, which is empty for a rule that needs no definitions of its own.
 
 ```sh
 ethotype show "$catalog/size-limit"
@@ -101,8 +111,8 @@ For a runtime shorter than 512 bytes, the developer's local `Proof.lean` can be 
 import Target
 
 theorem certificate : Target.property Target.runtime := by
-  change Target.runtime.size < 512
-  decide
+  unfold Target.property
+  decide +kernel
 ```
 
 ```sh
@@ -119,56 +129,29 @@ The developer can also prove the negation with `¬ Target.property Target.runtim
 
 If the rule has a `match`, its table has that written out as the `casesOn` of the type. Lean can then report a type mismatch between a theorem about your rule and `Target.property Target.runtime`, although both say the same. Its elaborator keeps a `match` folded, and the kernel does not. Ethotype compiles a proof with such a mismatch once more without that folding and tells you so, and the kernel checks the result like every proof. For your editor, put `set_option smartUnfolding false in` before the theorem. Or state it in the rule's own words, as in `theorem certificate : MyRule Target.runtime := …`. Then only the kernel compares the theorem with the table.
 
-## Rules about plain bytes
-
-A rule can take the contract as Lean's own `ByteArray` in place of `Demo.Code`. Ethotype sees the type of the first argument and writes a table that begins with `predicate-v2`.
-
-```lean
-def StartsWithPush (code : ByteArray) : Prop := 0 < code.size ∧ code[0]! = 0x60
-```
-
-The checker applies such a rule to one closed term, the one that Lean itself writes for these bytes:
-
-```lean
-ByteArray.mk (@List.toArray UInt8 [b₀, b₁, …])   -- each bᵢ is @OfNat.ofNat UInt8 n (@UInt8.instOfNat n)
-```
-
-The list is built from `List.cons` and `List.nil`, and `n` is the byte as a literal from 0 to 255. Every byte of the contract is in the list, leading zero bytes too, and a contract without bytes has the empty list. The commands of a wallet still ask about 1 to 24,576 bytes. `Target.runtime` is this term in a proof. The kernel reads the whole list each time a rule asks for its length or for a byte by its place, so a proof about 24,576 bytes can ask a few such questions within its limits.
-
-A rule about plain bytes takes scalar inputs like any other rule. It takes no `code:SLOT` input yet and cannot use or be a premise of a [linked proof](#compose-proofs). If your project has a model of its own, use `ByteArray` in a definition of the model file, so that the model declares what the bytes are written with.
-
 ## Rules with types of their own
 
-A rule about plain bytes can use a structure or an inductive type that its own file declares. Its table then begins with `predicate-v3` and [brings the type](ipfs.md#rules-that-bring-types) under a name that is the SHA-256 of its shape.
-
-```lean
--- Model.lean
-def Model.Sized (code : ByteArray) (n : Nat) : Prop := code.size = n
-```
+A rule can use a structure or an inductive type that its own file declares. Its table then [brings the type](format.md#types-that-a-rule-brings) under a name that is the SHA-256 of its shape.
 
 ```lean
 -- Three.lean
-import Model
-
 structure Fits (code : ByteArray) (n : Nat) : Prop where
-  sized : Model.Sized code n
+  sized : code.size = n
   small : n < 10
 
 def Three (code : ByteArray) : Prop := Fits code 3
 ```
 
-The table has none of the names `Fits`, `mk`, `sized` and `small`. Another author who writes the same structure with other names gets the same table and the same CID. That holds for the term that Lean makes of your source. A tactic inside a rule can look at names while it makes one: `simp [Nat.add_comm]` puts summands in the order of their names, for example, so its proof differs after a renaming, and with it the table. This is so for every kind of rule table. Keep proofs out of the statement of a rule where you can. `lean-export --author` writes your names to `TABLE.names`, a file beside the table that is no part of the rule. A type with universe parameters cannot be brought yet, and types that refer to each other are named together, in the order in which you declare them.
+The table has none of the names `Fits`, `mk`, `sized` and `small`. Another author who writes the same structure with other names gets the same table and the same CID. That holds for the term that Lean makes of your source. A tactic inside a rule can look at names while it makes one: `simp [Nat.add_comm]` puts summands in the order of their names, for example, so its proof differs after a renaming, and with it the table. Keep proofs out of the statement of a rule where you can. A type with universe parameters cannot be brought yet, and types that refer to each other are named together, in the order in which you declare them.
 
-A proof of such a rule needs a [library](#proofs-with-a-library), and so the rule needs a model in several parts. `ethotype.toml` cannot name such a model yet, so `ethotype build` refuses the rule. If you want to stay with `ethotype build`, declare the type in the file of [your own definitions](#bring-your-own-definitions). The rule then names it as a part of the model, under your name for it.
+`ethotype build`, `show` and `publish` work for such a rule as for any other. `show` prints the types under short names. A proof needs a [library](#proofs-with-a-library) that declares the types once more, and a project cannot name a library yet. So `ethotype prove` refuses these rules, and the proof takes the lower-level tools below. If you want to stay with `ethotype prove`, declare the type in the file of [your own definitions](#bring-your-own-definitions). The rule then names it as a part of the model, under your name for it.
 
-The file of the library declares the types once more, under any names. Write the library with `--for TABLE` before `--define-library`: your types that have the shapes of the rule's types are then written as those, with their constructors and recursors. In a proof, `Target.property` is the rule with your types, so a theorem about your own structure proves it.
+The file of the library can use any names for the types. Write the library with `--for TABLE`: your types that have the shapes of the rule's types are then written as those, with their constructors and recursors. In a proof, `Target.property` is the rule with your types, so a theorem about your own structure proves it.
 
 ```lean
 -- Lemmas.lean
-import Model
-
 structure Lemmas.Fits (code : ByteArray) (n : Nat) : Prop where
-  sized : Model.Sized code n
+  sized : code.size = n
   small : n < 10
 
 theorem Lemmas.fits (code : ByteArray) (h : code.size = 3) : Lemmas.Fits code 3 := ⟨h, by decide⟩
@@ -184,14 +167,13 @@ theorem certificate : Target.property Target.runtime := Lemmas.fits _ (by decide
 
 ```sh
 echo 60f400 > runtime.hex
-ethotype lean-export --define-large Model.lean model.ndjson
-ethotype lean-export --large Model.lean model.ndjson --author Three.lean three.expr
-ethotype lean-export --large Model.lean model.ndjson --for three.expr --define-library Lemmas.lean lemmas.ndjson Lemmas.fits
-ethotype lean-export --large Model.lean model.ndjson --library Lemmas.lean lemmas.ndjson three.expr runtime.hex Proof.lean proof.pcc
-ethotype lean-check --large model.ndjson --library lemmas.ndjson verify three.expr runtime.hex proof.pcc
+ethotype lean-export --author Three.lean three.expr
+ethotype lean-export --define-library Lemmas.lean lemmas.ndjson --for three.expr Lemmas.fits
+ethotype lean-export --library Lemmas.lean lemmas.ndjson three.expr runtime.hex Proof.lean proof.pcc
+ethotype lean-check --library lemmas.ndjson verify three.expr runtime.hex proof.pcc
 ```
 
-Each of the last two commands prints PASS. The rule must use something of your model, as `Fits` uses `Model.Sized` here. `lean-export --author` then writes the empty file `three.expr.model`, which says that the root of the rule links your model. Without that file the rule links the model that comes with Ethotype, as every rule does that needs no other, and a wallet refuses a proof with a library for it.
+Each of the last two commands prints PASS. `lean-export --author` also writes your names to `three.expr.names`, a file beside the table that is no part of the rule.
 
 A library on such a library finds the types below it and needs no `--for` for them. A type that the model or a library below declares under its own name is never a type of the rule, even if it has the same shape.
 
@@ -199,25 +181,29 @@ If two of your types have the same shape, both are one type of the rule. `Target
 
 ## Proofs with a library
 
-A proof table holds 1 MiB. A proof about a real contract in a large model needs more: lemmas about the model, and definitions that only proofs use. They go into a [library](ipfs.md#libraries-of-theorems), which the proof names by its CID. A library is for a rule on a [model in several parts](ipfs.md#models-in-several-parts), and neither `ethotype.toml` nor `ethotype publish proof` writes one yet. The lower-level tools do, from trusted local sources:
+A proof table holds 1 MiB. A proof about a real contract in a large model needs more: lemmas about the model, and definitions that only proofs use. They go into a [library](format.md#libraries), which the proof names by its CID. Neither `ethotype.toml` nor `ethotype publish proof` writes one yet. The lower-level tools do, from trusted local sources:
 
 ```sh
 # The model as text, and the lemmas that a proof needs. Name the theorems. What they use comes along.
-ethotype lean-export --define-large Model.lean model.ndjson
-ethotype lean-export --large Model.lean model.ndjson --define-library Lemmas.lean lemmas.ndjson Lemmas.sized Lemmas.other
+ethotype lean-export --define Model.lean model.ndjson
+ethotype lean-export --model Model.lean model.ndjson --define-library Lemmas.lean lemmas.ndjson Lemmas.sized Lemmas.other
 
 # The blocks to pin: parts/part-00.zlib, … and parts/library.cbor. Prints the CID of the library.
 model=$(ethotype lean-export --cut model.ndjson model-parts)
-ethotype lean-export --cut-library lemmas.ndjson "$model" parts
+ethotype lean-export --cut lemmas.ndjson parts "$model"
 
 # A proof that imports Lemmas.lean, and the check that a wallet's Lean runs.
-ethotype lean-export --large Model.lean model.ndjson --library Lemmas.lean lemmas.ndjson rule.expr runtime.hex Proof.lean proof.pcc
-ethotype lean-check --large model.ndjson --library lemmas.ndjson verify rule.expr runtime.hex proof.pcc
+ethotype lean-export --model Model.lean model.ndjson --library Lemmas.lean lemmas.ndjson rule.expr runtime.hex Proof.lean proof.pcc
+ethotype lean-check --model model.ndjson --library lemmas.ndjson verify rule.expr runtime.hex proof.pcc
 ```
 
-`Lemmas.lean` imports the model file, and `Proof.lean` imports `Target` and `Lemmas`. The library gets the named declarations and everything that they use, with the proofs of the theorems, and leaves out what the model and `Init` and `Std` declare. For a second library on the first, repeat `--library SOURCE TEXT` in order, and give `--cut-library` the CID of the library below. Four are the most.
+`Lemmas.lean` imports the model file, and `Proof.lean` imports `Target` and `Lemmas`. The library gets the named declarations and everything that they use, with the proofs of the theorems, and leaves out what the model and `Init` and `Std` declare. For a rule without definitions of its own, leave out `--model` and its two files. For a second library on the first, repeat `--library SOURCE TEXT` in order, and give `--cut` the CID of the library below. Four are the most.
 
-A library declares only names that are new, so keep its names apart from those of the model. It has no axiom and nothing that Lean compiles without the kernel: `sorry`, `native_decide`, `partial` and `unsafe` definitions and `opaque` constants stay out. The tools refuse most of this when they write the library, and the wallet refuses a proof that uses the rest. The proof is a `proof-v3`, and `proof.pcc` is its text. A wallet takes it compressed with zlib, as a file or as a raw block: pin that block and the blocks of the library on your node and give the wallet the CID with `--proof`. No command adds such a proof to a [proof index](ipfs.md#proof-indexes) yet, and it has no `--using` premises.
+A library declares only names that are new, so keep its names apart from those of the model. It has no axiom and nothing that Lean compiles without the kernel: `sorry`, `native_decide`, `partial` and `unsafe` definitions and `opaque` constants stay out. The tools refuse most of this when they write the library, and the wallet refuses a proof that uses the rest.
+
+`proof.pcc` is the text of the proof. A wallet takes it compressed with zlib, as a file or as a raw block: pin that block and the blocks of the library on your node and give the wallet the CID with `--proof`. No command adds such a proof to a [proof index](ipfs.md#proof-indexes) yet.
+
+A proof with a library can have [premises](#compose-proofs) too. Name the contract and the rule of each one at the end of the command, for example `… Proof.lean proof.pcc 0 small.expr 1 owned.expr`. All proofs that belong together must have their libraries on one chain, each resting on the one before. Otherwise a wallet answers UNKNOWN.
 
 ## Add deployment or wallet inputs
 
@@ -245,9 +231,7 @@ The equivalence can be out of reach: for every input that `evaluate` refuses, it
 
 ```lean
 -- HasRoom.lean
-import Bytecode
-
-def HasRoom (code : Demo.Code) (reserve limit : Nat) : Prop :=
+def HasRoom (code : ByteArray) (reserve limit : Nat) : Prop :=
   code.size + reserve ≤ limit
 ```
 
@@ -282,7 +266,7 @@ ethotype check has-room three.hex --input reserve=50 --input limit=30000
 
 `ethotype prove` and `ethotype publish proof` recognise the form and say which kind of proof it is. The first check answers PASS. The second one answers UNKNOWN, although the rule holds there too: this proof does not cover the limit 30000. Wallets never get FAIL from a one-way proof, so prefer the equivalence where you can prove it. A proof index keeps one proof for each rule and contract, so a one-way proof replaces an equivalence that you published there before.
 
-A one-way proof is for one contract and a rule with inputs. It cannot be a [linked proof or a premise](#compose-proofs), and `ethotype prepare` refuses it.
+A one-way proof is for a rule with inputs. It can have [premises](#compose-proofs) of its own, and it cannot be one: a premise is a fact, without any condition on inputs. `ethotype prepare` refuses a one-way proof.
 
 ## Compose proofs
 
@@ -299,7 +283,7 @@ ethotype publish proof "$owner_only" Proxy.hex --lean Link.lean --using "0:$dele
 
 The number before each property selects a contract. **0** means the target. **1** means the first code input, **2** the second, and so on. These are positions in the input list, independent of storage slot numbers. The order of the arguments after `--using` gives the Lean names `Target.p0`, `Target.p1`, etc. Several claims can use the same contract.
 
-Declare all code inputs first. Each uses one of eight available sources and supplies two Lean `Nat` arguments, the byte length and the big-endian bytes. The wallet reads each pointer and runtime at the same block hash.
+Declare all code inputs first. Each uses one of eight available sources and supplies one `ByteArray` argument. The wallet reads each pointer and runtime at the same block hash.
 
 | Source | Where the wallet looks |
 | --- | --- |
@@ -309,7 +293,7 @@ Declare all code inputs first. Each uses one of eight available sources and supp
 
 A premise on subject 1 with its own `code:2` input needs the path `code:7/2` in the example above. Ethotype derives that mapping automatically. A delegate call using the original target's storage needs a path from the target.
 
-Write the [link theorem](../examples/composition/Link.lean) with one `Demo.Code` argument per code input, then the premise proofs in order, then any scalar arguments. With scalar arguments, prove equivalence to `evaluate` for every value. Without them, [prove the conclusion directly](../examples/graph/Safe.lean). A link can use 1–8 premises. Each can itself be proved by composition. The leaves supply positive proofs. Scalar inputs belong to the final property. See the [complete graph example](../examples/graph/) and [limits](assumptions.md).
+Write the [theorem](../examples/composition/Link.lean) with one `ByteArray` argument per code input, then the premise proofs in order, then any scalar arguments. With scalar arguments, prove the equivalence to `evaluate` or [one direction of it](#prove-a-rule-for-some-inputs-only) for every value. Without them, [prove the conclusion or its negation directly](../examples/graph/Safe.lean). A proof can use up to 8 premises. Each premise says that its rule holds, and it can itself be proved from premises. A rule with scalar inputs cannot be a premise. All rules of one graph have the same model, so use one `ethotype.toml` for them or name the same file. See the [complete graph example](../examples/graph/) and [limits](format.md#limits).
 
 ## Test on a private network
 
@@ -317,6 +301,6 @@ From the full checkout, run `tools/test flow/author` with the [local demo depend
 
 ## Identity
 
-Each authored root is a DAG-CBOR map linking the selected model and a raw expression table. The table begins with `predicate-v1`, or with `predicate-v2` if the rule takes [plain bytes](#rules-about-plain-bytes), or with `predicate-v3` if it also [brings types](#rules-with-types-of-their-own). The label belongs to the catalog. Changing the label preserves the property CID and changes the catalog CID. To publish just one rule, run `ethotype publish property size-limit`. It returns the same CID as `ethotype id size-limit`. Two rules that produce different expression tables have different CIDs, even if they are mathematically equivalent.
+The CID of a rule is the CID of a small [DAG-CBOR block](format.md#rules) that links the model and the table of the rule. The label belongs to the catalog. Changing the label preserves the property CID and changes the catalog CID. To publish just one rule, run `ethotype publish property size-limit`. It returns the same CID as `ethotype id size-limit`. Two rules that produce different expression tables have different CIDs, even if they are mathematically equivalent.
 
 For a real example, see [RightToExit.lean](../examples/wallet-rules/RightToExit.lean). The time limit is part of the predicate. The wallet applies every predicate to the deployed bytes in exactly the same way. See [the assumptions shared by all rules](assumptions.md).

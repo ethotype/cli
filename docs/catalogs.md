@@ -11,16 +11,15 @@ flowchart LR
     C -->|immediate| F["Immediate exit property"]
 ```
 
-## Winterlock snapshot
+## Read a catalog
 
-Run `ethotype list winterlock.app` to see the current catalog. To read the catalog at a fixed version, use this value of `catalog` in place of `winterlock.app`.
+Run `ethotype list winterlock.app` to see the current catalog of this project. [Its source](../catalogs/winterlock.app.toml) is in this repository. To read a catalog at a fixed version, use its CID in place of the domain.
 
 ```sh
-catalog=bafkreifpo3nhnatix5tr2fu377wr3qdxdg7hx7xvtjnevkisxb6vo5nodu
 ethotype list "$catalog"
 ```
 
-This snapshot is a plain list of names. Its three properties link models that Lean 4.36.0 exported. [This version of Ethotype has Lean 4.37.1](assumptions.md#versions-of-lean) and answers UNKNOWN for them. [The source of the catalog](../catalogs/winterlock.app.toml) in this repository has the same three rules on the new models. The successor of the snapshot also carries descriptions and the proof index. So a check through this snapshot finds a proof only after you have read the current catalog, or with [the index](ipfs.md#mirror-the-winterlock-examples) in `ETHOTYPE_INDEXES`. With Kubo running and `IPFS_PATH` set, this command publishes it and prints the DNSLink record.
+With Kubo running and `IPFS_PATH` set, this command publishes a catalog and prints the DNSLink record.
 
 ```sh
 ethotype publish catalog catalogs/winterlock.app.toml --domain winterlock.app
@@ -134,8 +133,8 @@ A whole-catalog check reads deployed code once and uses the same block hash for 
 
 ## Format and trust
 
-- A catalog is a raw IPFS block of canonical JSON, up to 32 KiB. Without descriptions and indexes it is a nonempty object mapping names to DAG-CBOR property CIDs. Otherwise it is `{"format":"pcc-catalog-v1","indexes":[...],"properties":{"<name>":{"cid":"...","details":"...","summary":"..."}}}` with up to 4 indexes, 160 characters of summary and 1,200 of details. Both texts are optional, on one line and without control characters. Escape everything outside ASCII. Names start with a lowercase ASCII letter, use lowercase letters, digits and single internal hyphens, and have at most 63 characters. Sort keys in ASCII order and omit whitespace. Use `ethotype list example.org --json` for scripting or `ethotype fetch --raw "$snapshot" > catalog.json` for the exact bytes.
-- The local file for saved choices is [TOML](https://toml.io/) and allows 256 KiB including comments and tracking metadata. Use a separate directory for an author project. Each value in `[properties]` is a CID string or a tracked entry like `account-exit = { cid = "<CID>", source = "example.org" }`. The source stays local. Names, CIDs, descriptions and indexes are published. Publication and adoption currently support the installed [Lean bytecode model](assumptions.md).
+- A catalog is one raw IPFS block of canonical JSON, up to 32 KiB, and [the format](format.md#catalogs) describes it byte for byte. It has at least one name, up to 4 indexes, and for each name up to 160 characters of `summary`, 160 of `fail` and 1,200 of `details`. The texts are optional, on one line and without control characters. Names start with a lowercase ASCII letter, use lowercase letters, digits and single internal hyphens, and have at most 63 characters. Use `ethotype list example.org --json` for scripting or `ethotype fetch --raw "$snapshot" > catalog.json` for the exact bytes.
+- The local file for saved choices is [TOML](https://toml.io/) and allows 256 KiB including comments and tracking metadata. Use a separate directory for an author project. Each value in `[properties]` is a CID string or a tracked entry like `account-exit = { cid = "<CID>", source = "example.org" }`. The source stays local. Names, CIDs, descriptions and indexes are published.
 - DNS uses BIND [delv](https://bind9.readthedocs.io/en/latest/manpages.html#delv-dns-lookup-and-validation-utility), or [a built-in validator](../src/dnssec.rs) where delv is missing or gives no verified answer, as on macOS, with one direct TXT DNSLink. The built-in validator follows signatures from the root keys. It supports RSA with SHA-256 or SHA-512 and ECDSA with P-256 or P-384, and refuses wildcards and everything else. It cannot prove that a domain is unsigned, so browsing unsigned records needs delv. Unsigned records are available for `list`, `show` and `fetch` with a warning. Checking, publishing proofs by name and tracking require DNSSEC. If the system resolver gives no verifiable answer, Ethotype asks 1.1.1.1 once and validates that answer locally too. Set `ETHOTYPE_DNS_SERVER` to use only a resolver of your choice. If nothing validates, resolution stops.
 - ENS uses the [Universal Resolver](https://docs.ens.domains/resolvers/universal/) on Ethereum mainnet, through `ENS_RPC_URL`, else `ETH_RPC_URL` if that is mainnet, else a [public service](install.md#online-checks). The service is trusted for the answer. This client handles onchain responses for lowercase ASCII names. It does not follow offchain gateway requests.
 - A domain can also publish a [list of notices](notices.md) about models, which takes verdicts away and never gives one. The list of a domain counts for the rules that are read through its catalog, and for the choices that were saved from it.

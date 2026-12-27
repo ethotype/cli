@@ -29,7 +29,7 @@ cat wallet-build/shared.json
 The `Prepared shared` line prints the CID of the 332-byte file. For this revision it should match the pin below. Run the following in a fresh shell from the repository root, even after stopping Lean and IPFS.
 
 ```sh
-pin=bafkreicsjykdmglsh7bdzenvfjic5i33qvcab5nlekqzqnzazt3vhupnqq
+pin=bafkreig462ggtwovhynhhsttqs7mmfiz2lr3km5i4tutnpdbqx4zbpfxim
 ethotype evaluate wallet-build/shared.json wallet-build/shared.hex --expect "$pin" \
   --input storage:0=42 --input storage:1=0 --input wallet:signer=42
 # PASS
@@ -43,7 +43,7 @@ These synthetic inputs illustrate the decision. For actual recovery, [wallet.py]
 
 ## Prepare a rule in your own build
 
-Use a built or fetched property, the deployed runtime hex and a standalone proof. Omit `--proof` to search the configured [proof indexes](ipfs.md#proof-indexes).
+Use a built or fetched property, the deployed runtime hex and a proof with the claim `IFF`, without premises and libraries. Omit `--proof` to search the configured [proof indexes](ipfs.md#proof-indexes).
 
 ```sh
 pin=$(ethotype prepare sole-signer account.hex --proof account.pcc --out guard.json)
@@ -59,4 +59,4 @@ A wallet runs `ethotype evaluate` as a separate process. It needs neither Lean n
 
 The first version supports standalone `decide` expressions over up to eight scalar inputs. Each digit from `0` to `7` pushes the corresponding input. `z` pushes zero. `=` and `!` compare two words for equality and inequality. `&` and `|` combine two Booleans. A valid program ends with exactly one Boolean. The shared account's entire program is `2z!02=1z=12=|&&`.
 
-The wallet trusts the small interpreter and the build that selected its pin. Lean checks the program's meaning in the model. The interpreter itself has execution tests, with no machine-checked proof of equivalence yet. Use `ethotype check` for full Lean replay, linked proofs, [one-way proofs](authoring.md#prove-a-rule-for-some-inputs-only), or evaluators outside this subset.
+The wallet trusts the small interpreter and the build that selected its pin. Lean checks the program's meaning in the model. The interpreter itself has execution tests, with no machine-checked proof of equivalence yet. Use `ethotype check` for full Lean replay, proofs with premises or libraries, [one-way proofs](authoring.md#prove-a-rule-for-some-inputs-only), or evaluators outside this subset.

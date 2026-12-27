@@ -7,13 +7,13 @@ npm install -g ethotype
 ethotype --version
 ```
 
-The npm package has no third-party npm dependencies and runs no install scripts. It brings one program for your platform, inside the package folder. The first command that needs Lean downloads the official release of [Lean 4.37.1](assumptions.md#versions-of-lean), compares it with a checksum that is part of Ethotype, and unpacks the part that Ethotype needs in `~/.local/share/ethotype`. Then it compiles the models that every check uses and adds the manual page. This is a download of about 700 MB and takes 1.3 GB on disk, 2 GB while unpacking. To do it at a time that suits you, for example before going offline or while building an image, run `ethotype setup`.
+The npm package has no third-party npm dependencies and runs no install scripts. It brings one program for your platform, inside the package folder. The first command that needs Lean downloads the official release of [Lean 4.37.1](assumptions.md#versions-of-lean), compares it with a checksum that is part of Ethotype, and unpacks the part that Ethotype needs in `~/.local/share/ethotype`. Then it compiles its checker and adds the manual page. This is a download of about 700 MB and takes 1.3 GB on disk, 2 GB while unpacking. To do it at a time that suits you, for example before going offline or while building an image, run `ethotype setup`.
 
 If [Elan](https://github.com/leanprover/elan) already has this Lean version, Ethotype uses that and downloads nothing. Install it with `elan toolchain install leanprover/lean4:v4.37.1` if you want `import Lean` for your own tactics, Lake or an editor. Ethotype's own copy leaves those out. Ethotype never uses another `lean` that is on your `PATH`, because that program would produce the verdicts. To use a Lean 4.37.1 that you built yourself, for example on a system without glibc, link its folder as `~/.elan/toolchains/leanprover--lean4---v4.37.1`.
 
 For the offline reference, run `man ethotype`. For a local proof from an empty directory, run `ethotype help tutorial`.
 
-To remove everything, run `npm uninstall -g ethotype` and delete `~/.local/share/ethotype`, `~/.cache/ethotype` and `~/.cache/ethotype-lean`. Version 0.1.0 installed Lean in `~/.elan/toolchains`.
+To remove everything, run `npm uninstall -g ethotype` and delete `~/.local/share/ethotype`, `~/.cache/ethotype` and `~/.cache/ethotype-lean`.
 
 ## Without Node.js
 
@@ -31,21 +31,11 @@ Linux on x64 and arm64, and macOS on Intel and Apple silicon. On Windows, use WS
 
 The program runs on every Linux distribution. Lean needs glibc, so it does not run on Alpine Linux. There you can use `ethotype list`, `ethotype id` and [`ethotype evaluate`](runtime.md), but not `ethotype check`.
 
-## Moving from `pcc`
-
-| Before | Now |
-|---|---|
-| `pcc` | `ethotype` |
-| `pcc.toml` | `ethotype.toml`. Rename the file. Saved rules keep working offline. |
-| `PCC_INDEXES` and other `PCC_` settings | `ETHOTYPE_INDEXES` and so on. The old names still work. |
-
-Property IDs, certificates, proof indexes, `.pcc` files and DNS records at `_dnslink.pcc.<domain>` are unchanged. `pcc` in published data is the name of the format.
-
 ## Online checks
 
 Ethotype reads public catalogs, properties and certificates through HTTPS gateways by default. You can inspect a rule, save it, prove it locally and verify a certificate without installing IPFS. Ethotype checks each block against its content identifier before use.
 
-For a domain name such as `winterlock.app`, Ethotype asks DNS which rules the domain publishes. It asks your own resolver first. Many routers and Ubuntu's default setup drop the DNSSEC signatures it needs, so it then asks 1.1.1.1. The signature is always checked on your machine, by BIND's `delv` if you have a working one and otherwise by [a small validator](../src/dnssec.rs) that is part of Ethotype. The `delv` that comes with macOS cannot check signatures. The public resolver sees which domain you looked up. To avoid that, set `ETHOTYPE_DNS_SERVER` to a DNSSEC-capable resolver you prefer. Ethotype never asks 1.1.1.1 when that is set or when you read through Kubo. You can also use a [fixed catalog](catalogs.md#winterlock-snapshot).
+For a domain name such as `winterlock.app`, Ethotype asks DNS which rules the domain publishes. It asks your own resolver first. Many routers and Ubuntu's default setup drop the DNSSEC signatures it needs, so it then asks 1.1.1.1. The signature is always checked on your machine, by BIND's `delv` if you have a working one and otherwise by [a small validator](../src/dnssec.rs) that is part of Ethotype. The `delv` that comes with macOS cannot check signatures. The public resolver sees which domain you looked up. To avoid that, set `ETHOTYPE_DNS_SERVER` to a DNSSEC-capable resolver you prefer. Ethotype never asks 1.1.1.1 when that is set or when you read through Kubo. You can also name a [catalog by its CID](catalogs.md#read-a-catalog).
 
 A check also asks DNS for the [notices about models](notices.md) that the domain of the catalog and `winterlock.app` publish, once a day for each. The resolver sees these two names and not what you check. A check does not wait long for them, so 1.1.1.1 is asked here as soon as your own resolver has not answered for a second. Set `ETHOTYPE_NOTICES=none` to ask nobody, or name your own sources there.
 
@@ -59,7 +49,7 @@ Ethotype trusts the certificate authorities that Mozilla trusts, not those of yo
 
 ## Checked models and libraries
 
-Ethotype [keeps each model in several parts and each library that the kernel has checked](ipfs.md#checked-once-then-kept) in `~/.cache/ethotype-lean`, beside the compiled Lean files of the checker, which take 6 MB. Later checks then take seconds and not a minute. A kept model or library takes about two thirds of the size of its text. For the proof of a real wallet contract that is 5 MB for the model and 62 MB for the library.
+Ethotype [keeps each model and each library that the kernel has checked](ipfs.md#checked-once-then-kept) in `~/.cache/ethotype-lean`, beside the compiled Lean files of the checker, which take 9 MB. Later checks then take seconds and not a minute. A kept model or library takes about two thirds of the size of its text. For a proof about WETH9 on a model of the whole EVM that is 6 MB for the model and 39 MB for three libraries.
 
 Ethotype removes a kept model or library that no check has used for 30 days. If all of them together take more than 4 GB, it removes those that were used longest ago until they fit, a library before the model that it rests on. A check does this after its answer, and it [removes nothing but the two files of such a model or library and their folder](ipfs.md#checked-once-then-kept). The next check that needs one of them lets the kernel go through its text again. A version of Ethotype with other Lean files starts a new folder. The compiled Lean files of the old version stay, and what the old version kept goes after its 30 days. Delete `~/.cache/ethotype-lean` when you want all of the space back. That is safe at any time: the next check compiles and checks again what it needs. To keep nothing there at all, set `ETHOTYPE_NO_CACHE=1`.
 

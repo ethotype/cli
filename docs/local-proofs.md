@@ -20,13 +20,11 @@ Expect **CHECKED** from `prove` and **PASS** from `check`. PASS is 0, FAIL is 1,
 
 ```lean
 theorem certificate : Target.property Target.runtime := by
-  unfold Target.property Target.runtime
+  unfold Target.property
   decide +kernel
 ```
 
-`Target` is a temporary module that Ethotype assembles for each proof. `Target.property` is the selected rule. `Target.runtime` contains the exact bytes you supplied. The theorem claims that the rule holds for those bytes. The two tactics expand the definitions and let Lean compute the answer.
-
-For a rule about [plain bytes](authoring.md#rules-about-plain-bytes) the first proof does not expand `Target.runtime`. It is a list with a term for each byte, and only the kernel walks through it.
+`Target` is a temporary module that Ethotype assembles for each proof. `Target.property` is the selected rule. `Target.runtime` contains the exact bytes you supplied. The theorem claims that the rule holds for those bytes. The two tactics expand the rule and let Lean compute the answer. The proof does not expand `Target.runtime`. It is a list with a term for each byte, and only the kernel walks through it.
 
 As long as you leave this file as it is, `prove` also tries the opposite claim. So it gives CHECKED for a contract that breaks the rule too, and `check` answers **FAIL**. If neither works, the question stays open. Then write a better proof into the file and run `prove` again. `prove` never overwrites the file.
 
@@ -76,5 +74,5 @@ If the contract has at least 512 bytes, the claim is false and `check` answers *
 Run `ethotype list DOMAIN` and `ethotype show DOMAIN/NAME` to inspect the rule and required inputs. A remote lookup needs IPFS. To work offline afterward, run `ethotype fetch DOMAIN/NAME --out reviewed`, enter `reviewed`, and use the local name from `ethotype list`. Compare its CID to the one you reviewed.
 
 - For scalar inputs, the first proof contains an evaluator and a theorem covering **all** input values in the declared order. Supply wallet values to `check` with `--input NAME=VALUE`. For chain inputs, give `check` the deployed address instead of a file. See the [Safe proof](../examples/safe/Proof.lean).
-- Properties with additional code inputs need [composition](authoring.md#compose-proofs). The local command produces a single standalone proof.
+- Properties with additional code inputs need [composition](authoring.md#compose-proofs). `prove` makes proofs without premises. The lower-level `ethotype lean-export` also makes the others.
 - To publish later, follow the [publisher instructions](authoring.md#prove-and-verify). The publication command compiles your trusted source again. The lower-level `ethotype lean-export` writes uncompressed evidence for `ethotype lean-check`. Use `ethotype prove` for files intended for `ethotype check`.

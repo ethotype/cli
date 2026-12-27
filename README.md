@@ -58,4 +58,4 @@ Then [write a proof for a real contract](docs/local-proofs.md), [define your own
 
 ## License
 
-Ethotype is free software under the [GNU AGPL](LICENSE), version 3 or later. The exported models include definitions from Lean, which has [its own license](npm/licenses/lean.txt). The example Solidity contracts are CC0.
+Ethotype is free software under the [GNU AGPL](LICENSE), version 3 or later. The program installs Lean, which has [its own license](npm/licenses/lean.txt). The example Solidity contracts are CC0.

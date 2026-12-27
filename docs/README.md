@@ -8,6 +8,7 @@
 - [Verify a certificate against deployed bytecode](ipfs.md)
 - [Prepare a check for offline use](runtime.md)
 - [Review the model and its assumptions](assumptions.md)
+- [Read the formats and write your own checker](format.md)
 - [Read what publishers say against a model](notices.md)
 
 ## Contract developers

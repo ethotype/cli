@@ -43,9 +43,8 @@ Use the short name here. The full name `winterlock.app/right-to-exit` asks the d
 | `statement.txt` | Readable rendering saved at download time. Use `ethotype show` to regenerate the expression from the checked data. |
 | `property.cbor` | The exact property block linking the predicate to its model. |
 | `predicate.expr` | The portable Lean expression table, including input declarations. |
-| `definitions.ndjson` | The model's exported declarations in decompressed form. |
-| `model.zlib` | The same declarations as published, if the model isn't part of the installation. |
-| `model.cbor`, `part-00.zlib`, … | The list of the parts and the parts themselves, if the model has [several parts](ipfs.md#models-in-several-parts). |
+| `model.cbor`, `part-00.zlib`, … | The [model](format.md#models) as published: the list of its parts, and the parts if it has any. |
+| `definitions.ndjson` | The model's declarations in decompressed form. It is empty for a model without parts. |
 
 Ethotype checks that the expression and model produce the recorded CID, compares the descriptor byte for byte and validates the export. It never runs code from the saved directory or trusts the text preview as evidence.
 

@@ -11,22 +11,23 @@ The demo succeeds when Lean establishes both results. A failed proof check would
 
 ## Inspect the question
 
-The [Lean rule](../wallet-rules/RightToExit.lean) asks whether the owner can change implementations within 172,800 seconds. [RightToExit.expr](RightToExit.expr) is its 194-byte expression table. The verifier derives the property CID from this table and the installed model, then compares it to the pinned CID.
+The [Lean rule](../wallet-rules/RightToExit.lean) asks whether the owner can change implementations within 172,800 seconds. [RightToExit.expr](RightToExit.expr) is its 193-byte expression table, and [Exit.zlib](Exit.zlib) holds the definitions that it uses, the [model](../../docs/format.md#models). The verifier derives the property CID from these two files, then compares it to the pinned CID.
 
 ```text
-bafyreihn6pygvmsokc3ichamy6bw4lxsj5ze6oe7o5v4k6pucovinhfw6q
+bafyreifilrapaqri6nptdchanu2igjanrax3tpmpjmrbeaudpgkvpge44y
 ```
 
-[ImmediateExit](../../tests/contracts/src/Exit.sol) accepts a new implementation directly from the owner. VendorVeto requires prior approval. [The counterexample](../../tests/contracts/Exit.lean) starts with no approval and a silent vendor.
+[ImmediateExit](../../tests/contracts/src/Exit.sol) accepts a new implementation directly from the owner. VendorVeto requires prior approval. [The counterexample](../../tests/contracts/Controllers.lean) starts with no approval and a silent vendor.
 
 ## Inspect the evidence
 
-Each file is a compressed proof block. The example uses runtime hex from [tests/contracts/runtime](../../tests/contracts/runtime/). The installed checker reads data from the proof blocks. It never compiles code supplied inside a block.
+Each file is a compressed block. The example uses runtime hex from [tests/contracts/runtime](../../tests/contracts/runtime/). The installed checker reads data from the proof blocks. It never compiles code supplied inside a block.
 
-| File | Compressed bytes | Proof CID |
+| File | Compressed bytes | CID |
 | --- | ---: | --- |
-| ImmediateExit.zlib | 14,390 | `bafkreifvesw3t73hdm4tkrx4todjnmqi46qcujxhcv3bqa7okziqgqwb5m` |
-| VendorVeto.zlib | 11,712 | `bafkreibn7xtbmjlxexa5pkdrv6l6z2kq5keihwa7yaom2g6num6k645zhu` |
+| ImmediateExit.zlib, a proof | 15,703 | `bafkreiaczgmuwdbw5jqqpbkpy7qtub7u2x2rjdojgqvrhxe752nbwjlpkm` |
+| VendorVeto.zlib, a proof | 13,192 | `bafkreigy3im22bjrv2nkdde5nuy33lv4c4rkm7xg2xkfwxyxrmwq2gkn24` |
+| Exit.zlib, the one part of the model | 33,500 | `bafkreihba6ysbxi5r4p42npniqjsgnkr55hzx72j2d4af5gqfwboymhbqy` |
 
 ## Reproduce from source
 

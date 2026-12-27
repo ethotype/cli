@@ -52,6 +52,6 @@ Position 0 means the current proof's target. In the [final theorem](Link.lean), 
 | Restore the original code | PASS |
 | Replace the shared proof with invalid evidence | UNKNOWN |
 
-In one private run the six compressed proof blocks totaled 7,966 bytes. The fresh wallet received 16,188 bytes over Bitswap, including properties and discovery data. This excludes the installed checker and the RPC reads.
+In one private run the six compressed proof blocks totaled 9,179 bytes. The fresh wallet received 19,332 bytes over Bitswap, including properties and discovery data. This excludes the installed checker and the RPC reads.
 
 The fixture actually routes calls through slot 1. This rule vets the two listed handlers in a small model of attempted payments. The [proxy example](../composition/) includes a claim about routing.

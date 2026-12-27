@@ -13,7 +13,7 @@ publisher says where the proofs are, so read it once.
 ethotype list winterlock.app
 account=0x4f29aA4c299e17176b48c41D67ee97aE673d29bC
 implementation=0x41675C099F32341bf84BFc5382aF534df5C7461a
-property=bafyreibocet3dtdsefd2hef4mnk5gxeqsc6x4e4mydx5c5mgfbmxgy6tcq
+property=bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue
 ethotype check "$property" "$account" --input implementation="$implementation"
 ```
 

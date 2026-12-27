@@ -14,8 +14,8 @@ So a publisher can say this in a list of notices. A check reads the lists and an
 ```console
 $ ethotype show right-to-exit
 …
-Property     bafyreihn6pygvmsokc3ichamy6bw4lxsj5ze6oe7o5v4k6pucovinhfw6q
-Definitions  bafyreidg257xfurz6qecq4x37opxzkkykprkee7xjdqx4gvtgsx34hpi7e
+Property     bafyreifilrapaqri6nptdchanu2igjanrax3tpmpjmrbeaudpgkvpge44y
+Definitions  bafyreih67t7vrlodcmr5ahezqavrtmfj6alrgeyett7ag3nw37bikagtiu
 Notice       winterlock.app: The model is known to be wrong. SSTORE refunds are wrong.
 ```
 
@@ -23,13 +23,13 @@ A check first works as always: it finds a proof and Lean checks it. Only if Lean
 
 ```console
 $ ethotype check right-to-exit runtime.hex
-UNKNOWN source=runtime Lean accepted a proof, but its verdict does not count, because a notice speaks against the model of this rule. winterlock.app: The model is known to be wrong. SSTORE refunds are wrong. To let the verdict count anyway, add --accept-model bafyreidg257xfurz6qecq4x37opxzkkykprkee7xjdqx4gvtgsx34hpi7e
+UNKNOWN source=runtime Lean accepted a proof, but its verdict does not count, because a notice speaks against the model of this rule. winterlock.app: The model is known to be wrong. SSTORE refunds are wrong. To let the verdict count anyway, add --accept-model bafyreih67t7vrlodcmr5ahezqavrtmfj6alrgeyett7ag3nw37bikagtiu
 ```
 
 The answer does not say whether Lean found PASS or FAIL. With `--json` the result has the same reason and these fields:
 
 ```json
-{"model":"bafyreidg25…","notices":[{"applies":true,"kind":"wrong","reason":"SSTORE refunds are wrong.","source":"winterlock.app"}],"reason":"Lean accepted a proof, but …","verdict":"UNKNOWN"}
+{"model":"bafyreih67t…","notices":[{"applies":true,"kind":"wrong","reason":"SSTORE refunds are wrong.","source":"winterlock.app"}],"reason":"Lean accepted a proof, but …","verdict":"UNKNOWN"}
 ```
 
 | Field | Meaning |
@@ -39,14 +39,14 @@ The answer does not say whether Lean found PASS or FAIL. With `--json` the resul
 | `accepted_model` | The model, if a notice speaks against the check and you accepted the model. Then the verdict stands. |
 | `unread_notice_lists` | The sources whose list could not be read, each with `copy_age` in seconds if an older copy was used. It is `null` if nobody knows the age of the copy. |
 
-A result without notices and with every list read has none of these fields, and is the result of earlier versions.
+A result without notices and with every list read has none of these fields.
 
 A notice that does not speak against this check changes nothing in the answer. It is still shown: on stderr for a line, in `notices` for JSON, and as a row of the answer on a terminal. A check of a whole catalog says it once, not for each rule.
 
 ```console
 $ ethotype check right-to-exit runtime.hex
 Notice from winterlock.app: The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM. It does not speak against this check.
-PASS source=runtime proof=bafkreifvesw3t73hdm4tkrx4todjnmqi46qcujxhcv3bqa7okziqgqwb5m runtime_sha256=eabc7a70…
+PASS source=runtime proof=bafkreiaczgmuwdbw5jqqpbkpy7qtub7u2x2rjdojgqvrhxe752nbwjlpkm runtime_sha256=eabc7a70…
 ```
 
 ## When a notice speaks against a check
@@ -69,9 +69,9 @@ A notice of a kind that this version does not know, or with fields that it canno
 Read the notice. If you still want the verdict, name the model with its exact CID:
 
 ```console
-$ ethotype check right-to-exit runtime.hex --accept-model bafyreidg257xfurz6qecq4x37opxzkkykprkee7xjdqx4gvtgsx34hpi7e
+$ ethotype check right-to-exit runtime.hex --accept-model bafyreih67t7vrlodcmr5ahezqavrtmfj6alrgeyett7ag3nw37bikagtiu
 Notice from winterlock.app: The model is known to be wrong. SSTORE refunds are wrong. You accept the model with --accept-model, so the verdict stands.
-PASS source=runtime proof=bafkreifvesw3t7… runtime_sha256=eabc7a70… accepted_model=bafyreidg257xfurz6qecq4x37opxzkkykprkee7xjdqx4gvtgsx34hpi7e
+PASS source=runtime proof=bafkreiaczgmuw… runtime_sha256=eabc7a70… accepted_model=bafyreih67t7vrlodcmr5ahezqavrtmfj6alrgeyett7ag3nw37bikagtiu
 ```
 
 The line of a verdict that stands against a notice ends with `accepted_model=`, so a script can tell it from a verdict that nobody questions. The option accepts one model. Repeat it for a catalog with rules on several models. A CID of another model changes nothing, and a value that is no model CID is a wrong command line. There is no way to accept all models at once.
@@ -144,14 +144,14 @@ Write the notices in a TOML file, one table for each.
 
 ```toml
 [[notices]]
-model = "bafyreidg257xfurz6qecq4x37opxzkkykprkee7xjdqx4gvtgsx34hpi7e"
+model = "bafyreih67t7vrlodcmr5ahezqavrtmfj6alrgeyett7ag3nw37bikagtiu"
 kind = "covers"
 chain = 1
 until = 1800921600
 reason = "Amsterdam changes the EVM."
 
 [[notices]]
-model = "bafyreidg257xfurz6qecq4x37opxzkkykprkee7xjdqx4gvtgsx34hpi7e"
+model = "bafyreih67t7vrlodcmr5ahezqavrtmfj6alrgeyett7ag3nw37bikagtiu"
 kind = "wrong"
 reason = "SSTORE refunds are wrong."
 ```
@@ -160,11 +160,11 @@ reason = "SSTORE refunds are wrong."
 
 ```console
 $ ethotype publish notices notices.toml --domain example.org
-bafyreidg25…  The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.
-bafyreidg25…  The model is known to be wrong. SSTORE refunds are wrong.
-list of notices bafkreiaenxhkyaqqnvkb6lgl7h3nefcm26hlbebo6q3pjj4sevmari53dq (241 bytes)
-_dnslink.notices.pcc.example.org. IN TXT "dnslink=/ipfs/bafkreiaenxhkyaqqnvkb6lgl7h3nefcm26hlbebo6q3pjj4sevmari53dq"
-bafkreiaenxhkyaqqnvkb6lgl7h3nefcm26hlbebo6q3pjj4sevmari53dq
+bafyreih67t…  The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.
+bafyreih67t…  The model is known to be wrong. SSTORE refunds are wrong.
+list of notices bafkreigbyqlfb4pqxslcgounihphe5amc2rtbu6ksyhpoellqyinyahkoa (241 bytes)
+_dnslink.notices.pcc.example.org. IN TXT "dnslink=/ipfs/bafkreigbyqlfb4pqxslcgounihphe5amc2rtbu6ksyhpoellqyinyahkoa"
+bafkreigbyqlfb4pqxslcgounihphe5amc2rtbu6ksyhpoellqyinyahkoa
 ```
 
 The command checks that each CID names a model, pins the list and prints its CID on stdout. With `--domain` it prints the record on stderr. It changes no domain. Only the owner of the domain can set the record, and the zone must be signed.
@@ -175,16 +175,7 @@ Readers see a change after a day at the latest, if nobody blocks their lookup.
 
 ## Format
 
-A list is a raw IPFS block of canonical JSON, up to 32 KiB, like a [catalog](catalogs.md#format-and-trust):
-
-```json
-{"format":"pcc-notices-v1","models":{"bafyreidg257xfurz6qecq4x37opxzkkykprkee7xjdqx4gvtgsx34hpi7e":[{"chain":1,"kind":"covers","reason":"Amsterdam changes the EVM.","until":1800921600},{"kind":"wrong","reason":"SSTORE refunds are wrong."}]}}
-```
-
-- `models` maps up to 64 DAG-CBOR model CIDs to 1–8 notices each. It can be empty.
-- `kind` is a name of up to 32 lowercase letters, digits and single hyphens. `reason` is 1–160 characters on one line without control or invisible characters. `chain` is a positive integer and `until` a Unix time before the year 10000, both below 2^64.
-- A `wrong` notice has exactly `kind` and `reason`. A `covers` notice has exactly `chain`, `kind`, `reason` and `until`.
-- Sort keys in ASCII order, omit whitespace, escape everything outside ASCII and write numbers as integers. A block that is not the canonical form of what it says is no list.
+A list is a raw IPFS block of canonical JSON, up to 32 KiB, like a catalog. [The format](format.md#notices-about-models) describes it byte for byte. It has notices about up to 64 models, 1 to 8 for each, or none at all.
 
 A later version can add kinds and fields. A notice that this version cannot read as `wrong` or `covers` stays in the list, counts against its model and never shows its text. A block that is no list at all is treated like a lookup that failed.
 

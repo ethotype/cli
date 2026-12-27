@@ -17,7 +17,7 @@ Run from the repository root. Ethotype retrieves the [published property and pro
 
 ```sh
 ethotype list winterlock.app
-rule=bafyreiddu5gcmptojfjfimwjbwcabpfbj3emgmebdpggorybwvvbzidv64
+rule=bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a
 ethotype check "$rule" tests/contracts/runtime/PhoneFirst.hex
 ethotype check "$rule" tests/contracts/runtime/Backdoor.hex
 ```
