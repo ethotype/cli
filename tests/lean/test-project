@@ -13,6 +13,7 @@ the text of its model than in its project is refused.
 Nothing here needs a package. tests/full-model does the same with a model of the EVM.
 """
 from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
-from formats import DAG, cid, model_block, proof_about, property_block, unpack  # noqa: E402
+from formats import DAG, canonical, cid, model_block, proof_about, property_block, root_block, unpack  # noqa: E402
 from names import Names, record  # noqa: E402
 from projects import ETHOTYPE, NOWHERE, Project  # noqa: E402
 
@@ -158,6 +159,7 @@ def author(work, home):
             (("bounded", "token.hex", "--input", "most=7"), "PASS", 0), (("bounded", "token.hex", "--input", "most=6"), "FAIL", 1),
             (("bounded", "empty.hex", "--input", "most=5"), "PASS", 0), (("bounded", "empty.hex", "--input", "most=9"), "UNKNOWN", 2)]:
         assert project.run("check", *args, status=status).stdout.startswith(answer), (args, answer)
+    here(project, note)
     # Another proof is compiled alone, and another rule changes nothing for the others.
     project.write({"Values.lean": AUTHOR["Values.lean"].replace("7 ≤ most", "6 < most") + "  exact Iff.rfl\n"})
     changed = project.run("build")
@@ -168,6 +170,30 @@ def author(work, home):
     new = {(proof["contract"], proof["rule"]): proof["proof"] for proof in project.note()["proofs"]}
     assert {key for key in new if new[key] != proofs[key]["proof"]} == {("token", "bounded"), ("token", "limited")}
     return project
+
+
+def here(project, note):
+    """A root that was built here and that nobody else has. Its notices are read here too."""
+    blocks = project.folder / ".ethotype/blocks"
+    listed = canonical({"format": "pcc-notices-v1", "models": {note["model"]: [{"kind": "wrong", "reason": "A test."}]}})
+    warned = root_block(rules=json.loads((blocks / note["root"]).read_bytes())["rules"], notices=cid(listed))
+    for block in (listed, warned):
+        (blocks / cid(block)).write_bytes(block)
+
+    def check(root, status):
+        reader = copy(project)
+        reader.env = dict(project.env, ETHOTYPE_NOTICES=root, ETHOTYPE_GATEWAYS="none")
+        return reader.run("check", f"{root}/counted", "token.hex", status=status)
+
+    said = check(note["root"], 0)
+    assert said.stdout.startswith("PASS ") and "otice" not in said.stderr, said
+    assert f"{cid(warned)}: The model is known to be wrong. A test." in check(cid(warned), 2).stdout
+    # A block counts only if it has its CID.
+    (blocks / cid(listed)).write_bytes(listed.replace(b"wrong", b"right"))
+    said = check(cid(warned), 0)
+    assert said.stdout.startswith("PASS ") and f"The list of notices of {cid(warned)} could not be read." in said.stderr, said
+    for block in (listed, warned):
+        (blocks / cid(block)).unlink()
 
 
 def published(work, project):

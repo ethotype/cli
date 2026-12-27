@@ -52,7 +52,7 @@ pub trait World {
 
     /// A block that the project in this directory has built, or a published one.
     fn get(&self, key: &str, limit: usize) -> Result<Vec<u8>> {
-        project::block(key, limit).map_or_else(|| ipfs::get(key, limit), Ok)
+        project::get(key, limit)
     }
 
     /// Fail early if there is no node to publish with.

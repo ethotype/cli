@@ -14,10 +14,10 @@ use crate::{
     domains::{self, Record},
     error::Result,
     ethereum::Snapshot,
-    http, identity, invalid, ipfs, json,
+    http, identity, invalid, json,
     lean::modules::lock_within,
     models::Rule,
-    need, root, sys,
+    need, project, root, sys,
     uint::U256,
     world::World,
 };
@@ -379,12 +379,13 @@ pub fn read(
     Answer { at, said }
 }
 
-/// Ask a source beside everything else that the command does. The answer comes later, or never.
+/// Ask a source beside everything else that the command does. The answer comes later, or never. The project in this
+/// directory has the blocks of a root that was built here, and nobody else has them before they are published.
 pub fn ask(source: &Source) -> Receiver<Answer> {
     let (send, receive) = mpsc::channel();
     let source = source.clone();
     let work = move || {
-        let read = || read(&source, &domains::soon, &ipfs::get, &sys::now);
+        let read = || read(&source, &domains::soon, &project::get, &sys::now);
         let bug = |_| Answer { at: sys::now(), said: Err(invalid!("The lookup ended with a bug in Ethotype")) };
         let _ = send.send(catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(bug));
     };

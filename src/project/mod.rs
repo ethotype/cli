@@ -138,6 +138,11 @@ pub fn block(key: &str, limit: usize) -> Option<Vec<u8>> {
     Store::new(Path::new(HERE)).block(key, limit)
 }
 
+/// Such a block, or a published one.
+pub fn get(key: &str, limit: usize) -> Result<Vec<u8>> {
+    block(key, limit).map_or_else(|| ipfs::get(key, limit), Ok)
+}
+
 /// The CID of the names for a rule of the last build. Whoever wrote the note, ethotype show finds out whether they fit.
 pub fn names(key: &str) -> Option<String> {
     let note = Note::parse(&Store::new(Path::new(HERE)).note()?)?;
