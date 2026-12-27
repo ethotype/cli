@@ -3,15 +3,15 @@ from contextlib import contextmanager, ExitStack
 import json
 import os
 from pathlib import Path
-import re
 import secrets
 import shutil
 import subprocess
 import tempfile
+from threading import Lock
 import time
 from unittest import SkipTest
 
-from formats import DAG, Link, ROOT, cid, dag_cbor, undag, valid
+from formats import DAG, ROOT, cid, document_block, proof_row, undag, unpack
 
 HOME = Path.home()
 PATH = os.pathsep.join([os.environ["PATH"], str(HOME / ".foundry/bin"), str(HOME / ".elan/bin")])
@@ -25,6 +25,29 @@ def run(*args, env, cwd=None, timeout=30, data=None):
     if p.returncode:
         raise RuntimeError(f"{args} failed ({p.returncode}): {p.stderr.decode(errors='replace')}")
     return p.stdout.decode().strip()
+
+
+class Node(dict):
+    """The environment of somebody who has a node. Everybody in a network hears of each document that one of them
+    publishes, and looks for proofs in all of them. Before that nobody has a place to look."""
+
+    # Some flows publish several projects at once.
+    lock = Lock()
+
+    def __init__(self, **settings):
+        super().__init__(settings, ETHOTYPE_INDEXES="none")
+        self.network, self.documents = [self], []
+
+    def says(self, *documents):
+        """From now on these are the documents of this node, by their CIDs."""
+        self.documents = list(dict.fromkeys(documents))
+        for node in self.network:
+            node["ETHOTYPE_INDEXES"] = ",".join(key for other in self.network for key in other.documents) or "none"
+
+    def publishes(self, document):
+        """One more document."""
+        with self.lock:
+            self.says(*self.documents, document)
 
 
 @contextmanager
@@ -57,7 +80,7 @@ def node(key):
         repo = Path(home) / "repo"
         # Everybody uses the Lean of this machine.
         # Nobody asks a real domain for notices about models. A flow about notices names its own sources.
-        env = dict(PATH=PATH, HOME=home, IPFS_PATH=str(repo), LIBP2P_FORCE_PNET="1", LIBP2P_TCP_MUX="false",
+        env = Node(PATH=PATH, HOME=home, IPFS_PATH=str(repo), LIBP2P_FORCE_PNET="1", LIBP2P_TCP_MUX="false",
                    ELAN_HOME=os.environ.get("ELAN_HOME", str(HOME / ".elan")),
                    XDG_DATA_HOME=os.environ.get("XDG_DATA_HOME", str(HOME / ".local/share")),
                    ETHOTYPE_NOTICES="none")
@@ -76,7 +99,7 @@ def node(key):
 
 
 @contextmanager
-def swarm(publishers=1, *, indexes=True):
+def swarm(publishers=1):
     # Independent identities and blockstores. Only the ephemeral network secret is common.
     key = "/key/swarm/psk/1.0.0/\n/base16/\n" + secrets.token_hex(32) + "\n"
     with ExitStack() as stack:
@@ -85,13 +108,8 @@ def swarm(publishers=1, *, indexes=True):
         for n, env in enumerate(nodes):
             for peer in peers[:n]:
                 run("ipfs", "swarm", "connect", peer["Addresses"][0], env=env)
-        if indexes:
-            # Exchange only the stable public names, before any proof exists.
-            for env in nodes[:-1]:
-                env["ETHOTYPE_PUBLISH_INDEX"] = run(ETHOTYPE, "init", "--index", env=env, cwd=env["HOME"])
-            names = ",".join(env["ETHOTYPE_PUBLISH_INDEX"] for env in nodes[:-1])
-            for env in nodes:
-                env["ETHOTYPE_INDEXES"] = names
+        for env in nodes:
+            env.network = nodes
         yield tuple(nodes)
 
 
@@ -114,30 +132,35 @@ def get(env, key):
     return subprocess.check_output(["ipfs", "block", "get", key], env=env, timeout=45)
 
 
-def index_of(env, name):
-    return run("ipfs", "name", "resolve", "--nocache", name, env=env).removeprefix("/ipfs/")
+def announce(env, rule, digest, proof):
+    """Let the documents of this node name this proof for the question and no other one, also if it does not belong there.
+    What they copy from its head is right, so that this is no reason to refuse it."""
+    def about(row):
+        return row["rule"] == rule and row["contract"].hex() == digest
+
+    documents = []
+    for key in env.documents:
+        lists = undag(get(env, key))
+        if any(map(about, lists.get("proofs", []))):
+            lists["proofs"] = [row for row in lists["proofs"] if not about(row)]
+            key = put_document(env, **lists)
+        documents.append(key)
+    head = unpack(get(env, proof)).split(b"\n")[0].decode().split(" ")
+    row = proof_row(rule, digest, proof, head[1], head[5] if head[5] != "-" else None)
+    env.says(*documents, put_document(env, proofs=[row]))
 
 
-def announce(env, prop, digest, proof):
-    """List any proof in the index of this node, also one that does not belong there."""
-    name = env["ETHOTYPE_PUBLISH_INDEX"]
-    index = undag(get(env, index_of(env, name)))
-    index["proofs"].setdefault(prop, {})[digest] = Link(proof)
-    block = dag_cbor(index)
-    root = put(env, block, "dag-cbor")
-    if root != cid(block, DAG):
+def put_document(env, format=None, **lists):
+    """Publish a document with these lists, as somebody would who has another program."""
+    block = document_block(**lists)
+    key = put(env, block, "dag-cbor")
+    if key != cid(block, DAG):
         raise RuntimeError("Kubo returned an unexpected CID")
-    label = re.search(rf"^{name}\s+(\S+)", run("ipfs", "key", "ls", "-l", env=env), re.M)[1]
-    run("ipfs", "name", "publish", f"--key={label}", "--ttl=1m", f"/ipfs/{root}", env=env)
+    return key
 
 
-def discover(env, prop, digest):
-    """All proofs that this node can find for the property and the runtime with this SHA-256."""
-    found = []
-    for name in env["ETHOTYPE_INDEXES"].split(","):
-        done = subprocess.run(["ipfs", "resolve", f"/ipfs/{index_of(env, name)}/proofs/{prop}/{digest}"],
-                              env=env, capture_output=True, text=True, timeout=30)
-        key = done.stdout.strip().removeprefix("/ipfs/")
-        if done.returncode == 0 and valid(key):
-            found.append(key)
-    return found
+def discover(env, rule, digest):
+    """All proofs that this node can find for the rule and the runtime with this SHA-256."""
+    documents = [undag(get(env, key)) for key in env["ETHOTYPE_INDEXES"].split(",")]
+    return [row["proof"] for document in documents for row in document.get("proofs", [])
+            if row["rule"] == rule and row["contract"].hex() == digest]

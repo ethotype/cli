@@ -10,7 +10,7 @@ from local import run
 
 
 def publish_rule(community, hours="48", domain=None, label="exit"):
-    """The wallet's rule, on the model of the exit rules. Returns its CID and that of the root."""
+    """The wallet's rule, on the model of the exit rules. Returns its CID and that of the document."""
     folder, author = ROOT / "examples/wallet-rules", Project(community)
     source = (folder / "RightToExit.lean").read_text(encoding="utf-8")
     if hours == "0":
@@ -75,7 +75,7 @@ def exercise(hours):
         for role, env in zip(("community", "developer", "wallet"), nodes):
             print(role, run("ipfs", "id", "--format=<id>", env=env))
         prop, snapshot = publish_rule(lab.community, hours)
-        print(f"Root {snapshot}")
+        print(f"Document {snapshot}")
         print(f"Property {prop} ({size(lab.community, prop)} bytes)", flush=True)
 
         block = rpc(lab.url, "eth_blockNumber")

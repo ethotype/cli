@@ -51,18 +51,19 @@ def unpack(block):
 
 
 def dag_cbor(value):
-    """Canonical DAG-CBOR for the kinds of values that Ethotype publishes. Its numbers are whole and not negative."""
+    """Canonical DAG-CBOR for the six kinds of values that Ethotype publishes."""
     def head(major, n):
         if n < 24:
             return bytes([major << 5 | n])
-        code = next(code for code in range(4) if n < 1 << (8 << code))
-        return bytes([major << 5 | 24 + code]) + n.to_bytes(1 << code, "big")
+        size = next(size for size in range(4) if n < 1 << (8 << size))
+        return bytes([major << 5 | 24 + size]) + n.to_bytes(1 << size, "big")
 
+    if isinstance(value, Link):
+        return head(6, 42) + dag_cbor(b"\0" + binary(value))
     if isinstance(value, int):
         return head(0, value)
-    if isinstance(value, Link):
-        data = b"\0" + binary(value)
-        return head(6, 42) + head(2, len(data)) + data
+    if isinstance(value, bytes):
+        return head(2, len(value)) + value
     if isinstance(value, str):
         return head(3, len(value.encode())) + value.encode()
     if isinstance(value, list):
@@ -77,6 +78,8 @@ def undag(data):
         major, size, at = data[at] >> 5, data[at] & 31, at + 1
         if size > 23:
             size, at = int.from_bytes(data[at:at + (1 << size - 24)], "big"), at + (1 << size - 24)
+        if major == 0:
+            return size, at
         if major == 6:
             link, at = item(at)
             return Link("b" + b32encode(link[1:]).decode().lower().rstrip("=")), at
@@ -405,7 +408,35 @@ def statement(claim, rule, code, codes=0, values=0, test=None, premises=()):
     return body
 
 
-# Indexes, catalogs, roots and files
+# Documents
+
+def proof_row(rule, contract, proof, claim="PASS", library=None, code=None):
+    """One proof in a document. contract is the SHA-256 of the code in hex. code is the CID of the block with it."""
+    links = {"rule": rule, "proof": proof, "library": library, "code": code}
+    return {"contract": bytes.fromhex(contract), "claim": claim, **{name: Link(key) for name, key in links.items() if key}}
+
+
+def in_order(proofs):
+    return sorted(proofs, key=lambda row: (binary(row["rule"]), row["contract"], binary(row["proof"])))
+
+
+def document_block(**lists):
+    """The one block that a domain names. Each list has the rows as they are published. Their order comes from here, and
+    an empty list is left out."""
+    order = {"rules": lambda row: row["name"].encode(), "replaced": lambda row: row["old"].encode(),
+             "places": lambda row: (row["chain"].encode(), row["from"], binary(row["model"]) if "model" in row else b"")}
+    lists = {name: sorted(rows, key=order[name]) if name in order else rows for name, rows in lists.items() if rows}
+    if "proofs" in lists:
+        lists["proofs"] = in_order(lists["proofs"])
+    return dag_cbor({"format": "pcc-root-v2", **lists})
+
+
+def page_block(proofs):
+    """A block with older proofs, which a document links."""
+    return dag_cbor({"format": "pcc-page-v1", "proofs": in_order(proofs)})
+
+
+# Roots of version 0.3 with their lists, which are still read, and files
 
 def index_block(entries):
     """An index of proofs. entries are the CIDs of proofs by (CID of the rule, code of the contract)."""
@@ -421,8 +452,8 @@ def catalog_block(rules):
 
 
 def root_block(**types):
-    """The one block that a domain names. types are the CIDs of a catalog and of a list of notices, and a list of indexes
-    of proofs, under the names rules, notices and proofs."""
+    """The one block that a domain named in version 0.3. types are the CIDs of a catalog and of a list of notices, and a
+    list of indexes of proofs, under the names rules, notices and proofs."""
     return canonical({"format": "pcc-root-v1", **types})
 
 

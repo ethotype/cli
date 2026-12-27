@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from chain import rpc
-from flow import Project, cli, expect_proof, fetch, received, rules_of, runtime_digest, scenario
+from flow import Project, cli, expect_proof, fetch, received, rules_of, runtime_digest, scenario, size
 from formats import undag, unpack
 from local import get
 
@@ -44,8 +44,8 @@ def runs_foreign_code(code):
 def run_flow():
     with scenario() as lab:
         author = rules_of("own-model", lab.community)
-        prop, ref = author.rules()["own-code-only"], f"{author.note()['root']}/own-code-only"
-        assert json.loads(lab.wallet("list", author.note()["root"], "--json")) == {"own-code-only": prop}
+        prop, ref = author.rules()["own-code-only"], f"{author.note()['document']}/own-code-only"
+        assert json.loads(lab.wallet("list", author.note()["document"], "--json")) == {"own-code-only": prop}
         shown = lab.wallet("show", ref, "--print", "Opcodes.length")
         print(shown)
         assert "def Opcodes.length" in shown and prop in shown
@@ -64,18 +64,18 @@ def run_flow():
             (developer.folder / f"{name}.hex").write_text(code)
             assert developer.run("prove", "own-code-only", f"{name}.hex").startswith("CHECKED ")
         developer.publish()
-        verdicts = set()
+        verdicts, start = set(), received(lab.client)
         for name, code in codes.items():
             addr, runtime = lab.addresses[name], developer.folder / f"{name}.hex"
             verdict = "FAIL" if runs_foreign_code(bytes.fromhex(code)) else "PASS"
             verdicts.add(verdict)
             key = developer.proof("own-code-only", name.lower())
-            before = received(lab.client)
             result = lab.wallet("check", ref, addr, status=int(verdict == "FAIL"))
             expect_proof(result, verdict, block, key, runtime_digest(runtime), url=lab.url)
-            assert received(lab.client) > before
             print(name, result)
         assert verdicts == {"PASS", "FAIL"}
+        # The document of the developer brings both proofs at once.
+        assert received(lab.client) - start >= sum(size(lab.developer, proof["proof"]) for proof in developer.note()["proofs"])
 
         # A saved copy needs neither IPFS nor the author's source.
         saved = Path(lab.client["HOME"]) / "saved"
@@ -83,7 +83,7 @@ def run_flow():
         evidence = saved / "proof.zlib"
         evidence.write_bytes(fetch(lab.client, lab.reader, key))
         (saved / "code.hex").write_text(runtime.read_text())
-        offline = dict(lab.client, HOME=str(saved), IPFS_PATH=str(saved / "none"), ETHOTYPE_INDEXES="disabled",
+        offline = dict(lab.client, HOME=str(saved), IPFS_PATH=str(saved / "none"), ETHOTYPE_INDEXES="none",
                        ELAN_HOME=lab.client.get("ELAN_HOME", os.path.expanduser("~/.elan")))
         del offline["ETH_RPC_URL"]
         result = cli(offline, lab.reader, "check", "own-code-only", "code.hex", "--proof", "proof.zlib",

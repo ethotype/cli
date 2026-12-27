@@ -8,7 +8,7 @@ import zlib
 
 from chain import anvil, receipt_of, rpc
 from flow import cli, develop, expect_proof, received, rules_of
-from formats import proof_head, unpack
+from formats import unpack
 from local import announce, discover, get, put, run, swarm, wallet
 
 # Proxy delegates to slot 1. Both guards compare CALLER with slot 0, in opposite
@@ -174,9 +174,10 @@ def run_flow():
         check("A's proof advertised for unrestricted code", [target], owner, "UNKNOWN")
         # A provider can also rewrite the digest and size in the header. The
         # certificate body must still prove the claim for the observed bytes.
-        _, body = unpack(get(developer, proof_a)).split(b"\n", 1)
-        header = proof_head(bytes.fromhex(OPEN), "PASS").encode() + b"\n"
-        forged = put(developer, zlib.compress(header + body))
+        header, body = unpack(get(developer, proof_a)).split(b"\n", 1)
+        words = header.decode().split(" ")
+        words[3:5] = [str(len(bytes.fromhex(OPEN))), digest(OPEN)]
+        forged = put(developer, zlib.compress(" ".join(words).encode() + b"\n" + body))
         announce(developer, rules["guarded"], digest(OPEN), forged)
         if forged not in discover(client, rules["guarded"], digest(OPEN)):
             raise RuntimeError("Rewritten proof was not discoverable")

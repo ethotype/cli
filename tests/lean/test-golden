@@ -134,8 +134,8 @@ class Corpus:
         catalogs = {}
         for path in sorted((ROOT / "catalogs").glob("*.toml")):
             listed = tomllib.loads(path.read_text())
-            # A name such as ethotype.eth has notices about models and no rules.
-            if "notices" not in listed:
+            # A name such as ethotype.eth says which model describes a chain, and has no rules.
+            if "properties" in listed:
                 catalogs[path.stem] = {name: rule["cid"] for name, rule in listed["properties"].items()}
         # Lake builds examples/full-model, with a model of the EVM that is not here. tests/full-model has its CIDs.
         names = sorted({path.parent.name for path in EXAMPLES.glob("*/ethotype.toml")} - {"full-model", "wallet-rules"})
@@ -256,8 +256,9 @@ class Vectors:
         return cid(root)
 
     def list(self, item):
-        """An index leads to a proof or does not, a catalog is listed or is not, names show a rule or do not fit it, a
-        notice counts or does not, and a root leads to all of these or to nothing."""
+        """A document leads to rules and to proofs or to nothing, and names show a rule or do not fit it. The lists of
+        version 0.3 are read too: an index leads to a proof or does not, a catalog is listed or is not, a notice counts or
+        does not, and a root leads to all of these or to nothing."""
         name, entry = item
         key, good, checks = entry["cid"], entry["good"], self.corpus["checks"]
         last = checks["PASS"]["proofs"][-1]
@@ -296,6 +297,20 @@ class Vectors:
                     f'[properties]\njoined = {{ cid = "{rule}", source = "{key}" }}\n')
                 done = self.run("check", "joined", code, folder=f"root-{key}")
                 assert (done.stdout.split(" ")[0], done.returncode) == ("PASS", 0), (name, done)
+            return
+        if entry["kind"] in ("document", "page"):
+            lists, rule = undag(self.blocks[key]) if good else {}, checks["a premise"]["proofs"][-1]["rule"]
+            if entry["kind"] == "document":
+                done = self.run("list", key, "--json")
+                assert done.returncode == (0 if "rules" in lists else 2), (name, done)
+                assert good or "Invalid publisher document. " in done.stderr, (name, done)
+                assert not good or "rules" in lists or "publishes no rules" in done.stderr, (name, done)
+                assert not lists.get("rules") or len(json.loads(done.stdout)) == len(lists["rules"]), (name, done)
+            # Both kinds lead to proofs, and a document also by its pages.
+            pages = [undag(self.blocks[page]) for page in lists.get("older", [])]
+            leads = any(row["rule"] == rule for block in (lists, *pages) for row in block.get("proofs", []))
+            done = self.run("check", rule, code, ETHOTYPE_INDEXES=key)
+            assert (done.stdout.split(" ")[0], done.returncode) == (("PASS", 0) if leads else ("UNKNOWN", 2)), (name, done)
             return
         if entry["kind"] == "index":
             done = self.run("check", checks["a premise"]["proofs"][-1]["rule"], code, ETHOTYPE_INDEXES=key)

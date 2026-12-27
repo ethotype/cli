@@ -37,9 +37,9 @@ def develop(developer, rule, runtime):
 
 def negative_tests(developer, project):
     def state():
-        pins = run("ipfs", "pin", "ls", "--type=recursive", "-q", env=developer)
-        return sorted(pins.splitlines()), run("ipfs", "--offline", "name", "resolve",
-                                              developer["ETHOTYPE_PUBLISH_INDEX"], env=developer)
+        """What the node keeps, and every block that it has."""
+        return [sorted(run("ipfs", *args, env=developer).splitlines())
+                for args in (("pin", "ls", "--type=recursive", "-q"), ("refs", "local"))]
 
     original = state()
     for label, declaration in [
@@ -49,7 +49,7 @@ def negative_tests(developer, project):
         project.write(Proof=f"import Ethotype.SoleExitPermission_48h\nimport Ethotype.StrictExit\n{declaration}\n")
         out = project.run("build", status=2) + project.run("publish", status=2)
         if out or state() != original:
-            raise RuntimeError(f"Rejected {label} produced a CID, pin or publication")
+            raise RuntimeError(f"Rejected {label} produced a CID, a pin or a block")
         print(f"Rejected {label} without publication.")
 
 
@@ -61,7 +61,7 @@ def exercise(reader, project, negatives):
         address = deploy(url, project, "StrictExit", first, source="StrictExit.sol")
         runtime = project / "StrictExit.hex"
         prop, snapshot = publish_rule(community, label="sole-exit-permission-48h")
-        print(f"Root {snapshot}")
+        print(f"Document {snapshot}")
         work = develop(developer, f"{snapshot}/sole-exit-permission-48h", runtime)
         if negatives:
             negative_tests(developer, work)

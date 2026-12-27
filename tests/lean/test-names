@@ -1,23 +1,22 @@
 #!/usr/bin/env -S python3 -IB
 """Names for the definitions in a rule, which only change how `ethotype show` prints it.
 
-Two authors write the same rules with other names for everything. The rules, the proofs and the index have the same
-CIDs, and only the catalogs differ. A check says the same with these names, with names that are gone and with names
-for another rule, and it never asks for them. `show` prints the rule without names then, and says why in one line.
+Two authors write the same rules with other names for everything. The rules and the proofs have the same
+CIDs, and only the names in the documents differ. A check says the same with these names, with names that are gone and
+with names for another rule, and it never asks for them. `show` prints the rule without names then, and says why in one line.
 Whoever proves the rule can use the names in Lean.
 
 What a block of names cannot say is in the vectors of docs/format.md. Here are the limits, and a rule that has a
 small table and would fill any screen with everything written out.
 """
 from concurrent.futures import ThreadPoolExecutor
-import json
 from pathlib import Path
 import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from checker import BYTES, c, fun, main  # noqa: E402
-from formats import DAG, NamedTable, Table, canonical, cid, names_block, valid  # noqa: E402
+from formats import DAG, Link, NamedTable, Table, cid, document_block, names_block, undag, valid  # noqa: E402
 from projects import NOWHERE, Project  # noqa: E402
 
 FORM = """
@@ -100,19 +99,23 @@ def authors(work):
     return [Project(work / name, files, work / "home") for name, files in (("one", first), ("two", second))]
 
 
-def changed(store, root, names):
-    """The same root with other names for the rule orders in its catalog, or without any."""
-    root = json.loads((store / root).read_bytes())
-    data = json.loads((store / root["rules"]).read_bytes())
-    fields = data["properties"]["orders"]
-    fields.pop("names")
+def lists(folder, document):
+    """What a document in this folder says, by the names of its lists."""
+    lists = undag((folder / document).read_bytes())
+    del lists["format"]
+    return lists
+
+
+def changed(store, document, names):
+    """The same document with other names for its rule orders, or without any."""
+    said = lists(store, document)
+    row, = (row for row in said["rules"] if row["name"] == "orders")
+    del row["names"]
     if names is not None:
-        fields["names"] = names
-    data = canonical(data)
-    root = canonical({**root, "rules": cid(data)})
-    for block in (data, root):
-        (store / cid(block)).write_bytes(block)
-    return cid(root)
+        row["names"] = Link(names)
+    data = document_block(**said)
+    (store / cid(data, DAG)).write_bytes(data)
+    return cid(data, DAG)
 
 
 def a_name_changes_no_cid(work):
@@ -121,13 +124,19 @@ def a_name_changes_no_cid(work):
     assert "def usual : Bounds :=\nBounds.mk 1 24576" in said, said
     two.run("build")
     first, second = one.note(), two.note()
-    for part in ("properties", "index"):
-        assert first[part] == second[part], (part, first, second)
+    assert first["properties"] == second["properties"], (first, second)
+
+    def nameless(project):
+        """The rules and the proofs in the document of a build, without the names."""
+        said = lists(project.folder / ".ethotype/blocks", project.note()["document"])
+        return [{name: value for name, value in row.items() if name != "names"} for row in said["rules"]], said["proofs"]
+
+    assert nameless(one) == nameless(two), (nameless(one), nameless(two))
     proofs = [[(proof["rule"], proof["proof"], proof["claim"]) for proof in note["proofs"]] for note in (first, second)]
     assert proofs[0] == proofs[1] and len(proofs[0]) == 2, proofs
     # A rule that says everything itself has no names.
     assert set(first["names"]) == {"orders"} and set(second["names"]) == {"orders", "small"}
-    assert first["names"]["orders"] != second["names"]["orders"] and first["root"] != second["root"]
+    assert first["names"]["orders"] != second["names"]["orders"] and first["document"] != second["document"]
     shown = two.run("show", "orders").stdout
     assert "Kind.more : (Item : Type) → (head : Item) → Kind Item → Kind Item" in shown, shown
     # Another build has them too, without another look at the rule.
@@ -139,13 +148,13 @@ def a_name_changes_no_cid(work):
 def nothing_but_show_reads_them(work, author):
     store, note = work / "store", author.note()
     said, sent = author.publish(store)
-    root, names, key = said.stdout.strip(), note["names"]["orders"], note["properties"]["orders"]
-    assert "1 file of names for show" in said.stderr and sent.index(names) < sent.index(root), (said, sent)
+    document, names, key = said.stdout.strip(), note["names"]["orders"], note["properties"]["orders"]
+    assert "1 file of names for show" in said.stderr and sent.index(names) < sent.index(document), (said, sent)
     fits = (store / names).read_bytes()
     foreign = names_block(("l", "text", BYTES, c("True")))
     (store / cid(foreign)).write_bytes(foreign)
-    gone, plain = cid(b"nothing has this block"), changed(store, root, None)
-    lost, wrong = changed(store, root, gone), changed(store, root, cid(foreign))
+    gone, plain = cid(b"nothing has this block"), changed(store, document, None)
+    lost, wrong = changed(store, document, gone), changed(store, document, cid(foreign))
     (work / "wallets").mkdir()
 
     def wallet(item):
@@ -158,7 +167,7 @@ def nothing_but_show_reads_them(work, author):
 
     with ThreadPoolExecutor(2) as pool:
         found = dict(zip(("named", "plain", "lost", "wrong"), pool.map(wallet, (
-            ("named", root), ("plain", plain), ("lost", lost), ("wrong", wrong)))))
+            ("named", document), ("plain", plain), ("lost", lost), ("wrong", wrong)))))
     text = {label: show.stdout.split("bytecode.\n\n")[1] for label, (_, show) in found.items()}
     assert text["named"].startswith(SHOWN) and "-- Order is the type Rule.t" in text["named"], text["named"]
     assert "Order.next : (value : Type) → (first : value) → (rest : Order value) → Order value" in text["named"]
@@ -172,17 +181,17 @@ def nothing_but_show_reads_them(work, author):
         assert check.stdout == found["plain"][0].stdout and check.stderr == found["plain"][0].stderr, (label, check)
         assert f"Property     {key}\n" in show.stdout
     assert (store / names).read_bytes() == fits
-    return store, root, plain
+    return store, document, plain
 
 
-def a_theorem_uses_them(work, author, store, root):
+def a_theorem_uses_them(work, author, store, document):
     note = author.note()
     key, names = note["properties"]["orders"], note["names"]["orders"]
     prover = Project(work / "prover", {"mine.hex": "600160"}, work / "home-prover", ETHOTYPE_BLOCKS=str(store),
                      ETHOTYPE_GATEWAYS="none", **NOWHERE)
-    prover.run("init", f"{root}/orders")
+    prover.run("init", f"{document}/orders")
     form = (prover.folder / "ethotype.toml").read_text()
-    assert form == f'[properties]\norders = {{ cid = "{key}", source = "{root}", names = "{names}" }}\n', form
+    assert form == f'[properties]\norders = {{ cid = "{key}", source = "{document}", names = "{names}" }}\n', form
     del prover.env["ETHOTYPE_BLOCKS"]
     assert SHOWN in prover.run("show", "orders").stdout
     prover.write({"ethotype.toml": form + '[contracts.mine]\ncode = "mine.hex"\nproofs = ["Mine.lean"]\n', "Mine.lean": """
@@ -222,10 +231,9 @@ def published_lists(work, store, note):
     project = Project(work / "list", {"ethotype.toml": text.format(key, names), "wrong.toml": text.format(key, cid(foreign))},
                       work / "home-list", ETHOTYPE_BLOCKS=str(store), ETHOTYPE_GATEWAYS="none", **NOWHERE)
     said, sent = project.publish(work / "listed", "catalog")
-    root = said.stdout.strip()
-    catalog = json.loads((work / "listed" / root).read_bytes())["rules"]
-    assert json.loads((work / "listed" / catalog).read_bytes())["properties"]["orders"]["names"] == names
-    assert sent[-3:] == [names, catalog, root], sent
+    document = said.stdout.strip()
+    row, = lists(work / "listed", document)["rules"]
+    assert (row["name"], row["rule"], row["names"]) == ("orders", key, names) and sent[-2:] == [names, document], (row, sent)
     said, sent = project.publish(work / "refused", "catalog", "wrong.toml", status=2)
     assert "The names for orders do not fit it: written out, they give another rule" in said.stderr and not sent, said
 
@@ -240,7 +248,7 @@ def types(work):
         assert text in shown, (text, shown)
     note, blocks = one.note(), one.folder / ".ethotype/blocks"
     other = Project(work / "shallow", {"token.hex": "6001"}, work / "home", ETHOTYPE_BLOCKS=str(blocks), ETHOTYPE_GATEWAYS="none", **NOWHERE)
-    other.run("init", f"{note['root']}/deep")
+    other.run("init", f"{note['document']}/deep")
     other.write({"ethotype.toml": (other.folder / "ethotype.toml").read_text()
                  + '[contracts.token]\ncode = "token.hex"\nproofs = ["Token.lean"]\n', "Token.lean": """
 import Ethotype.Deep
@@ -294,9 +302,9 @@ def names_rows():
 
 def suite(desk):
     author = a_name_changes_no_cid(desk.work)
-    store, root, _ = nothing_but_show_reads_them(desk.work, author)
+    store, document, _ = nothing_but_show_reads_them(desk.work, author)
     with ThreadPoolExecutor(2) as pool:
-        jobs = [pool.submit(a_theorem_uses_them, desk.work, author, store, root),
+        jobs = [pool.submit(a_theorem_uses_them, desk.work, author, store, document),
                 pool.submit(published_lists, desk.work, store, author.note()), pool.submit(limits, desk),
                 pool.submit(types, desk.work)]
         for job in jobs:
