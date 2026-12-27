@@ -2,8 +2,13 @@
 #   ethotype publish catalog catalogs/johba37.eth.toml --domain johba37.eth
 # Names follow sole-<action>-permission[-<limit>] if the owner's approval is both required and enough, and
 # expected-<thing> for facts.
-# The proof index has to be published first, because the CIDs of the rules are new. Then name it here:
-#   indexes = ["CID or IPNS name"]
+# The indexes are those of the projects with the proofs: examples/restore, the two exit contracts of tests/contracts, and
+# examples/safe.
+indexes = [
+  "bafyreic6e2q6nqo32uu432o4rk5f27dggoskj6pfi7a476innboqkcpmi4",
+  "bafyreihdptglwhdz6ucc45wvpaapk3p2yzs5y4ahqbkvfnkowefqgnsl3q",
+  "bafyreihgqqgmgp4uys3sssabkqvauf5g6cjxib6auh26w76jqwop2qtslm",
+]
 
 [properties.sole-spending-permission]
 cid = "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
