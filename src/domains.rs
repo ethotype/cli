@@ -25,8 +25,9 @@ const TIMEOUT: Duration = Duration::from_secs(12);
 /// How long the resolver of the user has alone in a lookup for notices before a public one is asked beside it. It can
 /// take delv all of its time to see that nobody answers, and no check waits for that.
 const HEAD_START: Duration = Duration::from_secs(1);
-/// After this time an answer that proves nothing ends a lookup for notices. A check that waits for the list waits a
-/// little longer.
+/// After this time an answer that proves nothing ends a lookup for notices. The public resolver has this time from the
+/// answer of the user's own, which takes longer in a slow network. A check that waits for the list waits a little longer
+/// than this. If the lookup takes still longer, the next one gets more time.
 const ENOUGH: Duration = Duration::from_secs(3);
 /// For the services that say what an ENS name has. There the first answer has this time for a second one.
 pub const SOON: Times = Times { silent: HEAD_START, alone: ENOUGH, all: TIMEOUT };
@@ -227,7 +228,8 @@ impl Dns {
 
     /// The same for notices, for which no check waits long. The public resolver is asked as soon as that of
     /// the user has no answer or has had its time alone, and then the first settled answer of the two counts. One
-    /// that proves nothing counts when both have ended, or when enough time is over.
+    /// that proves nothing counts when both have ended, or when enough time is over. For the public resolver that
+    /// begins with the answer of the user's own.
     fn reply_soon(&self, query: &str, alone: Duration, enough: Duration) -> Option<Reply> {
         if self.server.is_some() || self.private {
             return self.ask(query, self.server.as_deref());
@@ -246,15 +248,21 @@ impl Dns {
         }
         begin(Some(PUBLIC_DNS));
         drop(send);
+        let mut end = if held.is_some() { started.elapsed() + enough } else { enough };
         loop {
-            let left = held.as_ref().map(|_| enough.saturating_sub(started.elapsed()));
+            let left = held.as_ref().map(|_| end.saturating_sub(started.elapsed()));
             // Who waits for a list gives up by itself, so without any answer there is no hurry here.
             let next = left.map_or_else(|| receive.recv().ok(), |left| receive.recv_timeout(left).ok());
             let Some((server, reply)) = next else { return held };
             match reply {
                 Some(reply) if reply.settled() => return Some(reply),
                 // The public resolver passes signatures on, so its word about a missing one is worth more.
-                Some(reply) if server.is_some() || held.is_none() => held = Some(reply),
+                Some(reply) if server.is_some() || held.is_none() => {
+                    held = Some(reply);
+                    if server.is_none() {
+                        end = started.elapsed() + enough;
+                    }
+                }
                 _ => {}
             }
         }
@@ -621,10 +629,12 @@ mod tests {
     enum Says {
         /// The root, with a signature.
         Root,
-        /// The same after a while.
-        Late,
+        /// The same after so many milliseconds.
+        Late(u64),
         /// That there is no record, without a proof.
         Missing,
+        /// The same after so many milliseconds.
+        LateMissing(u64),
         /// Records without a signature.
         Unsigned,
         /// Nothing that can be used.
@@ -647,13 +657,13 @@ mod tests {
             let record = format!("{query} TXT \"dnslink=/ipfs/{}\"", key());
             let says = if server == chosen.as_deref() { own } else { public };
             match says {
-                Says::Late => thread::sleep(Duration::from_millis(200)),
+                Says::Late(time) | Says::LateMissing(time) => thread::sleep(Duration::from_millis(time)),
                 Says::Silent => thread::sleep(Duration::from_secs(600)),
                 _ => {}
             }
             match says {
-                Says::Root | Says::Late => Some((Status::Validated, vec![record])),
-                Says::Missing => Some((Status::Missing, vec![])),
+                Says::Root | Says::Late(_) => Some((Status::Validated, vec![record])),
+                Says::Missing | Says::LateMissing(_) => Some((Status::Missing, vec![])),
                 Says::Unsigned => Some((Status::Unsigned, vec![record])),
                 Says::Fails | Says::Silent => None,
             }
@@ -726,7 +736,7 @@ mod tests {
         // answer with a signature counts, of whichever it is.
         assert_eq!(two(Root, Silent, usual, [LONG, LONG]), (root.clone(), one));
         for public in [Silent, Fails, Missing, Unsigned] {
-            assert_eq!(two(Late, public, usual, [20, LONG]), (root.clone(), both.clone()));
+            assert_eq!(two(Late(200), public, usual, [20, LONG]), (root.clone(), both.clone()));
         }
         // An answer without a proof counts when nobody else is left, or when there is no more time for the other.
         for (own, public, enough) in
@@ -734,6 +744,9 @@ mod tests {
         {
             assert_eq!(two(own, public, usual, [20, enough]).0, unproved);
         }
+        // In a slow network the resolver of the user takes long to say it, and the public one takes as long.
+        assert_eq!(two(LateMissing(700), Late(900), usual, [20, 500]).0, root);
+        assert_eq!(two(LateMissing(700), Silent, usual, [20, 500]).0, unproved);
         let (found, _) = two(Missing, Unsigned, usual, [20, LONG]);
         assert!(found.unwrap_err().contains("may be forged"));
         let (found, _) = two(Fails, Fails, usual, [20, LONG]);
@@ -748,7 +761,7 @@ mod tests {
         for (setting, asked) in [((None, true), "system"), ((Some("192.0.2.1"), false), "192.0.2.1")] {
             let ask = |own| two(own, Says::Root, setting, [0, 0]);
             let asked = servers(&[asked]);
-            assert_eq!(ask(Says::Late), (Ok(Record::Link(key())), asked.clone()));
+            assert_eq!(ask(Says::Late(200)), (Ok(Record::Link(key())), asked.clone()));
             assert_eq!(ask(Says::Missing), (Ok(Record::Nothing { proved: false }), asked.clone()));
             for own in [Says::Fails, Says::Unsigned] {
                 let (found, servers) = ask(own);
