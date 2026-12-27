@@ -19,7 +19,7 @@ use crate::{
     },
     library, limits,
     models::{self, Library, Rule, Text},
-    need, property_dag, proving, say,
+    need, property_dag, say,
     sys::{self, TempDir, progress},
     toolchain,
     verifier::{self, Evidence, Verdict},
@@ -122,25 +122,6 @@ fn adopt_in(here: &Path, choice: &Choice, library: Option<&(String, Vec<Arc<Libr
          Prove the rule for a contract with ethotype prove {label} RUNTIME.hex",
         catalog::FILE
     ))
-}
-
-/// The one Lean file with the author's own model, for the commands that take a proof as a file.
-pub fn model() -> Result<Option<PathBuf>> {
-    let here = Path::new(HERE);
-    if !here.join(catalog::FILE).is_file() {
-        return Ok(None);
-    }
-    let Source::Lean(items) = Form::read(here)?.model else { return Ok(None) };
-    let modules = form::modules(here, &items, "model")?;
-    let [module] = &modules[..] else {
-        return Err(invalid!("--lean takes a model of one Lean file. Name the proof in ethotype.toml instead"));
-    };
-    let file = modules::file(module);
-    need!(
-        !module.contains('.') && here.join(&file).is_file(),
-        "--lean takes a model that is a Lean file in this directory"
-    );
-    Ok(Some(file.into()))
 }
 
 /// A block that a build of the project in this directory has written.
@@ -461,14 +442,11 @@ pub enum Choice {
 
 /// ethotype prove, with a theorem in a file of this project. Whatever the project lacks for it is written: the rule
 /// and the contract in ethotype.toml, and a first theorem. Returns the text for the user.
-pub fn prove(choice: &Choice, contract: &str, out: Option<&Path>) -> Result<String> {
-    prove_in(Path::new(HERE), choice, contract, out)
+pub fn prove(choice: &Choice, contract: &str) -> Result<String> {
+    prove_in(Path::new(HERE), choice, contract)
 }
 
-fn prove_in(here: &Path, choice: &Choice, contract: &str, out: Option<&Path>) -> Result<String> {
-    if let Some(out) = out {
-        need!(!sys::present(out), "Refusing to overwrite {}. Choose another path with --out FILE", out.display());
-    }
+fn prove_in(here: &Path, choice: &Choice, contract: &str) -> Result<String> {
     let path = here.join(catalog::FILE);
     let old = if sys::present(&path) { Some(catalog::read_text(&path)?) } else { None };
     let mut sheet = Sheet { text: old.clone().unwrap_or_else(|| "[properties]\n".into()) };
@@ -502,7 +480,7 @@ fn prove_in(here: &Path, choice: &Choice, contract: &str, out: Option<&Path>) ->
             progress(&format!("Compiling and checking {file}…"));
             problems.extend(work.contract(&name, Some(file))?);
         }
-        if let Some(text) = work.shown(&label, &name, contract, out)? {
+        if let Some(text) = work.shown(&label, &name, contract)? {
             return Ok(text);
         }
         need!(problems.is_empty(), "{}", problems.join("\n\n"));
@@ -521,7 +499,7 @@ fn prove_in(here: &Path, choice: &Choice, contract: &str, out: Option<&Path>) ->
     let attempt = |work: &mut Work| -> Result<Option<String>> {
         let problems = work.contract(&name, Some(&first))?;
         need!(problems.is_empty(), "{}", problems.join("\n\n"));
-        work.shown(&label, &name, contract, out)
+        work.shown(&label, &name, contract)
     };
     let answer = attempt(&mut work).or_else(|err| {
         let more = format!("This proof is not enough. Edit {first} and run the same command again.");
@@ -675,6 +653,18 @@ fn heard<T>(quiet: bool, run: impl FnOnce(&mut Log) -> Result<T>) -> Result<T> {
     })
 }
 
+/// What wallets get from a proof with this claim, for a rule with values. Nothing about any other proof.
+fn answers(claim: Claim) -> Option<&'static str> {
+    match claim {
+        Claim::If => Some(
+            "This is a one-way proof. Wallets get PASS from it for the inputs that it covers, UNKNOWN for all others, \
+             and never FAIL.",
+        ),
+        Claim::Iff => Some("This proof decides the rule for all inputs. Wallets get PASS or FAIL from it."),
+        Claim::Pass | Claim::Fail => None,
+    }
+}
+
 fn figure(number: u64) -> String {
     let digits = number.to_string();
     let mut out = String::new();
@@ -809,15 +799,12 @@ impl<'a> Work<'a> {
     }
 
     /// Note a proof of this rule and this contract and say where it is, if there is one.
-    fn shown(&self, label: &str, contract: &str, given: &str, out: Option<&Path>) -> Result<Option<String>> {
+    fn shown(&self, label: &str, contract: &str, given: &str) -> Result<Option<String>> {
         let Some(proof) = self.proved.iter().find(|proof| proof.label == label && proof.contract == contract) else {
             return Ok(None);
         };
         self.save(false)?;
-        if let Some(out) = out {
-            sys::create_new(out, &self.store.get(&proof.proof, limits::BLOCK)?)?;
-        }
-        if let Some(text) = proving::answers(proof.claim.name()) {
+        if let Some(text) = answers(proof.claim) {
             progress(text);
         }
         let (codes, scalars) = inputs::split(&inputs::names(&self.terms[label])?);
@@ -840,7 +827,7 @@ impl<'a> Work<'a> {
             proof.proof,
             proof.property,
             proof.digest,
-            hint.iter().map(|word| proving::quote(word)).collect::<Vec<_>>().join(" ")
+            hint.iter().map(|word| display::shell(word)).collect::<Vec<_>>().join(" ")
         )))
     }
 
@@ -908,7 +895,10 @@ impl<'a> Work<'a> {
     fn left(&self, names: &[String], what: &str) {
         if let Some(first) = names.first() {
             let more = if names.len() > 1 { format!(" and {} more", names.len() - 1) } else { String::new() };
-            self.say(&format!("The {what} leaves out {first}{more}. Tactics and notation are for authors only."));
+            self.say(&format!(
+                "The {what} leaves out {first}{more}. Tactics, notation and what rests on another axiom are for authors \
+                 only."
+            ));
         }
     }
 
@@ -1158,7 +1148,7 @@ impl<'a> Work<'a> {
             ));
         }
         let rejected = |err: Error| if err.kind == Kind::Invalid { invalid!("Rejected {file}\n{err}") } else { err };
-        let (rule, _) = self.bench()?.rule(&model, "Question", &name, inputs, &folders).map_err(rejected)?;
+        let rule = self.bench()?.rule(&model, "Question", &name, inputs, &folders).map_err(rejected)?;
         need!(inputs::names(&rule)? == inputs, "Unexpected predicate input declarations");
         // Without a model and Lake, the two are the same file on the same modules.
         if self.form.model != Source::None || self.lean.lake() {
@@ -1200,6 +1190,13 @@ impl<'a> Work<'a> {
                     self.store.library(library)?;
                 }
                 if !self.lean.lake() {
+                    // The module of the library has the model as data, with the names that the author's files have.
+                    need!(
+                        !matches!(self.form.model, Source::Lean(_)),
+                        "A Lean file cannot import a published library together with the files of its model. Name the \
+                         model by its CID too, and write import {MODEL} in the files that use it:\nmodel = \"{}\"",
+                        self.model
+                    );
                     let folder = self.library_text()?;
                     self.lean.give(LIBRARY, &folder, &key);
                 }

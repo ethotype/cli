@@ -3,11 +3,9 @@
 
 A table names a field of a structure by its number. The kernel compares the number with the structure, so the
 reader of tables takes the fields of a wide structure too, and still no number that is not a field. Then a rule
-with a match, which its table writes out as the casesOn of the type. Lean's elaborator does not see that a theorem
-about the rule proves the table. The tool compiles such a proof once more without smart unfolding, and a proof
-that states the rule in its own words needs neither. A wrong proof stays refused.
+with a match, which its table writes out as the casesOn of the type. A theorem about the rule proves the table, both
+for the author of the rule and for somebody who has the published one.
 """
-from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 import sys
@@ -22,60 +20,31 @@ SOURCES = {
     "Wide": "namespace Wide\nstructure Rec where\n" + "".join(f"  f{i} : Nat\n" for i in range(FIELDS))
             + f"def make (n : Nat) : Rec := ⟨{', '.join(map(str, range(FIELDS - 1)))}, n⟩\nend Wide\n",
     "Field": "import Wide\ndef Field (code : ByteArray) : Prop := (Wide.make code.size).f11 = 3\n",
-    "FieldProof": "import Target\ntheorem certificate : Target.property Target.runtime := by\n"
-                  "  unfold Target.property\n  decide +kernel\n",
     "Picked": "import Wide\ndef Picked (code : ByteArray) : Prop :=\n"
               "  ∀ n : Nat, (match n with | 0 => code.size | _ + 1 => 3) = 3\n",
+    "ThreeField": "import Field\nimport Ethotype.Three\ntheorem Three.field : Field Three.code := by\n"
+                  "  unfold Field\n  decide +kernel\n",
+    "ThreePicked": "import Picked\nimport Ethotype.Three\n"
+                   "theorem all (code : ByteArray) (h : code.size = 3) : Picked code := by\n"
+                   "  intro n\n  cases n with\n  | zero => exact h\n  | succ m => rfl\n"
+                   "theorem Three.picked : Picked Three.code := all _ (by decide)\n",
 }
-# The developer has the rule as its author wrote it, and a theorem about it for every code of three bytes.
-THEOREM = """import Target
-def Picked (code : ByteArray) : Prop :=
-  ∀ n : Nat, (match n with | 0 => code.size | _ + 1 => 3) = 3
-theorem picked (code : ByteArray) (h : code.size = 3) : Picked code := by
-  intro n
-  cases n with
-  | zero => exact h
-  | succ m => rfl
-"""
-PROOFS = {
-    # The elaborator has to see that Picked is the table. It does not, because of the match.
-    "Plain": "theorem certificate : Target.property Target.runtime := picked _ (by decide)\n",
-    "Unfolded": "set_option smartUnfolding false in\n"
-                "theorem certificate : Target.property Target.runtime := picked _ (by decide)\n",
-    # Only the kernel compares this with the table, when the proof is written.
-    "Own": "theorem certificate : Picked Target.runtime := picked _ (by decide)\n",
+# The rule by its CID, and the model too.
+PUBLISHED = {
+    "ThreePicked": "import Ethotype.Picked\nimport Ethotype.Three\ntheorem Three.picked : Picked Three.code := by\n"
+                   "  intro n\n  cases n with\n  | zero => rfl\n  | succ m => rfl\n",
 }
-NOTE = "accepted it without smart unfolding"
 THREE, TWO = bytes.fromhex("60f400"), bytes.fromhex("60f4")
 
 
 def suite(desk):
-    work = desk.work
-    for name, text in SOURCES.items():
-        (work / f"{name}.lean").write_text(text)
-    for name, text in PROOFS.items():
-        (work / f"{name}.lean").write_text(THEOREM + text)
-    (work / "three.hex").write_text(THREE.hex())
-    (work / "two.hex").write_text(TWO.hex())
-    model = ("--model", "Wide.lean", "wide.ndjson")
-
-    def tool(*args, status=0):
-        return desk.run("lean-export", *args, status=status)
-
-    def together(*jobs):
-        with ThreadPoolExecutor(3) as pool:
-            return [job.result() for job in [pool.submit(*job) for job in jobs]]
-
     def field(number):
         """The field with this number, for the last field of a record that holds the size of the contract."""
         return "j", "Wide.Rec", number, ("a", c("Wide.make"), size(("b", 0)))
 
-    tool("--define", "Wide.lean", "wide.ndjson")
-    together((tool, *model, "--author", "Field.lean", "field.expr"),
-             (tool, *model, "--author", "Picked.lean", "picked.expr"))
-    assert tool(*model, "field.expr", "three.hex", "FieldProof.lean", "field.pcc").stdout == "PASS\n"
-    wide = (work / "wide.ndjson").read_bytes()
-    table, certificate = (work / "field.expr").read_bytes(), (work / "field.pcc").read_bytes()
+    author = desk.build("author", SOURCES, ["Wide"], rules={"field": "Field", "picked": "Picked"},
+                        contracts={"three": (THREE.hex(), "ThreeField", "ThreePicked")})
+    wide, table, certificate = author.model, author.rule("field"), author.proof("field", "three")
     assert b"\nc Wide.Rec.f11\n" in table and b"\nj " not in table + certificate, (table, certificate)
 
     # The same rule with the field by its number. Field 10 is another rule, which no such proof proves, and the
@@ -98,25 +67,17 @@ def suite(desk):
     cases.append(("another contract", "invalid proof header", partial(verify, table, TWO, simple)))
     numbers = desk.expect(cases)
 
-    # A rule with a match. Lean refuses the plain proof with a type mismatch, and the tool compiles it once more.
-    plain, unfolded, own = together(*((tool, *model, "picked.expr", "three.hex", f"{name}.lean", f"{name.lower()}.pcc")
-                                      for name in PROOFS))
-    assert [done.stdout for done in (plain, unfolded, own)] == ["PASS\n"] * 3, (plain, unfolded, own)
-    assert NOTE in plain.stderr and "error" not in plain.stderr, plain.stderr
-    # Lean compiled the other two as they are, and nobody had to tell it anything for the last one.
-    assert NOTE not in unfolded.stderr + own.stderr, (unfolded.stderr, own.stderr)
-    tables = [(work / f"{name.lower()}.pcc").read_bytes() for name in PROOFS]
-    assert tables[1] == tables[2] and b"Nat.casesOn" in tables[0], tables
-    picked = (work / "picked.expr").read_bytes()
-    desk.expect([(f"proof {name}", "PASS", partial(verify, picked, THREE, data)) for name, data in zip(PROOFS, tables)])
-    # A proof that proves nothing is refused both times, with what Lean said the first time, and writes nothing.
-    wrong = together(*((partial(tool, status=2), *model, "picked.expr", "two.hex", f"{name}.lean", f"wrong-{name}.pcc")
-                       for name in PROOFS))
-    for name, done in zip(PROOFS, wrong):
-        assert not done.stdout and NOTE not in done.stderr and not (work / f"wrong-{name}.pcc").exists(), (name, done)
-    assert "ype mismatch" in wrong[0].stderr and "Target.property Target.runtime" in wrong[0].stderr, wrong[0].stderr
-    assert "ype mismatch" not in wrong[1].stderr + wrong[2].stderr, (wrong[1].stderr, wrong[2].stderr)
-    return f"{numbers} fields by their number and {2 * len(PROOFS)} proofs about a match had the right answer"
+    # A rule with a match. Its author has it as it was written, and others have what its table says.
+    note = author.note
+    desk.env |= {"ETHOTYPE_BLOCKS": str(author.folder / ".ethotype/blocks"), "ETHOTYPE_GATEWAYS": "none"}
+    other = desk.build("other", PUBLISHED, note["model"], rules={"picked": note["properties"]["picked"]},
+                       contracts={"three": (THREE.hex(), "ThreePicked")})
+    picked, proofs = author.rule("picked"), [found.proof("picked", "three") for found in (author, other)]
+    assert b"Nat.casesOn" in picked and proofs[0] != proofs[1], (picked, proofs)
+    count = desk.expect([(f"the proof of {name} for {len(code)} bytes", wanted, partial(verify, picked, code, data))
+                         for name, data in zip(("the author", "somebody else"), proofs)
+                         for code, wanted in ((THREE, "PASS"), (TWO, "invalid proof header"))])
+    return f"{numbers} fields by their number and {count} questions about a match had the right answer"
 
 
 main(suite)

@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 from formats import ROOT, Table
+from sources import build
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
 VERDICTS = ("PASS", "FAIL")
@@ -74,6 +75,12 @@ class Desk:
                               timeout=600)
         assert status is None or done.returncode == status, (args, done.returncode, done.stdout[-500:], done.stderr[-1500:])
         return done
+
+    def build(self, name, *project, status=0, **parts):
+        """What ethotype build makes of a project in a new folder with this name, see sources.py."""
+        def run(*args, cwd, status):
+            return self.run(*args, cwd=cwd, status=status[0])
+        return build(run, self.work / name, *project, status=(status,), **parts)
 
     def tool(self, words, model=None, libraries=()):
         layers = [] if model is None else ["--model", self.file(model)]

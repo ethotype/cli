@@ -559,6 +559,13 @@ def meaning(work, home):
                "instance (priority := 10) Words.last : Words.Size := ⟨3⟩\n")
     refuse("instances", swapped, "import Words\ndef Rule (code : ByteArray) : Prop := code.size < Words.Size.most\n",
            "Rule means one thing with the modules of your project and another one on the text of the model", "Words.large")
+    # The same in a type that the rule brings. Three instances that say the same are no other meaning.
+    typed = ("import Words\nstructure Rule.Small (code : ByteArray) : Prop where\n  small : code.size < Words.Size.most\n"
+             "def Rule (code : ByteArray) : Prop := Rule.Small code\n")
+    refuse("typed", swapped, typed, "Rule means one thing with the modules of your project and another one on the text of the model")
+    alike = swapped.replace("⟨1⟩", "⟨512⟩").replace("⟨3⟩", "⟨512⟩")
+    Project(work / "alike", {"ethotype.toml": 'model = ["Words"]\n[properties]\nrule = "Rule.lean"\n', "Rule.lean": typed,
+                             "Words.lean": alike}, home).run("build")
     refuse("no-model", limit, "import Words\ndef Rule (code : ByteArray) : Prop := code.size < Words.limit\n",
            "Rule.lean imports Words", 'model = ["Words"]', model="")
     refuse("absent", "", "import Mathlib.Order\ndef Rule (code : ByteArray) : Prop := code.size < 5\n",

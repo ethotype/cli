@@ -328,21 +328,20 @@ private def takeRules : List String → List String × List String
   | args => ([], args)
 
 /-- `model PATH MODULE…` writes the definitions of these modules. After the model and the libraries that it rests on, as
-    the checker gets them, `library PATH MODULE…` writes a library with their definitions and theorems, or after `/`
-    with those of them that are named. Before `library`, `--for predicate.expr` names the table of a rule whose proofs
-    the library is for. The library then has the types that this rule brings as the rule has them.
+    the checker gets them, `library PATH MODULE…` writes a library with their definitions and theorems. Before
+    `library`, `--for predicate.expr` names the table of a rule whose proofs the library is for. The library then has
+    the types that this rule brings as the rule has them.
 
     Prints how many names the text starts from, and those that cannot be in one. -/
 def main (args : List String) : IO Unit := do
   initSearchPath (← findSysroot)
   let (rests, args) ← PCC.Model.Source.take args
   let (rules, args) := takeRules args
-  let kind :: path :: named := args | throw <| IO.userError "expected a model or a library, an output path and modules"
-  let theorems := kind == "library"
-  let modules := (named.takeWhile (· != "/")).map (·.toName)
-  let roots := (named.dropWhile (· != "/")).drop 1
-  unless (theorems || kind == "model" && roots.isEmpty) && !modules.isEmpty do
+  let kind :: path :: modules@(_ :: _) := args |
     throw <| IO.userError "expected a model or a library, an output path and modules"
+  let theorems := kind == "library"
+  unless theorems || kind == "model" do throw <| IO.userError "expected a model or a library"
+  let modules := modules.map (·.toName)
   let env ← project modules true
   let base ← base
   let mut brought := #[]
@@ -353,12 +352,15 @@ def main (args : List String) : IO Unit := do
   -- author's types with those shapes are written as them as well.
   let own := fun loaded found => PCC.renamed (PCC.ownTypes env loaded (brought ++ found)).1
   let lower ← rests.stack base.toKernelEnv env.toKernelEnv own (project [·])
-  let (start, left) ← if roots.isEmpty then starts env lower.top modules theorems else pure (roots.map (·.toName), [])
+  let (start, left) ← starts env lower.top modules theorems
   let done ← write env base lower.top (brought ++ lower.shapes) kind path start
   -- Modules whose definitions are all Lean's own would give a model without a single row.
   if done.isEmpty then
-    throw <| IO.userError <| if theorems then "These names need nothing that the layers below do not declare"
-      else s!"{", ".intercalate (modules.map toString)} defines nothing that Lean does not have"
+    let what := if theorems then "has nothing that the layers below do not have" else "defines nothing that Lean does not have"
+    let more := match left with
+      | n :: _ => s!". {n.toString false} cannot be in a {kind}, because it is a tactic or notation, or rests on another axiom"
+      | [] => ""
+    throw <| IO.userError s!"{", ".intercalate (modules.map toString)} {what}{more}"
   IO.println (Json.mkObj [("names", start.length), ("left", toJson (left.map (·.toString false)))]).compress
 
 end PCC.Export

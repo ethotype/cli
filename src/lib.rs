@@ -29,7 +29,6 @@ pub mod notices;
 pub mod predicate;
 pub mod project;
 pub mod property_dag;
-pub mod proving;
 pub mod resolver;
 pub mod shared;
 pub mod sys;

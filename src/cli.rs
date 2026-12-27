@@ -18,7 +18,7 @@ use crate::{
     notices::{self, Effect, Scope, Watch},
     predicate,
     project::{self, Choice, Terms},
-    property_dag, proving,
+    property_dag,
     resolver::{self, Observed, Proof},
     shared, sys, toolchain,
     verifier::{Evidence, UNCOVERED, Verdict, status},
@@ -67,17 +67,18 @@ fn publish(world: &dyn World, label: &str, data: &[u8]) -> Result<String> {
 fn proof_source(args: &Args, check: bool) -> Result<Option<Proof>> {
     let Some(text) = args.get("--proof") else { return Ok(None) };
     if text.is_empty() {
-        return Err(args.command.error("Empty --proof argument. Supply a local .pcc file or raw proof CID"));
+        return Err(args.command.error("Empty --proof argument. Supply a raw proof CID or a file with a proof block"));
     }
     if valid(text, Codec::Raw) {
         return Ok(Some(Proof::Cid(text.into())));
     }
     if valid(text, Codec::Dag) {
-        return Err(args.command.error("Expected a raw proof CID or a local .pcc file"));
+        return Err(args.command.error("Expected a raw proof CID or a file with a proof block"));
     }
     let source = path(text);
     if !source.is_file() {
-        let text = format!("No proof file at {}. Supply a local .pcc file or raw proof CID", source.display());
+        let text =
+            format!("No proof file at {}. Supply a raw proof CID or a file with a proof block", source.display());
         return Err(if check { args.command.error(&text) } else { invalid!("{text}") });
     }
     let block = sys::read_limited(&source, limits::BLOCK)?.filter(|block| !block.is_empty());
@@ -959,16 +960,9 @@ fn main(world: &dyn World, args: &Args) -> Result<i32> {
         "evaluate" => return evaluate(world, args),
         "prove" => {
             let (reference, runtime) = (args.need("PROPERTY")?, args.need("RUNTIME")?);
-            let out = args.get("--out").map(path);
-            if let Some(source) = args.get("--lean").map(path) {
-                let (key, local) = resolve(world, reference, false)?;
-                let rule = read_rule(world, &key, local)?;
-                proving::prove(&key, &rule, &path(runtime), &source, out.as_deref(), reference)?;
-            } else {
-                let choice = choice(world, reference)?;
-                world.require()?;
-                world.print(&harmless(&project::prove(&choice, runtime, out.as_deref())?))?;
-            }
+            let choice = choice(world, reference)?;
+            world.require()?;
+            world.print(&harmless(&project::prove(&choice, runtime)?))?;
         }
         "id" => {
             let (key, _) = resolve(world, args.need("PROPERTY")?, false)?;

@@ -12,28 +12,53 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
-from typed import (CODES, Layer, Text, World, alone, check, library, named, prove, rule, run,  # noqa: E402
-                   shapes, sources, together)
+from checker import c, proof, refl  # noqa: E402
+from typed import CODES, Layer, Text, World, alone, build, check, named, run, shapes, together  # noqa: E402
+
+# Honest projects, to make the others from: the library, its rules and its proofs. typed.py says what is in them.
+PROJECTS = {
+    "lemmas": (["Lemmas"], ("Upper",), ("Three", "Swapped")), "bare": (["Bare"], (), ("Three",)),
+    "way": (["Way"], (), ("Walk",)), "par": (["Par"], (), ("Mutual",)),
+    "less": (["Less"], (), ()), "more": (["More"], (), ()), "wide": (["Wide"], (), ()),
+}
+CODE, THREE = ("r",), ("n", 3)
+
+
+def by_hand(fits):
+    """Proofs that name nothing but the library of the project, so one with changes can stand in its place."""
+    small = ("a", c("Nat.le_of_ble_eq_true"), ("n", 4), ("n", 10), refl(c("Bool.true"), c("Bool")))
+    terms = {
+        "Pass": ("a", c("Lib.fits"), CODE, THREE, refl(THREE), small),
+        "Built": ("a", c(f"{fits}.c0"), CODE, THREE, ("a", c("Lib.sized"), CODE, THREE, refl(THREE)), small),
+        "Walked": ("a", c("Way.walk"), CODE), "Paired": ("a", c("Par.three"), CODE, refl(THREE)),
+    }
+    return {name: proof(term, bytes.fromhex(CODES["three"])) for name, term in terms.items()}
 
 
 def main(work):
-    # Honest rules, libraries and proofs, to make the others from. test-types says what is in them.
-    sources(work)
-    together(*((rule, work, name) for name in ("Three", "Swapped", "Four", "Walk", "Mutual", "Owned")))
-    made = ("lemmas", "bare", "way", "par", "less", "more", "wide", "top")
-    together(*((library, work, name) for name in made[:-1]))
-    library(work, made[-1])
-    proved = ("Pass", "Built", "Upper", "Walked", "Paired")
-    answers = together(*((prove, work, name) for name in proved))
-    assert [done.stdout for done in answers] == ["PASS\n"] * len(proved), answers
-    tables = {name: (work / f"{name}.expr").read_bytes() for name in ("Three", "Swapped", "Walk", "Mutual")}
+    projects = dict(zip(PROJECTS, together(*((build, work / name, *parts) for name, parts in PROJECTS.items()))))
+    lemmas, way, par = (projects[name] for name in ("lemmas", "way", "par"))
+    tables = {"Three": lemmas.rule("three"), "Swapped": lemmas.rule("swapped"), "Walk": way.rule("walk"),
+              "Mutual": par.rule("mutual")}
     brought = {name: shapes(table) for name, table in tables.items()}
-    world = World(work, (work / "plain.ndjson").read_bytes())
-    rows = {name: Text((work / f"{name}.ndjson").read_bytes()) for name in made}
-    state = dict(work=work, world=world, tables=tables, rows=rows, layer={"lemmas": Layer(rows["lemmas"].text, world.model)},
-                 proofs={name: (work / f"{name}.pcc").read_bytes() for name in proved},
-                 fits=brought["Three"][0][1][0][0], others={"Swapped": brought["Swapped"][0][1][0][0]},
-                 pair=[name for name, _, _ in brought["Mutual"][0][1]])
+    fits = brought["Three"][0][1][0][0]
+    world = World(work, lemmas.model)
+    upper = lemmas.proof("three", "upper")
+    texts = {"plain": lemmas.model, "top": lemmas.above(upper), **{name: built.library for name, built in projects.items()}}
+    proofs = {**by_hand(fits), "Upper": upper}
+    for name, text in texts.items():
+        (work / f"{name}.ndjson").write_bytes(text)
+    for name, table in tables.items():
+        (work / f"{name}.expr").write_bytes(table)
+    (work / "three.hex").write_text(CODES["three"])
+    rows = {name: Text(text) for name, text in texts.items()}
+    layer = {name: Layer(texts[name], world.model) for name in ("lemmas", "bare", "way", "par")}
+    # Each of these proofs is a good one with the honest library.
+    honest = {"Pass": ("Three", "lemmas"), "Built": ("Three", "bare"), "Walked": ("Walk", "way"), "Paired": ("Mutual", "par")}
+    together(*((check, world.copy(tables[rule], layer[library]), work / "three.hex",
+                named(work, name, proofs[name], layer[library]), "PASS") for name, (rule, library) in honest.items()))
+    state = dict(work=work, world=world, tables=tables, rows=rows, layer=layer, proofs=proofs, fits=fits,
+                 others={"Swapped": brought["Swapped"][0][1][0][0]}, pair=[name for name, _, _ in brought["Mutual"][0][1]])
     refused = libraries(**state) + preambles(**state)
     print(f"{refused} libraries, models and tables refused")
 
@@ -57,13 +82,13 @@ CHEAT = b"pcc-proof-v1 PASS 0 - - -\nc Rule.cheat\nr\na 0 1\n"
 
 def libraries(work, world, tables, rows, layer, proofs, fits, others, pair, **_):
     """A library cannot give the name of a rule's type to anything but that type."""
-    three, jobs = bytes.fromhex(CODES["three"]), []
+    jobs = []
     hexes = fits.split(".")[1]
 
     def attack(name, reason, text, proof=CHEAT, lean=True, below=()):
         (work / f"{name}.ndjson").write_bytes(text)
         library = Layer(text, below[-1] if below else world.model)
-        named(work, name, proof, library, three)
+        named(work, name, proof, library, bytes.fromhex(CODES["three"]))
         names = [*(low for low, _ in zip(("lemmas", "top"), below)), name]
         jobs.append((refuse, work, world, name, reason, [*below, library], names if lean else None, "Three", "plain",
                      None, tables))
@@ -100,13 +125,13 @@ def libraries(work, world, tables, rows, layer, proofs, fits, others, pair, **_)
     attack("above", only, rows["top"].again("Top.three", f"{fits}.c1"), proofs["Upper"], below=[layer["lemmas"]])
     # A name beside the types is free: only `Rule.t` with 64 hex digits is the name of a shape.
     free = Layer(rows["bare"].again("Lib.sized", "Rule.t00"), world.model)
-    path = named(work, "free", proofs["Built"], free, three)
+    path = named(work, "free", proofs["Built"], free)
     jobs.append((check, world.copy(tables["Three"], free), work / "three.hex", path, "PASS"))
     # One of two types that are declared together has the name of its shape, and the other one a free name.
     even, odd = pair
     half = Layer(rows["par"].respelled({odd: "Odd"}), world.model)
     (work / "half.ndjson").write_bytes(half.text)
-    named(work, "half", proofs["Paired"], half, three)
+    named(work, "half", proofs["Paired"], half)
     jobs.append((refuse, work, world, "half", f"Rule.Odd is not the name of its shape, which is {odd}", [half], ["half"],
                  "Mutual", "plain", None, tables))
     # A model declares no such name at all. This library needs nothing of its model, so it could be one.

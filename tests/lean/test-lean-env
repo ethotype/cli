@@ -7,6 +7,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 export LEAN_PATH="$work/ignored"
+export XDG_CACHE_HOME="$work/cache"
 # ethotype show reads notices about the model of a rule. No test asks a real domain for them.
 export ETHOTYPE_NOTICES=none
 mkdir ignored
@@ -28,10 +29,15 @@ import Exit
 #print Exit.ExitWithin
 #check Exit.Policy
 LEAN
-(cd project && "$ethotype" env lean Review.lean) > review
+# Lean can run code, so nobody's project is compiled unasked.
+status=0
+(cd project && "$ethotype" env lean Review.lean) > review 2> diagnostic || status=$?
+[ "$status" = 2 ] && [ ! -s review ]
+grep -q 'Run ethotype build if you trust them' diagnostic
+(cd project && "$ethotype" build 2> diagnostic && "$ethotype" env lean Review.lean) > review
 grep -q 'def Exit.ExitWithin' review
 grep -q 'Exit.Policy' review
-[ -z "$(find . -name '*.olean' -not -path './ignored/*')" ]
+[ -z "$(find . -name '*.olean' -not -path './ignored/*' -not -path './cache/*')" ]
 printf 'import Exit\n#check UnknownDeclaration\n' > project/Broken.lean
 # Lean ends with 1 for an error. Here 1 stands for FAIL, so the command ends with 2.
 status=0
@@ -49,7 +55,6 @@ example = Path(sys.argv[2])
 save_copy(Path("exit"), "exit", (example / "RightToExit.expr").read_bytes(), [(example / "Exit.zlib").read_bytes()])
 save_copy(Path("bytes"), "bytes", rule_table(("l", ("c", "ByteArray"), ("c", "True"))))
 PY
-export XDG_CACHE_HOME="$work/cache"
 show() (cd "$1" && "$ethotype" show "$1" --print "$2")
 show exit Exit.ExitWithin > shown
 for text in 'Exit.Policy code 172800#256' 'def Exit.ExitWithin' '∀ (s : Exit.State)'; do grep -qF "$text" shown; done
@@ -101,6 +106,7 @@ import Own
 def Printed (code : ByteArray) : Prop :=
   Own.holds (4 < code.size) (decidable_of_iff (Own.Size.mk code.size < Own.Size.mk 4) Iff.rfl)
 LEAN
+"$ethotype" build 2> diagnostic
 "$ethotype" show plain > plain 2> diagnostic
 grep -qF 'if code.size = 1' plain
 if grep -q 'leaves out' plain; then exit 1; fi

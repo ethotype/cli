@@ -7,7 +7,7 @@ pub fn read_runtime(path: &Path) -> Result<Vec<u8>> {
 }
 
 /// Lean can be asked about a contract without any bytes. A wallet never does that, because such an address is no
-/// contract, so only lean-check and lean-export read such a file.
+/// contract, so only lean-check reads such a file.
 pub fn read_bytes(path: &Path) -> Result<Vec<u8>> {
     read(path, 0)
 }

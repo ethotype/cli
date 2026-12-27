@@ -1,8 +1,7 @@
 #!/usr/bin/env -S python3 -IB
 """The contract of a rule is its bytes, Lean's ByteArray, from the first to the last one.
 
-Prove and check rules for both verdicts: in a project with a model of its own, with the commands of an author, and
-from a saved copy like a wallet. The contracts include one with leading zero bytes, the largest one that Ethereum
+Prove and check rules for both verdicts: in a project with a model of its own, and from a saved copy like a wallet. The contracts include one with leading zero bytes, the largest one that Ethereum
 allows and the one without bytes. A proof for other bytes is UNKNOWN with status 2, and so is the right proof
 relabeled for them. The last case is the most work that a rule in examples/ makes for the largest contract.
 """
@@ -17,7 +16,9 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
+from checker import BOOL, c, eq, fun, proof, refl, size  # noqa: E402
 from formats import proof_head, save_copy, text_blocks  # noqa: E402
+from sources import build  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
 MODEL = """namespace Plain
@@ -38,31 +39,38 @@ RULES = {
     "Short": "def Short (code : ByteArray) : Prop := code.size = 4\n",
     "Under": "def Under (code : ByteArray) (limit : Nat) : Prop := code.size ≤ limit\n",
 }
-PROOFS = {
-    "Pass": "import Target\ntheorem certificate : Target.property Target.runtime := by\n"
-            "  unfold Target.property Plain.Has\n  decide +kernel\n",
-    "Fail": "import Target\ntheorem certificate : ¬ Target.property Target.runtime := by\n"
-            "  unfold Target.property Plain.Has\n  decide +kernel\n",
-    "Owner": "import Target\ndef evaluate (owner expected : Nat) : Bool := owner == expected\n"
-             "theorem certificate (owner expected : Nat) :\n"
-             "    Target.property Target.runtime owner expected ↔ evaluate owner expected = true := by\n"
-             "  change Plain.Has Target.runtime 4 2 42 ∧ owner = expected ↔ (owner == expected) = true\n"
-             "  have has : Plain.Has Target.runtime 4 2 42 := by unfold Plain.Has; decide +kernel\n"
-             "  simp [has]\n",
+THEOREMS = {
+    "Pass": """import Four
+import Owned
+import Ethotype.Good
+theorem Good.four : Four Good.code := by unfold Four Plain.Has; decide +kernel
+theorem Good.owned (owner expected : Nat) : Owned Good.code owner expected ↔ owner = expected := by
+  have has : Plain.Has Good.code 4 2 42 := by unfold Plain.Has; decide +kernel
+  simp [Owned, has]
+""",
+    "Fail": """import Four
+import Ethotype.Stripped
+theorem Stripped.four : ¬ Four Stripped.code := by unfold Four Plain.Has; decide +kernel
+""",
+    "Large": """import Full
+import Ethotype.Largest
+theorem Largest.full : Full Largest.code := by unfold Full Plain.Has; decide +kernel
+""",
+}
+# Proofs about the contract without bytes, which no project can have. A missing byte is 0 to Lean.
+R = ("r",)
+EMPTY = {
+    "empty": proof(("a", c("And.intro"), eq(size(R), ("n", 0)), eq(("n", 0), ("n", 0)), *[refl(("n", 0))] * 2), b""),
+    "none": proof(fun(("a", c("Plain.Has"), R, ("n", 4), ("n", 2), ("n", 42)), body=(
+        "a", c("Nat.ne_of_beq_eq_false"), ("n", 0), ("n", 4), refl(c("Bool.false"), BOOL), ("j", "And", 0, ("b", 0)))),
+        b"", "FAIL"),
 }
 FULL = bytes([0, 0, 0x60, 0x80]) + bytes((7 * i + 1) % 256 for i in range(24576 - 4))
 # The second one is the first without its leading zero bytes. As a number they are the same.
 CODES = {"four": "00002a01", "two": "2a01", "other": "00002b01", "full": "0x" + FULL.hex() + "\r\n",
          "changed": FULL[:-1].hex() + "00", "over": FULL.hex() + "00", "empty": ""}
-PROJECT = """model = ["Plain"]
-
-[properties]
-four = "Four.lean"
-full = "Full.lean"
-owned = { file = "Owned.lean", inputs = ["wallet:owner", "wallet:expected"] }
-short = "Short.lean"
-under = { file = "Under.lean", inputs = ["wallet:limit"] }
-"""
+PROPERTIES = {"four": "Four", "full": "Full", "nothing": "Nothing", "short": "Short",
+              "owned": ["Owned", "wallet:owner", "wallet:expected"], "under": ["Under", "wallet:limit"]}
 
 
 def run(*args, cwd, status=(0,)):
@@ -75,37 +83,28 @@ def run(*args, cwd, status=(0,)):
 def check(folder, rule, code, proof, verdict, *more, reason=""):
     """The answer of ethotype check, which must be this verdict with its status."""
     status = ("PASS", "FAIL", "UNKNOWN").index(verdict)
-    done = run("check", rule, code, "--proof", proof, *more, cwd=folder, status=(status,))
+    given = ("--proof", proof) if proof else ()
+    done = run("check", rule, code, *given, *more, cwd=folder, status=(status,))
     assert done.stdout.startswith(verdict) and reason in done.stdout + done.stderr, (verdict, reason, done)
 
 
 def together(*jobs):
     with ThreadPoolExecutor(3) as pool:
-        return [job.result() for job in [pool.submit(*job) for job in jobs]]
+        for job in [pool.submit(*job) for job in jobs]:
+            job.result()
 
 
 def project(work, code):
     """What an author does: build the rules, prove them for a contract, and check the proofs."""
-    folder = work / "project"
-    folder.mkdir()
-    (folder / "ethotype.toml").write_text(PROJECT)
-    for name in ("Plain", "Four", "Full", "Owned", "Short", "Under"):
-        (folder / f"{name}.lean").write_text(MODEL if name == "Plain" else RULES[name])
-    run("build", cwd=folder)
-    tables = {name: run("fetch", "--predicate", name, cwd=folder).stdout.encode()
-              for name in ("four", "full", "owned", "short")}
-    assert tables["four"].startswith(b"pcc-rule-v1\nc ByteArray\n"), tables["four"]
-    assert tables["owned"].startswith(b"pcc-rule-v1 wallet:owner wallet:expected\n"), tables["owned"]
+    contracts = {"good": (CODES["four"], "Pass"), "stripped": (CODES["two"], "Fail"), "largest": (CODES["full"], "Large")}
+    built = build(run, work / "project", {"Plain": MODEL, **RULES, **THEOREMS}, ["Plain"], rules=PROPERTIES, contracts=contracts)
+    folder = built.folder
+    for name in ("four", "full"):
+        assert built.rule(name).startswith(b"pcc-rule-v1\nc ByteArray\n"), built.rule(name)
+    assert built.rule("owned").startswith(b"pcc-rule-v1 wallet:owner wallet:expected\n"), built.rule("owned")
     assert "Plain.Has code 4 2 42" in run("show", "four", cwd=folder).stdout
-
-    def prove(rule, runtime, source):
-        out = folder / f"{rule}-{runtime}-{source}.pcc"
-        run("prove", rule, code[runtime], "--lean", work / f"{source}.lean", "--out", out, cwd=folder)
-        return out
-
-    passes, fails, full, owner = together(
-        (prove, "four", "four", "Pass"), (prove, "four", "two", "Fail"), (prove, "full", "full", "Pass"),
-        (prove, "owned", "four", "Owner"))
+    passes, fails, full, owner = (built.file(*pair) for pair in (
+        ("four", "good"), ("four", "stripped"), ("full", "largest"), ("owned", "good")))
     values = ("--input", "owner=12", "--input", "expected=12")
     together(
         (check, folder, "four", code["four"], passes, "PASS"),
@@ -126,19 +125,20 @@ def project(work, code):
     # The first theorem, which ethotype prove writes itself. It leaves the bytes folded, and it says what holds. Two
     # contracts have the name of a rule, so they get another one.
     for runtime, name, sign in (("four", "ContractFour", ""), ("two", "Two", "¬ ")):
-        run("prove", "short", code[runtime], "--out", folder / f"{runtime}.short.pcc", cwd=folder)
+        run("prove", "short", code[runtime], cwd=folder)
         first = (folder / f"{name}Short.lean").read_text()
         assert first.endswith(f".short : {sign}Short {name}.code := by\n  unfold Short\n  decide +kernel\n"), first
     # With an input, it brings an evaluator, which reads the bytes and is not compiled.
-    run("prove", "under", code["four"], "--out", folder / "four.under.pcc", cwd=folder)
+    run("prove", "under", code["four"], cwd=folder)
     first = (folder / "ContractFourUnder.lean").read_text()
     assert "\nnoncomputable def ContractFour.under.evaluate (x0 : Nat) : Bool :=\n" in first, first
-    together((check, folder, "under", code["four"], folder / "four.under.pcc", "PASS", "--input", "limit=4"),
-             (check, folder, "under", code["four"], folder / "four.under.pcc", "FAIL", "--input", "limit=3"),
-             (check, folder, "short", code["four"], folder / "four.short.pcc", "PASS"),
-             (check, folder, "short", code["two"], folder / "two.short.pcc", "FAIL"),
-             (check, folder, "short", code["two"], folder / "four.short.pcc", "UNKNOWN"))
-    return tables["four"]
+    # A check finds these proofs by itself.
+    together((check, folder, "under", code["four"], None, "PASS", "--input", "limit=4"),
+             (check, folder, "under", code["four"], None, "FAIL", "--input", "limit=3"),
+             (check, folder, "short", code["four"], None, "PASS"),
+             (check, folder, "short", code["two"], None, "FAIL"),
+             (check, folder, "short", code["two"], built.file("short", "contract-four"), "UNKNOWN"))
+    return built
 
 
 def packed(work, name):
@@ -148,24 +148,22 @@ def packed(work, name):
     return path
 
 
-def wallet(work, code):
-    """The same rules with the tools of an author, checked from saved copies."""
+def wallet(work, code, built):
+    """The same rules from saved copies, and what only the checker reads."""
     def tool(*args, status=(0,)):
         return run(*args, cwd=work, status=status)
 
-    export = ("lean-export", "--model", "Plain.lean", "plain.ndjson")
-    tool("lean-export", "--define", "Plain.lean", "plain.ndjson")
-    together(*((tool, *export, "--author", f"{name}.lean", f"{name}.expr") for name in ("Four", "Full", "Nothing")))
-    answers = together(*((tool, *export, f"{rule}.expr", code[runtime], f"{source}.lean", f"{name}.pcc")
-                         for name, rule, runtime, source in (
-        ("pass", "Four", "four", "Pass"), ("fail", "Four", "two", "Fail"), ("none", "Four", "empty", "Fail"),
-        ("full", "Full", "full", "Pass"), ("empty", "Nothing", "empty", "Pass"))))
-    assert [done.stdout for done in answers] == ["PASS\n", "FAIL\n", "FAIL\n", "PASS\n", "PASS\n"], answers
-    blocks = text_blocks((work / "plain.ndjson").read_bytes())
+    tables = {name: built.rule(name.lower()) for name in ("Four", "Full", "Nothing")}
+    proofs = {"pass": built.proof("four", "good"), "fail": built.proof("four", "stripped"), "full": built.proof("full", "largest"),
+              **EMPTY}
+    for name, data in {"plain.ndjson": built.model, **{f"{name}.expr": data for name, data in tables.items()},
+                       **{f"{name}.pcc": data for name, data in proofs.items()}}.items():
+        (work / name).write_bytes(data)
+    blocks = text_blocks(built.model)
     copies = {}
     for name in ("Four", "Full"):
         copies[name] = work / f"copy-{name}"
-        save_copy(copies[name], "rule", (work / f"{name}.expr").read_bytes(), blocks)
+        save_copy(copies[name], "rule", tables[name], blocks)
     passes, fails, full = (packed(work, name) for name in ("pass", "fail", "full"))
     together(
         (check, copies["Four"], "rule", code["four"], passes, "PASS"),
@@ -175,8 +173,7 @@ def wallet(work, code):
         (check, copies["Full"], "rule", code["full"], full, "PASS"))
     assert "fun (code : ByteArray) => Plain.Has code 4 2 42" in run("show", "rule", cwd=copies["Four"]).stdout
 
-    # The contract without bytes, which only the two tools read. It has no byte at place 2, and Lean's answer
-    # for a missing byte is 0.
+    # The contract without bytes.
     verify = ("lean-check", "--model", "plain.ndjson", "verify")
     assert tool(*verify, "Four.expr", code["empty"], "none.pcc", status=(1,)).stdout == "FAIL\n"
     assert tool(*verify, "Nothing.expr", code["empty"], "empty.pcc").stdout == "PASS\n"
@@ -195,7 +192,6 @@ def wallet(work, code):
         # The rule about the largest contract asks nothing about its last byte. The other rule does about a changed one.
         assert name == "last" and done.stdout == "PASS\n" or "kernel rejected proof" in done.stderr and not done.stdout, done
     check(copies["Four"], "rule", code["other"], packed(work, "forged"), "UNKNOWN")
-    return (work / "Four.expr").read_bytes()
 
 
 def worst(work):
@@ -204,19 +200,16 @@ def worst(work):
     folder = work / "worst"
     shutil.copytree(ROOT / "examples/own-model", folder)
     (folder / "jumps.hex").write_text("5b" * 24576)
-    run("prove", "own-code-only", "jumps.hex", "--out", "jumps.own-code-only.pcc", cwd=folder)
-    check(folder, "own-code-only", "jumps.hex", "jumps.own-code-only.pcc", "PASS")
+    run("prove", "own-code-only", "jumps.hex", cwd=folder)
+    check(folder, "own-code-only", "jumps.hex", None, "PASS")
 
 
 def main(work):
-    for name, text in {"Plain": MODEL, **RULES, **PROOFS}.items():
-        (work / f"{name}.lean").write_text(text)
     code = {}
     for name, digits in CODES.items():
         code[name] = work / f"{name}.hex"
         code[name].write_bytes(digits.encode())
-    # The commands of a project and the tools write the same table.
-    assert project(work, code) == wallet(work, code)
+    wallet(work, code, project(work, code))
     worst(work)
     print("Rules about contracts of 0, 2, 4 and 24,576 bytes proved and checked")
 

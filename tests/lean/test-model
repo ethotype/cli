@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
 from formats import (DAG, LEAN, Link, cid, cut, dag_cbor, model_block, property_cid, rule_table,  # noqa: E402
                      save_copy, text_blocks, unpack)
-from checker import BYTES, NAT, c, fun  # noqa: E402
+from checker import BOOL, BYTES, NAT, c, fun, proof, refl  # noqa: E402
+from sources import build  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
 MODEL = """namespace Wide
@@ -32,16 +33,14 @@ def Sized (code : ByteArray) (n : Nat) : Prop := code.size = n + pick .red - 1 �
 end Wide
 """
 RULE = "import Wide\ndef Rule (code : ByteArray) : Prop := Wide.Sized code 3\n"
-PASS = """import Target
-theorem certificate : Target.property Target.runtime := by
-  show Target.runtime.size = 3 + Wide.pick .red - 1 ∧ _
-  exact ⟨by decide, rfl⟩
-"""
-FAIL = """import Target
-theorem certificate : ¬ Target.property Target.runtime := by
-  show ¬ (Target.runtime.size = 3 + Wide.pick .red - 1 ∧ _)
-  exact fun h => absurd h.1 (by decide)
-"""
+# The size is three, and the bytes are what they are. A contract of two bytes has another size.
+R = ("r",)
+DATA, SIZE = ("a", c("ByteArray.data"), R), ("a", c("ByteArray.size"), R)
+BYTE_ARRAY = ("a", c("Array", 0), c("UInt8"))
+PASS = ("a", c("And.intro"), ("a", c("Eq", 1), NAT, SIZE, ("n", 3)), ("a", c("Eq", 1), BYTE_ARRAY, DATA, DATA),
+        refl(("n", 3)), refl(DATA, BYTE_ARRAY))
+FAIL = fun(("a", c("Wide.Sized"), R, ("n", 3)), body=(
+    "a", c("Nat.ne_of_beq_eq_false"), ("n", 2), ("n", 3), refl(c("Bool.false"), BOOL), ("j", "And", 0, ("b", 0))))
 # A model with a theorem that costs the kernel some four million steps, of the five million that a rule or a proof has.
 SLOW = """namespace Slow
 def walk : Nat → Nat → Nat
@@ -54,7 +53,6 @@ def Sized (code : ByteArray) : Prop := code.size = 3
 end Slow
 """ % (2 * (sum(n % 7 for n in range(60000)),))
 SLOWLY = "import Slow\ndef Slowly (code : ByteArray) : Prop := Slow.Sized code\n"
-SLOWER = "import Target\ntheorem certificate : Target.property Target.runtime := (by decide : Target.runtime.size = 3)\n"
 
 
 def run(*args, cwd, status=(0,)):
@@ -106,6 +104,11 @@ class Model:
         return folder
 
 
+def together(*jobs):
+    with ThreadPoolExecutor(3) as pool:
+        return [job.result() for job in [pool.submit(job) for job in jobs]]
+
+
 def check(folder, code, proof, verdict, reason=""):
     """The answer of ethotype check for a copy, which must be this verdict with its status."""
     status = ("PASS", "FAIL", "UNKNOWN").index(verdict)
@@ -120,33 +123,26 @@ def noise(size):
 
 
 def main(work):
-    for name, text in {"Wide.lean": MODEL, "Rule.lean": RULE, "Pass.lean": PASS, "Fail.lean": FAIL,
-                       "three.hex": "60f400", "two.hex": "60f4"}.items():
-        (work / name).write_text(text)
-    export = ("lean-export", "--model", "Wide.lean", "wide.ndjson")
-    run("lean-export", "--define", "Wide.lean", "wide.ndjson", cwd=work)
-    run(*export, "--author", "Rule.lean", "rule.expr", cwd=work)
-    with ThreadPoolExecutor(3) as pool:
-        list(pool.map(lambda args: run(*args, cwd=work), [
-            (*export, "rule.expr", "three.hex", "Pass.lean", "pass.pcc"),
-            (*export, "rule.expr", "two.hex", "Fail.lean", "fail.pcc")]))
-    for name in ("pass", "fail"):
-        (work / f"{name}.zlib").write_bytes(zlib.compress((work / f"{name}.pcc").read_bytes(), 9))
+    (work / "three.hex").write_text("60f400")
+    (work / "two.hex").write_text("60f4")
+    built, slow = together(lambda: build(run, work / "wide", {"Wide": MODEL, "Rule": RULE}, ["Wide"], rules={"rule": "Rule"}),
+                           lambda: build(run, work / "slow", {"Slow": SLOW, "Slowly": SLOWLY}, ["Slow"], rules={"slowly": "Slowly"}))
+    for name, data in {"pass": proof(PASS, bytes.fromhex("60f400")), "fail": proof(FAIL, bytes.fromhex("60f4"), "FAIL")}.items():
+        (work / f"{name}.pcc").write_bytes(data)
+        (work / f"{name}.zlib").write_bytes(zlib.compress(data, 9))
     three, two, passes, fails = work / "three.hex", work / "two.hex", work / "pass.zlib", work / "fail.zlib"
-    table, text = (work / "rule.expr").read_bytes(), (work / "wide.ndjson").read_bytes()
+    table, text = built.rule("rule"), built.model
     model = Model(work, text)
-    # The export leaves out Lean's own library.
+    # A build leaves out Lean's own library.
     assert {"Wide.Sized", "Wide.pick"} <= set(model.found) and not {"Nat.add", "ByteArray.size", "id"} & set(model.found)
     assert len(text) < 1 << 18, len(text)
 
     # The program cuts and lists the parts like the second implementation in formats.py.
-    key = run("lean-export", "--cut", "wide.ndjson", "parts", cwd=work).stdout.strip()
     blocks = text_blocks(text)
     listed = model_block(blocks)
     assert listed == dag_cbor({"lean": LEAN, "parts": [Link(cid(blocks[0]))], "encoding": "pcc-ndjson-zlib-v1"})
-    assert len(listed) == 48 + 41 and key == cid(listed, DAG), key
-    assert (work / "parts/model.cbor").read_bytes() == listed
-    assert [(work / "parts/part-00.zlib").read_bytes()] == blocks and len(list((work / "parts").iterdir())) == 2
+    assert len(listed) == 48 + 41 and built.note["model"] == cid(listed, DAG), built.note
+    assert built.block(cid(listed, DAG)) == listed and [built.block(cid(block)) for block in blocks] == blocks
 
     # Both verdicts, from a copy as ethotype fetch saves it. A proof for other bytes answers nothing.
     one = model.copy(table)
@@ -285,21 +281,17 @@ def main(work):
 
     with ThreadPoolExecutor(3) as pool:
         list(pool.map(attack, enumerate(cases.items())))
-    budget(work, three)
+    budget(work, three, slow)
     print(f"Models in 1, 3 and 16 parts checked, {len(refused) + 3} changed copies and {len(cases)} kinds of definitions refused")
 
 
-def budget(work, three):
+def budget(work, three, slow):
     """The kernel has 20,000,000 steps for a model, and 5,000,000 for each rule and each proof."""
-    for name, text in {"Slow.lean": SLOW, "Slowly.lean": SLOWLY, "Slower.lean": SLOWER}.items():
-        (work / name).write_text(text)
-    export = ("lean-export", "--model", "Slow.lean", "slow.ndjson")
-    run("lean-export", "--define", "Slow.lean", "slow.ndjson", cwd=work)
-    run(*export, "--author", "Slowly.lean", "slowly.expr", cwd=work)
-    run(*export, "slowly.expr", "three.hex", "Slower.lean", "slower.pcc", cwd=work)
+    (work / "slowly.expr").write_bytes(slow.rule("slowly"))
+    (work / "slower.pcc").write_bytes(proof(refl(("n", 3)), bytes.fromhex("60f400")))
     (work / "slower.zlib").write_bytes(zlib.compress((work / "slower.pcc").read_bytes(), 9))
-    (work / "slow").mkdir()
-    table, model = (work / "slowly.expr").read_bytes(), Model(work / "slow", (work / "slow.ndjson").read_bytes())
+    (work / "slower").mkdir()
+    table, model = slow.rule("slowly"), Model(work / "slower", slow.model)
     theorems = [row["thm"] for row in model.rows if "thm" in row]
     assert len(theorems) == 2, theorems
 

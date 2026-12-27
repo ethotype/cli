@@ -1,8 +1,8 @@
 #!/usr/bin/env -S python3 -IB
 """A one-way proof: where its test of the inputs is true, the rule holds. Nothing is said about other inputs.
 
-Its answer is PASS or UNKNOWN, and never FAIL. What the author's tool makes of proofs with inputs, what a wallet
-answers from one proof, from several in one folder and from a catalog, and the example in docs/authoring.md.
+Its answer is PASS or UNKNOWN, and never FAIL. What `ethotype build` makes of theorems about rules with inputs, what
+a wallet answers from one proof, from several proofs and for a catalog, and the example in docs/authoring.md.
 
 And the statement that the checker writes, for each claim, against the term that Lean makes of the same text. The
 suite test-graph has the statements once more, as formats.py writes them, and all proofs that must be refused.
@@ -19,7 +19,8 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
-from formats import DAG, cid, model_block, proof_head, property_cid, save_copy  # noqa: E402
+from formats import DAG, cid, index_block, model_block, property_block, property_cid, proof_head, save_copy  # noqa: E402
+from sources import build  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
 TWO = bytes.fromhex("0102")
@@ -30,37 +31,51 @@ SOURCES = {
     "Room": "def Room (code : ByteArray) (used cap : Nat) : Prop := used + code.size ≤ cap\n",
     "Small": "def Small (code : ByteArray) : Prop := code.size = 2\n",
 }
-ROWS = "theorem certificate (used cap : Nat) :\n    "
-RULE, TEST = "Target.property Target.runtime used cap", "evaluate used cap = true"
+# One contract for each of these files, all with the same bytes. A theorem can have the numbers in any order: the proof
+# has them in the order of the rule.
 PROOFS = {
     # It covers used < 50 with the cap 100. The rule holds for many other inputs too, and not for all of them.
-    "OneWay": "import Target\ndef evaluate (used cap : Nat) : Bool := decide (cap = 100 ∧ used < 50)\n"
-              f"{ROWS}{TEST} → {RULE} := by\n  intro h\n  have ⟨h, k⟩ := of_decide_eq_true h\n"
-              "  show used + 2 ≤ cap\n  omega\n",
-    "Both": "import Target\ndef evaluate (used cap : Nat) : Bool := decide (used + 2 ≤ cap)\n"
-            f"{ROWS}{RULE} ↔ {TEST} := by\n  show used + 2 ≤ cap ↔ _\n  simp [evaluate]\n",
+    "Oneway": ("room", "(used cap : Nat) (h : cap = 100 ∧ used < 50) : Room Oneway.code used cap", """by
+  have ⟨h, k⟩ := h
+  show used + 2 ≤ cap
+  omega"""),
+    "Both": ("room", "(used cap : Nat) : Room Both.code used cap ↔ used + 2 ≤ cap", "Iff.rfl"),
     # The rule follows from a test that the kernel cannot reduce to true or false.
-    "Stuck": "import Target\nnoncomputable def evaluate (used cap : Nat) : Bool :=\n"
-             "  @decide (used + 2 ≤ cap) (Classical.propDecidable _)\n"
-             f"{ROWS}{TEST} → {RULE} := by\n  intro h\n  exact @of_decide_eq_true _ (Classical.propDecidable _) h\n",
-    "Static": "import Target\ntheorem certificate : Target.property Target.runtime := by rfl\n",
-    # What the tool of the author refuses: the other direction alone, and the inputs in another order.
-    "Converse": "import Target\ndef evaluate (used cap : Nat) : Bool := decide (used ≤ cap)\n"
-                f"{ROWS}{RULE} → {TEST} := by\n  intro h\n  have h : used + 2 ≤ cap := h\n  simp [evaluate]; omega\n",
-    "Swapped": "import Target\ndef evaluate (used cap : Nat) : Bool := decide (cap = 100 ∧ used < 50)\n"
-               "theorem certificate (cap used : Nat) :\n"
-               f"    {TEST} → {RULE} := by\n  intro h\n  have ⟨h, k⟩ := of_decide_eq_true h\n"
-               "  show used + 2 ≤ cap\n  omega\n",
+    "Stuck": ("room", "(used cap : Nat) (h : evaluate used cap = true) : Room Stuck.code used cap",
+              "@of_decide_eq_true _ (Classical.propDecidable _) h"),
+    "Static": ("small", ": Small Static.code", "rfl"),
+    "Swapped": ("room", "(cap used : Nat) (h : cap = 100 ∧ used < 50) : Room Swapped.code used cap", """by
+  have ⟨h, k⟩ := h
+  show used + 2 ≤ cap
+  omega"""),
     # Proofs from a premise about the same contract, one of each kind.
-    "Link": "import Target\ndef evaluate (used cap : Nat) : Bool := decide (used + 2 ≤ cap)\n"
-            f"theorem certificate (small : Target.p0 Target.runtime) (used cap : Nat) :\n    {RULE} ↔ {TEST} := by\n"
-            "  have small : Target.runtime.size = 2 := small\n"
-            "  show used + Target.runtime.size ≤ cap ↔ _\n  simp [evaluate, small]\n",
-    "OpenLink": "import Target\ndef evaluate (used cap : Nat) : Bool := decide (used + 2 ≤ cap)\n"
-                f"theorem certificate (small : Target.p0 Target.runtime) (used cap : Nat) :\n    {TEST} → {RULE} := by\n"
-                "  have small : Target.runtime.size = 2 := small\n  intro h\n"
-                "  show used + Target.runtime.size ≤ cap\n  simp [evaluate] at h\n  omega\n",
+    "Link": ("room", "(small : Small Link.code) (used cap : Nat) : Room Link.code used cap ↔ used + 2 ≤ cap", """by
+  have small : Link.code.size = 2 := small
+  show used + Link.code.size ≤ cap ↔ _
+  rw [small]"""),
+    "Openlink": ("room", "(small : Small Openlink.code) (used cap : Nat) (h : used + 2 ≤ cap) : Room Openlink.code used cap",
+                 """by
+  have small : Openlink.code.size = 2 := small
+  show used + Openlink.code.size ≤ cap
+  omega"""),
 }
+BEFORE = {"Stuck": "noncomputable def evaluate (used cap : Nat) : Bool := @decide (used + 2 ≤ cap) (Classical.propDecidable _)\n"}
+# This says nothing that a wallet can use: what follows from the rule.
+CONVERSE = """import Room
+import Ethotype.Converse
+theorem converse (used cap : Nat) (h : Room Converse.code used cap) : used ≤ cap := by
+  have h : used + 2 ≤ cap := h
+  omega
+"""
+
+
+def source(name):
+    """The file about one contract."""
+    _, statement, proof = PROOFS[name]
+    return (f"import Room\nimport Small\nimport Ethotype.{name}\n{BEFORE.get(name, '')}"
+            f"theorem {name}.certificate {statement} :=\n  {proof}\n")
+
+
 # The checker's statements against the terms that Lean makes of the same text. No two contracts and no two numbers
 # can change places. Terms are compared without the names of bound variables.
 GOALS = """import Predicate
@@ -106,8 +121,8 @@ def oneWaySwapped : Prop := ∀ c d : ByteArray, Pair c Contract → Alone d →
 
 
 def run(*args, cwd, status=(0,), program=(ETHOTYPE,), settings=None):
-    env = dict(os.environ, ETHOTYPE_GATEWAYS="https://127.0.0.1:1", ETHOTYPE_NOTICES="none", **(settings or {}))
-    for name in ("IPFS_PATH", "ETHOTYPE_BLOCKS", "ETHOTYPE_INDEXES"):
+    env = {**os.environ, "ETHOTYPE_GATEWAYS": "https://127.0.0.1:1", "ETHOTYPE_NOTICES": "none", **(settings or {})}
+    for name in {"IPFS_PATH", "ETHOTYPE_BLOCKS", "ETHOTYPE_INDEXES"} - set(settings or {}):
         env.pop(name, None)
     done = subprocess.run([*program, *map(str, args)], cwd=cwd, env=env, capture_output=True, text=True, timeout=300)
     assert done.returncode in status, (args, done.returncode, done.stdout[-500:], done.stderr[-1500:])
@@ -153,19 +168,32 @@ def linked(work):
     return [(ask, "link", ["PASS", "FAIL", "PASS", "UNKNOWN"]), (ask, "openlink", ["PASS", "UNCOVERED", "PASS", "UNKNOWN"])]
 
 
-def wallets(work, rule):
-    """What a wallet reads, from saved copies of the rule and proof files."""
-    def folder(name, **proofs):
-        copy = work / name
-        save_copy(copy, "room", rule)
-        (copy / "two.hex").write_text(TWO.hex())
-        for file, proof in proofs.items():
-            (copy / f"{file}.room.pcc").write_bytes(zlib.compress((work / f"{proof}.pcc").read_bytes(), 9))
-        return copy
+def pack(work, name):
+    """The block of a proof."""
+    return zlib.compress((work / f"{name}.pcc").read_bytes(), 9)
 
-    def check(copy, values, verdict, reason="", *more):
+
+def wallets(work, rule):
+    """What a wallet reads about a saved copy of the rule, with proofs that it finds in indexes or gets as a file."""
+    copy, store = work / "wallet", work / "store"
+    save_copy(copy, "room", rule)
+    (copy / "two.hex").write_text(TWO.hex())
+    store.mkdir()
+
+    def indexes(*names):
+        """An index for each of these proofs, in this order."""
+        keys = []
+        for name in names:
+            block = pack(work, name)
+            listed = index_block({(property_cid(rule), TWO): cid(block)})
+            keys.append(cid(listed, DAG))
+            for key, data in ((cid(block), block), (keys[-1], listed)):
+                (store / key).write_bytes(data)
+        return {"ETHOTYPE_BLOCKS": str(store), "ETHOTYPE_GATEWAYS": "none", "ETHOTYPE_INDEXES": ",".join(keys)}
+
+    def check(settings, values, verdict, reason="", *more):
         inputs = [word for name, value in zip(("used", "cap"), values) for word in ("--input", f"{name}={value}")]
-        done = run("check", "room", "two.hex", *inputs, *more, cwd=copy, status=(0, 1, 2))
+        done = run("check", "room", "two.hex", *inputs, *more, cwd=copy, status=(0, 1, 2), settings=settings)
         assert done.returncode == ("PASS", "FAIL", "UNKNOWN").index(verdict), (values, verdict, done)
         if "--json" in more:
             said = json.loads(done.stdout)
@@ -176,66 +204,63 @@ def wallets(work, rule):
             assert reason in done.stdout, (reason, done.stdout)
         return done
 
-    chosen = ("--proof", "a.room.pcc")
-    alone, refused = folder("alone", a="oneway"), folder("refused", a="wrong")
-    several = folder("several", a="oneway", b="both", c="oneway")
+    for name in ("oneway", "wrong"):
+        (copy / f"{name}.zlib").write_bytes(pack(work, name))
+    chosen, wrong = ("--proof", "oneway.zlib"), ("--proof", "wrong.zlib")
+    alone, refused, several = indexes("oneway"), indexes("wrong"), indexes("oneway", "both")
     open_alone = f"The proof for this contract and rule {OPEN}"
     jobs = [(check, alone, (10, 100), "PASS"), (check, alone, (10, 100), "PASS", "", "--json"),
             (check, alone, (99, 100), "UNKNOWN", open_alone), (check, alone, (60, 100), "UNKNOWN", open_alone, "--json"),
-            (check, alone, (60, 100), "UNKNOWN", f"The supplied proof {OPEN}", *chosen),
-            (check, alone, (99, 100), "UNKNOWN", f"The supplied proof {OPEN}", "--json", *chosen),
-            (check, alone, (10, 100), "PASS", "", *chosen),
+            (check, {}, (60, 100), "UNKNOWN", f"The supplied proof {OPEN}", *chosen),
+            (check, {}, (99, 100), "UNKNOWN", f"The supplied proof {OPEN}", "--json", *chosen),
+            (check, {}, (10, 100), "PASS", "", *chosen),
             # A proof that Lean refuses gets another reason than one that does not cover the inputs.
-            (check, refused, (10, 100), "UNKNOWN", "The supplied proof is not valid for this contract and rule.",
-             "--json", *chosen),
+            (check, {}, (10, 100), "UNKNOWN", "The supplied proof is not valid for this contract and rule.",
+             "--json", *wrong),
             (check, refused, (10, 100), "UNKNOWN", "Lean refused the ones that exist."),
             # The first proof does not cover these inputs, and the next one does.
             (check, several, (10, 100), "PASS"), (check, several, (60, 100), "PASS"), (check, several, (99, 100), "FAIL")]
     results = together(jobs)
-    proof = {name: cid(zlib.compress((work / f"{name}.pcc").read_bytes(), 9)) for name in ("oneway", "both")}
+    proof = {name: cid(pack(work, name)) for name in ("oneway", "both")}
     assert [f"proof={proof[name]} " in done.stdout for name, done in zip(("oneway", "both", "both"), results[-3:])] == [True] * 3
-    done = run("prepare", "room", "two.hex", *chosen, "--out", "guard.json", cwd=alone, status=(2,))
+    done = run("prepare", "room", "two.hex", *chosen, "--out", "guard.json", cwd=copy, status=(2,))
     assert "A one-way proof cannot be prepared" in done.stderr and "Use ethotype check instead" in done.stderr, done
-    assert not (alone / "guard.json").exists() and not done.stdout
+    assert not (copy / "guard.json").exists() and not done.stdout
     return len(jobs) + 1
 
 
 def catalog(work):
     """Several rules at once. A proof that leaves one of them open changes no answer about another one."""
-    folder = work / "catalog"
-    folder.mkdir()
+    folder, blocks = work / "catalog", work / "catalog/blocks"
+    blocks.mkdir(parents=True)
     names = {"open": "oneway", "covered": "oneway", "refuted": "both", "stuck": "stuck", "plain": "static"}
-    tables = {}
-    for name in names:
-        rule = "small" if name == "plain" else "room"
-        table = (work / f"{rule}.expr").read_text()
-        # Each rule reads inputs of its own, so each is another rule with the same table.
-        tables[name] = table.replace("wallet:used wallet:cap", f"wallet:{name}-used wallet:{name}-cap").encode()
-        save_copy(folder / name, name, tables[name])
-    rules = "".join(f'{name} = "{property_cid(table)}"\n' for name, table in tables.items())
-    # One saved choice for each rule, and their blocks where ethotype finds blocks without a network.
-    (folder / "ethotype.toml").write_text(f"# Saved by ethotype add\n[properties]\n{rules}")
-    blocks = folder / "blocks"
-    blocks.mkdir()
-    for name in names:
-        for path in (folder / name).iterdir():
-            if path.name in ("property.cbor", "predicate.expr"):
-                data = path.read_bytes()
-                (blocks / cid(data, 0x71 if path.suffix == ".cbor" else 0x55)).write_bytes(data)
-    (blocks / cid(model_block(), DAG)).write_bytes(model_block())
-    (folder / "two.hex").write_text(TWO.hex())
+    keys, entries = {}, {}
+
+    def keep(data, codec=0x55):
+        (blocks / cid(data, codec)).write_bytes(data)
+        return cid(data, codec)
+
+    keep(model_block(), DAG)
     for name, proof in names.items():
-        (folder / f"two.{name}.pcc").write_bytes(zlib.compress((work / f"{proof}.pcc").read_bytes(), 9))
+        table = (work / f"{'small' if name == 'plain' else 'room'}.expr").read_text()
+        # Each rule reads inputs of its own, so each is another rule with the same table.
+        table = table.replace("wallet:used wallet:cap", f"wallet:{name}-used wallet:{name}-cap").encode()
+        keep(table)
+        keys[name] = keep(property_block(table), DAG)
+        entries[keys[name], TWO] = keep(pack(work, proof))
+    # One saved choice for each rule, and their blocks where ethotype finds blocks without a network.
+    rules = "".join(f'{name} = "{key}"\n' for name, key in keys.items())
+    (folder / "ethotype.toml").write_text(f"# Saved by ethotype add\n[properties]\n{rules}")
+    (folder / "two.hex").write_text(TWO.hex())
     values = {"open": (60, 100), "covered": (10, 100), "refuted": (99, 100), "stuck": (10, 100)}
     inputs = [word for name, pair in values.items() for key, value in zip(("used", "cap"), pair)
               for word in ("--input", f"{name}-{key}={value}")]
-    env = dict(os.environ, ETHOTYPE_GATEWAYS="none", ETHOTYPE_NOTICES="none", ETHOTYPE_BLOCKS=str(blocks))
-    done = subprocess.run([ETHOTYPE, "check", "--local", "two.hex", *inputs], cwd=folder, env=env, capture_output=True,
-                          text=True, timeout=300)
+    done = run("check", "--local", "two.hex", *inputs, cwd=folder, status=(1,), settings={
+        "ETHOTYPE_GATEWAYS": "none", "ETHOTYPE_BLOCKS": str(blocks), "ETHOTYPE_INDEXES": keep(index_block(entries), DAG)})
     lines = dict(line.split(" ", 1) for line in done.stdout.splitlines())
     said = {name: line.split(" ")[0] for name, line in lines.items()}
     assert said == {"open": "UNKNOWN", "covered": "PASS", "refuted": "FAIL", "stuck": "UNKNOWN", "plain": "PASS"}, done
-    assert done.returncode == 1 and OPEN in lines["open"] and OPEN not in lines["stuck"], done
+    assert OPEN in lines["open"] and OPEN not in lines["stuck"], done
 
 
 def documented(folder):
@@ -263,43 +288,38 @@ def documented(folder):
     assert done[3].stdout.startswith("UNKNOWN ") and OPEN in done[3].stdout, done[3]
 
 
+def built(work):
+    """The rules and one proof from each theorem, as files. build finds out which kind of proof it is."""
+    rules = {"room": ["Room", "wallet:used", "wallet:cap"], "small": "Small"}
+    done = build(run, work / "project", {**SOURCES, **{name: source(name) for name in PROOFS}}, rules=rules,
+                 contracts={name.lower(): (TWO.hex(), name) for name in PROOFS})
+    claims = {proof["contract"]: proof["claim"] for proof in done.note["proofs"]}
+    assert claims == {"oneway": "IF", "both": "IFF", "stuck": "IF", "static": "PASS", "swapped": "IF", "link": "IFF",
+                      "openlink": "IF"}, claims
+    for rule in rules:
+        (work / f"{rule}.expr").write_bytes(done.rule(rule))
+    for name, (rule, *_) in PROOFS.items():
+        name = name.lower()
+        (work / f"{name}.pcc").write_bytes(done.proof(rule, name))
+        if "link" not in name:
+            head = (work / f"{name}.pcc").read_text().split("\n")[0]
+            assert head == proof_head(TWO, claims[name], None if claims[name] == "PASS" else int(head.split(" ")[5])), head
+
+
+def refused(work):
+    """What follows from a rule is no answer about it."""
+    done = build(run, work / "converse", {"Room": SOURCES["Room"], "Converse": CONVERSE},
+                 rules={"room": ["Room", "wallet:used", "wallet:cap"]}, contracts={"converse": (TWO.hex(), "Converse")},
+                 status=(2,))
+    assert "has no theorem about a rule" in done.stderr, done
+
+
 def main(work):
-    for name, text in {**SOURCES, **PROOFS}.items():
-        (work / f"{name}.lean").write_text(text)
     (work / "two.hex").write_text(TWO.hex())
     (work / "three.hex").write_text("010203")
-
-    def tool(*args, status=0):
-        return run("lean-export", *args, cwd=work, status=(status,))
-
-    tool("--author", "Room.lean", "room.expr", "wallet:used", "wallet:cap")
-    tool("--author", "Small.lean", "small.expr")
     (work / "Goals.lean").write_text(GOALS)
-    # The tool finds out which kind of proof it is, and says what wallets get from it.
-    names = ["OneWay", "Both", "Stuck", "Static", "Link", "OpenLink", "Converse", "Swapped"]
-
-    def made(name):
-        rule, premises = "small" if name == "Static" else "room", ("0", "small.expr") if "Link" in name else ()
-        return tool(f"{rule}.expr", "two.hex", f"{name}.lean", f"{name.lower()}.pcc", *premises,
-                    status=2 if name in ("Converse", "Swapped") else 0)
-
-    *done, goals = together([*((made, name) for name in names), (lambda: run("env", "lean", "Goals.lean", cwd=work),)])
-    said = dict(zip(names, done))
+    *_, goals = together([(built, work), (refused, work), (lambda: run("env", "lean", "Goals.lean", cwd=work),)])
     assert goals.stdout == "same\n", goals
-    assert [said[name].stdout.strip() for name in names] == ["IF", "IFF", "IF", "PASS", "IFF", "IF", "", ""], said
-    for name, text in (("OneWay", "This is a one-way proof. Wallets get PASS"), ("Stuck", "and never FAIL"),
-                       ("Both", "Wallets get PASS or FAIL from it."), ("Link", "Wallets get PASS or FAIL from it."),
-                       ("OpenLink", "This is a one-way proof.")):
-        assert text in said[name].stderr, said[name].stderr
-    assert "Wallets" not in said["Static"].stderr, said
-    arguments = "Target.property Target.runtime x0 x1", "evaluate x0 x1 = true"
-    for name in ("Converse", "Swapped"):
-        error = said[name].stderr
-        assert "{} ↔ {}\n".format(*arguments) in error and "{1} → {0}\n".format(*arguments) in error, error
-        assert not (work / f"{name.lower()}.pcc").exists()
-    for name, claim in (("oneway", "IF"), ("both", "IFF"), ("stuck", "IF"), ("static", "PASS")):
-        head = (work / f"{name}.pcc").read_text().split("\n")[0]
-        assert head == proof_head(TWO, claim, None if claim == "PASS" else int(head.split(" ")[5])), head
 
     rule = (work / "room.expr").read_bytes()
     # The proof of one direction as one of both.
@@ -310,6 +330,8 @@ def main(work):
         (answer, work, "oneway", covered, "PASS"),
         (answer, work, "oneway", larger, "UNKNOWN", OPEN), (answer, work, "oneway", broken, "UNKNOWN", OPEN),
         (answer, work, "oneway", ("100", "10"), "UNKNOWN", OPEN),
+        # The same from a theorem that has the numbers in the other order.
+        (answer, work, "swapped", covered, "PASS"), (answer, work, "swapped", ("100", "10"), "UNKNOWN", OPEN),
         (answer, work, "both", larger, "PASS"), (answer, work, "both", broken, "FAIL"),
         # A test that the kernel cannot reduce, and values that are none.
         (answer, work, "stuck", covered, "UNKNOWN", "evaluator did not reduce to a Boolean"),

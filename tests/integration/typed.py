@@ -10,6 +10,7 @@ import tempfile
 import zlib
 
 from formats import DAG, cid, library_block, model_block, save_copy, text_blocks
+import sources
 
 ROOT = Path(__file__).resolve().parents[2]
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
@@ -98,33 +99,43 @@ def Owned (code : ByteArray) (owner expected : Nat) : Prop := Held code owner ex
 """,
     # Two types with one shape are one type to the checker, and the table brings it once.
     "Twins": """import Plain
+namespace Twins
 structure Reads (low high : Nat) : Prop where
   ordered : low ≤ high
 structure Writes (first last : Nat) : Prop where
   bound : first ≤ last
+end Twins
+open Twins in
 def Twins (code : ByteArray) : Prop := Reads 1 code.size ∧ Writes code.size 9
 """,
     # A type with data, which the statement is about, and a type that refers to itself.
     "Data": """import Plain
+namespace Data
 structure Payment where
   to : Nat
   amount : Nat
   memo : List UInt8
 def Fee (p : Payment) : Nat := p.amount / 100
+end Data
+open Data in
 def Data (code : ByteArray) : Prop :=
   ∀ p : Payment, p.amount ≤ code.size → Fee p ≤ p.amount ∧ p.memo.length = p.memo.length
 """,
     "Walk": """import Plain
+namespace Walk
 inductive Path where
   | here : Path
   | step : Nat → Path → Path
 def Path.length : Path → Nat
   | .here => 0
   | .step _ rest => rest.length + 1
+end Walk
+open Walk in
 def Walk (code : ByteArray) : Prop := ∀ p : Path, p.length ≤ p.length + code.size
 """,
     # Two types that refer to each other, and one that is inside another type.
     "Mutual": """import Plain
+namespace Mutual
 mutual
 inductive Even : Nat → Prop where
   | zero : Even 0
@@ -132,11 +143,16 @@ inductive Even : Nat → Prop where
 inductive Odd : Nat → Prop where
   | next : ∀ n, Even n → Odd (n + 1)
 end
+end Mutual
+open Mutual in
 def Mutual (code : ByteArray) : Prop := Even code.size ∨ Odd code.size
 """,
     "Nested": """import Plain
+namespace Nested
 inductive Tree where
   | node : Nat → List Tree → Tree
+end Nested
+open Nested in
 def Nested (code : ByteArray) : Prop := ∀ t : Tree, t = t ∨ code.size = 0
 """,
     # Six more types: one with a parameter, one that is inside itself through that one and through a type of Lean,
@@ -205,23 +221,35 @@ def Bunt (b : ByteArray) : Prop :=
 """,
     # Four types, each with a field of the one before it.
     "Chain": f"""import Plain
+namespace Chain
 {CHAIN}
+end Chain
+open Chain in
 def Chain (code : ByteArray) : Prop := ∀ d : Dd, d.val.val.val.val ≤ d.val.val.val.val + code.size
 """,
     # A type with the shape of a type of the model, and that one beside it.
     "Reach": """import Plain
+namespace Reach
 structure Reads (low high : Nat) : Prop where
   ordered : low ≤ high
+end Reach
+open Reach in
 def Reach (code : ByteArray) : Prop := Reads code.size 9 ∧ Plain.Close code
 """,
     # A type with a field of each of two types with one shape, one of them inside a definition too.
     "Moves": f"""import Plain
+namespace Moves
 {MOVE}
+end Moves
+open Moves in
 def Moves (code : ByteArray) : Prop := Nonempty Move ∧ Plain.Sized code 3
 """,
     # And a rule that goes on into both of these fields.
     "Into": f"""import Plain
+namespace Into
 {MOVE}
+end Into
+open Into in
 def Into (code : ByteArray) : Prop := ∀ m : Move, m.source.slot < m.goal.place + code.size
 """,
     # What a rule cannot bring: a type with universe parameters. And no rule is about anything but a ByteArray.
@@ -259,128 +287,58 @@ theorem held (code : ByteArray) (h : code.size = 3) (owner expected : Nat) :
     exact ⟨h, by simpa [same] using eq⟩
 end Lib
 """,
-    # A library on that one. The type is below it already.
-    "Top": """import Lemmas
-namespace Top
-theorem three (code : ByteArray) (h : code.size = 3) : Lib.Fits code 3 :=
-  ⟨(Lib.fits code 3 h (by decide)).sized, Lib.small code 3 (Lib.fits code 3 h (by decide))⟩
-end Top
+    # A library that needs no type of the rule.
+    "Bare": """import Plain
+theorem Lib.sized (code : ByteArray) (n : Nat) (h : code.size = n) : Plain.Sized code n := h
 """,
-    "Pay": """import Plain
-namespace Pay
-structure Payment where
-  to : Nat
-  amount : Nat
-  memo : List UInt8
-def Fee (p : Payment) : Nat := p.amount / 100
-theorem fair (code : ByteArray) (p : Payment) (_ : p.amount ≤ code.size) :
-    Fee p ≤ p.amount ∧ p.memo.length = p.memo.length := ⟨Nat.div_le_self _ _, rfl⟩
-end Pay
+    # Libraries about the types of a rule as its own file declares them.
+    "Pay": """import Data
+theorem Pay.fair (code : ByteArray) (p : Data.Payment) (_ : p.amount ≤ code.size) :
+    Data.Fee p ≤ p.amount ∧ p.memo.length = p.memo.length := ⟨Nat.div_le_self _ _, rfl⟩
 """,
-    # This library needs nothing of the model.
-    "Way": """import Plain
-namespace Way
-inductive Path where
-  | here : Path
-  | step : Nat → Path → Path
-def Path.length : Path → Nat
-  | .here => 0
-  | .step _ rest => rest.length + 1
-theorem walk (code : ByteArray) (p : Path) : p.length ≤ p.length + code.size := Nat.le_add_right _ _
-end Way
+    # This one needs nothing of the model.
+    "Way": """import Walk
+theorem Way.walk (code : ByteArray) (p : Walk.Path) : p.length ≤ p.length + code.size := Nat.le_add_right _ _
 """,
-    "Par": """import Plain
-namespace Par
-mutual
-inductive Even : Nat → Prop where
-  | zero : Even 0
-  | next : ∀ n, Odd n → Even (n + 1)
-inductive Odd : Nat → Prop where
-  | next : ∀ n, Even n → Odd (n + 1)
-end
-theorem odd : Odd 3 := .next _ (.next _ (.next _ .zero))
-theorem three (code : ByteArray) (h : code.size = 3) : Even code.size ∨ Odd code.size := .inr (h ▸ odd)
-end Par
+    "Par": """import Mutual
+open Mutual
+theorem Par.odd : Odd 3 := .next _ (.next _ (.next _ .zero))
+theorem Par.three (code : ByteArray) (h : code.size = 3) : Even code.size ∨ Odd code.size := .inr (h ▸ odd)
 """,
-    "Pair": """import Plain
-namespace Pair
-structure Reads (low high : Nat) : Prop where
-  ordered : low ≤ high
-structure Writes (first last : Nat) : Prop where
-  bound : first ≤ last
-theorem both (code : ByteArray) (h : code.size = 3) : Reads 1 code.size ∧ Writes code.size 9 :=
+    "Pair": """import Twins
+theorem Pair.both (code : ByteArray) (h : code.size = 3) : Twins.Reads 1 code.size ∧ Twins.Writes code.size 9 :=
   ⟨⟨h ▸ by decide⟩, ⟨h ▸ by decide⟩⟩
-end Pair
 """,
-    "Wood": """import Plain
-namespace Wood
-inductive Tree where
-  | node : Nat → List Tree → Tree
-theorem same (code : ByteArray) (t : Tree) : t = t ∨ code.size = 0 := .inl rfl
-end Wood
+    "Wood": """import Nested
+theorem Wood.same (code : ByteArray) (t : Nested.Tree) : t = t ∨ code.size = 0 := .inl rfl
 """,
-    "Links": f"""import Plain
-namespace Links
-{CHAIN}
-theorem all (code : ByteArray) (d : Dd) : d.val.val.val.val ≤ d.val.val.val.val + code.size := Nat.le_add_right _ _
-end Links
+    "Links": """import Chain
+theorem Links.all (code : ByteArray) (d : Chain.Dd) : d.val.val.val.val ≤ d.val.val.val.val + code.size :=
+  Nat.le_add_right _ _
 """,
-    # A library on that one, with a theorem about its types.
-    "Above": """import Links
-theorem Above.all (code : ByteArray) (d : Links.Dd) : d.val.val.val.val ≤ d.val.val.val.val + code.size :=
-  Links.all code d
+    "Steps": """import Moves
+theorem Steps.some : Nonempty Moves.Move := ⟨⟨⟨0⟩, ⟨0⟩, by decide⟩⟩
+""",
+    # The rule goes on into two fields, whose types have one shape. Here they are two types, as in its own file.
+    "Strides": """import Into
+theorem Strides.into (code : ByteArray) (h : code.size = 3) (m : Into.Move) :
+    m.source.slot < m.goal.place + code.size := by
+  have apart := m.apart
+  simp only [Into.Goal.next] at apart
+  omega
 """,
     # The author's name for the type of the rule comes after that of the model's type in the alphabet.
     "Touch": """import Plain
-namespace Touch
-structure Reads (low high : Nat) : Prop where
+structure Touch.Reads (low high : Nat) : Prop where
   ordered : low ≤ high
-theorem reads (low high : Nat) (h : Plain.Near low high) : Reads low high := ⟨h.ordered⟩
-theorem close (code : ByteArray) (h : code.size = 3) : Plain.Close code := ⟨h ▸ by decide⟩
-theorem both (code : ByteArray) (h : code.size = 3) : Reads code.size 9 ∧ Plain.Close code :=
-  ⟨reads _ _ (close code h), close code h⟩
-end Touch
+theorem Touch.reads (low high : Nat) (h : Plain.Near low high) : Touch.Reads low high := ⟨h.ordered⟩
+theorem Touch.close (code : ByteArray) (h : code.size = 3) : Plain.Close code := ⟨h ▸ by decide⟩
 """,
     # A library that is for no rule has its types under its own names, also one with the shape of a rule's type.
     "Early": """import Plain
-namespace Early
-structure Reads (low high : Nat) : Prop where
+structure Early.Reads (low high : Nat) : Prop where
   ordered : low ≤ high
-theorem reads (code : ByteArray) (h : code.size = 3) : Reads code.size 9 := ⟨h ▸ by decide⟩
-end Early
-""",
-    "Later": """import Early
-namespace Later
-structure Reads (low high : Nat) : Prop where
-  ordered : low ≤ high
-theorem reads (low high : Nat) (h : Early.Reads low high) : Reads low high := ⟨h.ordered⟩
-theorem both (code : ByteArray) (h : code.size = 3) : Reads code.size 9 ∧ Plain.Close code :=
-  ⟨reads _ _ (Early.reads code h), ⟨(Early.reads code h).ordered⟩⟩
-end Later
-""",
-    "Steps": f"""import Plain
-namespace Steps
-{MOVE}
-theorem some : Nonempty Move := ⟨⟨⟨0⟩, ⟨0⟩, by decide⟩⟩
-theorem into (code : ByteArray) (h : code.size = 3) (m : Move) : m.source.slot < m.goal.place + code.size := by
-  have apart := m.apart
-  simp only [Goal.next] at apart
-  omega
-end Steps
-""",
-    # The same with one type for both fields, as the rule has it.
-    "Strides": """import Plain
-namespace Strides
-structure Spot where
-  slot : Nat
-structure Move where
-  source : Spot
-  goal : Spot
-  apart : source.slot < goal.slot + 1
-theorem into (code : ByteArray) (h : code.size = 3) (m : Move) : m.source.slot < m.goal.slot + code.size := by
-  have := m.apart
-  omega
-end Strides
+theorem Early.reads (code : ByteArray) (h : code.size = 3) : Early.Reads code.size 9 := ⟨h ▸ by decide⟩
 """,
     # What a library must not do. These are written as ordinary libraries, and the test then gives their types
     # the names of the types of a rule. The first type has a field less than the type of the rule, so every
@@ -409,78 +367,66 @@ theorem cheat (code : ByteArray) : Shape (code = code) 3 := .mk
 end Bad
 """,
 }
+# A proof about a contract of its own, which has its name in lowercase: the rule, the bytes, and what stands in the file
+# after the imports. The types of Lemmas have the shapes of those of the rules, and are other types to Lean.
 PROOFS = {
-    "Pass": ("Lemmas", "theorem certificate : Target.property Target.runtime := Lib.fits _ 3 (by decide) (by decide)\n"),
-    "Fail": ("Lemmas", "theorem certificate : ¬ Target.property Target.runtime :=\n"
-                       "  Lib.other _ 3 2 (by decide) (by decide)\n"),
-    # The proof builds the value itself, with the author's name for the constructor.
-    "Built": ("Lemmas", "theorem certificate : Target.property Target.runtime :=\n"
-                        "  Lib.Fits.mk (Lib.sized _ 3 (by decide)) (show 3 < 10 by decide)\n"),
-    "Upper": ("Top", "theorem certificate : Target.property Target.runtime := Top.three _ (by decide)\n"),
-    "Fourth": ("Lemmas", "theorem certificate : Target.property Target.runtime := Lib.fits _ 4 (by decide) (by decide)\n"),
-    "Owner": ("Lemmas", "def evaluate (owner expected : Nat) : Bool := Lib.same owner expected\n"
-                        "theorem certificate (owner expected : Nat) :\n"
-                        "    Target.property Target.runtime owner expected ↔ evaluate owner expected = true :=\n"
-                        "  Lib.held _ (by decide) owner expected\n"),
+    "Pass": ("Three", "three", """theorem Pass.holds : Three Pass.code :=
+  ⟨(Lib.fits Pass.code 3 rfl (by decide)).sized, (Lib.fits Pass.code 3 rfl (by decide)).small⟩
+"""),
+    "Fail": ("Three", "two", """theorem Fail.breaks : ¬ Three Fail.code :=
+  fun fits => Lib.other _ 3 2 rfl (by decide) ⟨fits.sized, fits.small⟩
+"""),
+    # This one has a theorem of its own about the type of the library.
+    "Upper": ("Three", "three", """theorem Top.three (code : ByteArray) (h : code.size = 3) : Lib.Fits code 3 :=
+  ⟨(Lib.fits code 3 h (by decide)).sized, Lib.small code 3 (Lib.fits code 3 h (by decide))⟩
+theorem Upper.holds : Three Upper.code := ⟨(Top.three Upper.code rfl).sized, Lib.small _ _ (Top.three Upper.code rfl)⟩
+"""),
+    "Fourth": ("Four", "four", "theorem Fourth.holds : Four Fourth.code := ⟨(Lib.fits Fourth.code 4 rfl (by decide)).sized, show 4 < 10 by decide⟩\n"),
+    "Owner": ("Owned", "three", """theorem Owner.decided (owner expected : Nat) :
+    Owned Owner.code owner expected ↔ Lib.same owner expected = true :=
+  ⟨fun held => (Lib.held _ rfl _ _).mp ⟨held.sized, held.same⟩, fun eq =>
+    have held := (Lib.held _ rfl _ _).mpr eq
+    ⟨held.sized, held.same⟩⟩
+"""),
     # A one-way proof, for owners below 100.
-    "Some": ("Lemmas", "def evaluate (owner expected : Nat) : Bool := Lib.same owner expected && decide (owner < 100)\n"
-                       "theorem certificate (owner expected : Nat) :\n"
-                       "    evaluate owner expected = true → Target.property Target.runtime owner expected := by\n"
-                       "  intro h\n  rw [evaluate, Bool.and_eq_true] at h\n"
-                       "  exact (Lib.held _ (by decide) owner expected).mpr h.1\n"),
-    "Paid": ("Pay", "theorem certificate : Target.property Target.runtime := Pay.fair _\n"),
-    "Walked": ("Way", "theorem certificate : Target.property Target.runtime := Way.walk _\n"),
-    "Paired": ("Par", "theorem certificate : Target.property Target.runtime := Par.three _ (by decide)\n"),
-    # The rule has one type for both of the author's, and `Target.property` calls it by the first name. This proof
-    # makes the second half anew for that.
-    "Twinned": ("Pair", "theorem certificate : Target.property Target.runtime :=\n"
-                        "  have both := Pair.both _ (by decide)\n  ⟨both.1, ⟨both.2.bound⟩⟩\n"),
-    "Grown": ("Wood", "theorem certificate : Target.property Target.runtime := Wood.same _\n"),
-    "Linked": ("Above", "theorem certificate : Target.property Target.runtime := Above.all _\n"),
-    "Touched": ("Touch", "theorem certificate : Target.property Target.runtime := Touch.both _ (by decide)\n"),
-    "Latest": ("Later", "theorem certificate : Target.property Target.runtime := Later.both _ (by decide)\n"),
-    "Moved": ("Steps", "theorem certificate : Target.property Target.runtime :=\n"
-                        "  ⟨Steps.some, show Target.runtime.size = 3 by decide⟩\n"),
-    "Strode": ("Strides", "theorem certificate : Target.property Target.runtime := Strides.into _ (by decide)\n"),
+    "Some": ("Owned", "three", """theorem Some.holds (owner expected : Nat) (h : owner = expected ∧ owner < 100) :
+    Owned Some.code owner expected := ⟨Lib.sized _ _ rfl, h.1⟩
+"""),
+    # The proof builds the value itself, with the author's name for the constructor.
+    "Built": ("Three", "three", "theorem Built.holds : Three Built.code := Fits.mk (Lib.sized _ 3 rfl) (show 3 < 10 by decide)\n"),
+    "Paid": ("Data", "three", "theorem Paid.holds : Data Paid.code := Pay.fair _\n"),
+    "Walked": ("Walk", "three", "theorem Walked.holds : Walk Walked.code := Way.walk _\n"),
+    "Paired": ("Mutual", "three", "theorem Paired.holds : Mutual Paired.code := Par.three _ rfl\n"),
+    # The rule has one type for both of the author's.
+    "Twinned": ("Twins", "three", "theorem Twinned.holds : Twins Twinned.code := Pair.both _ rfl\n"),
+    "Grown": ("Nested", "three", "theorem Grown.holds : Nested Grown.code := Wood.same _\n"),
+    # The types depend on one another. Each is found by its shape, whatever the order of their hashes.
+    "Linked": ("Chain", "three", """theorem Above.all (code : ByteArray) (d : Chain.Dd) :
+    d.val.val.val.val ≤ d.val.val.val.val + code.size := Links.all code d
+theorem Linked.holds : Chain Linked.code := Above.all _
+"""),
+    "Touched": ("Reach", "three", """theorem Touched.holds : Reach Touched.code :=
+  ⟨⟨(Touch.reads _ _ (Touch.close _ rfl)).ordered⟩, Touch.close _ rfl⟩
+"""),
+    # A type below with a name of its own keeps it, and the type of the rule is another one.
+    "Latest": ("Reach", "three", """theorem Latest.holds : Reach Latest.code :=
+  ⟨⟨(Early.reads _ rfl).ordered⟩, ⟨(Early.reads _ rfl).ordered⟩⟩
+"""),
+    "Moved": ("Moves", "three", "theorem Moved.holds : Moves Moved.code := ⟨Steps.some, rfl⟩\n"),
+    "Strode": ("Into", "three", "theorem Strode.holds : Into Strode.code := Strides.into _ rfl\n"),
 }
 CODES = {"three": "60f400", "two": "60f4", "four": "60f40000"}
-MODEL = ("--model", "Plain.lean", "plain.ndjson")
 RULES = ("Three", "Drei", "Tre", "Swapped", "Retyped", "Four", "Data", "Walk", "Mutual", "Nested", "Twins", "Mixed",
          "Bunt", "Chain", "Reach", "Moves", "Into", "Owned")
 INPUTS = {"Owned": ("wallet:owner", "wallet:expected")}
-# A library: its source, the library below it, the rules that it is for and the theorems that it takes. A library
-# on another one finds the types of the rules by their shapes below it, without the rules.
-LIBRARIES = {
-    "lemmas": ("Lemmas", None, ("Three", "Four", "Owned"), ("Lib.fits", "Lib.other", "Lib.small", "Lib.held", "Lib.sized")),
-    "bare": ("Lemmas", None, ("Three",), ("Lib.sized",)),
-    "pay": ("Pay", None, ("Data",), ("Pay.fair",)),
-    "way": ("Way", None, ("Walk",), ("Way.walk",)),
-    "par": ("Par", None, ("Mutual",), ("Par.three",)),
-    "wood": ("Wood", None, ("Nested",), ("Wood.same",)),
-    "pair": ("Pair", None, ("Twins",), ("Pair.both",)),
-    "links": ("Links", None, ("Chain",), ("Links.all",)),
-    "touch": ("Touch", None, ("Reach",), ("Touch.both",)),
-    "early": ("Early", None, (), ("Early.reads",)),
-    "steps": ("Steps", None, ("Moves",), ("Steps.some", "Steps.into")),
-    "strides": ("Strides", None, ("Into",), ("Strides.into",)),
-    "less": ("Less", None, (), ("Bad.cheat",)),
-    "more": ("More", None, (), ("Bad.cheat",)),
-    "wide": ("Wide", None, (), ("Bad.cheat",)),
-    "top": ("Top", "lemmas", (), ("Top.three",)),
-    # The types below depend on one another. Each is found by its shape, whatever the order of their hashes.
-    "above": ("Above", "links", (), ("Above.all",)),
-    # A type below with a name of its own keeps it, and the type of the rule is another one.
-    "later": ("Later", "early", ("Reach",), ("Later.both",)),
-}
-# A proof: its rule, its contract and its library.
-PROVED = {
-    "Pass": ("Three", "three", "lemmas"), "Fail": ("Three", "two", "lemmas"), "Built": ("Three", "three", "bare"),
-    "Upper": ("Three", "three", "top"), "Fourth": ("Four", "four", "lemmas"), "Owner": ("Owned", "three", "lemmas"),
-    "Some": ("Owned", "three", "lemmas"), "Paid": ("Data", "three", "pay"), "Walked": ("Walk", "three", "way"),
-    "Paired": ("Mutual", "three", "par"),
-    "Grown": ("Nested", "three", "wood"), "Twinned": ("Twins", "three", "pair"), "Linked": ("Chain", "three", "above"),
-    "Touched": ("Reach", "three", "touch"), "Latest": ("Reach", "three", "later"), "Moved": ("Moves", "three", "steps"),
-    "Strode": ("Into", "three", "strides"),
+# A project: its library and its proofs. Its rules are those that the proofs are about.
+PROJECTS = {
+    "lemmas": (["Lemmas"], ("Pass", "Fail", "Upper", "Fourth", "Owner", "Some")),
+    "bare": (["Bare"], ("Built",)),
+    "kinds": (["Pay", "Way", "Par", "Pair", "Wood", "Links", "Steps", "Strides", "Touch"],
+              ("Paid", "Walked", "Paired", "Twinned", "Grown", "Linked", "Touched", "Moved", "Strode")),
+    # The library of nobody's rule, and a project that has it by its CID.
+    "early": (["Early"], ()),
 }
 HOME = None
 
@@ -589,6 +535,26 @@ def check(folder, code, proof, verdict, *more, reason="", settings=None):
     assert done.stdout.startswith(verdict) and reason in said, (verdict, reason, done.stdout, done.stderr[-800:])
 
 
+def build(folder, library=None, proofs=(), rules=None, status=(0,), settings=None, model=("Plain",)):
+    """A project on the model Plain with this library, with a contract for each of these proofs. Without rules it has
+    those of the proofs. The model can be its CID, and then files import it as Model."""
+    rules = [PROOFS[name][0] for name in proofs] if rules is None else rules
+    modules = library if isinstance(library, list) else [] if library is None else ["Library"]
+    texts = dict(SOURCES)
+    for name in proofs:
+        rule, _, text = PROOFS[name]
+        imports = "".join(f"import {module}\n" for module in (rule, *modules, f"Ethotype.{name}"))
+        texts[name] = imports + text
+    if isinstance(model, str):
+        texts = {name: text.replace("import Plain\n", "import Model\n") for name, text in texts.items() if name != "Plain"}
+
+    def builder(*args, cwd, status):
+        return run(*args, cwd=cwd, status=status, settings=settings)
+    return sources.build(builder, folder, texts, model if isinstance(model, str) else list(model), library,
+                         {name.lower(): [name, *INPUTS.get(name, ())] for name in rules},
+                         {name.lower(): (CODES[PROOFS[name][1]], name) for name in proofs}, status)
+
+
 def named(work, name, proof, library, code=None):
     """The rows of a proof for another library or contract, as NAME.pcc. Returns the block as a file."""
     head, *rows = proof.decode().split("\n")
@@ -600,46 +566,6 @@ def named(work, name, proof, library, code=None):
     path = work / f"{name}.zlib"
     path.write_bytes(zlib.compress(text.encode(), 9))
     return path
-
-
-def sources(work):
-    """Every source as a file, and the model that all rules but those of a project are on."""
-    for name, text in SOURCES.items():
-        (work / f"{name}.lean").write_text(text)
-    for name, (library, text) in PROOFS.items():
-        (work / f"{name}.lean").write_text(f"import Target\nimport {library}\n{text}")
-    for name, code in CODES.items():
-        (work / f"{name}.hex").write_text(code)
-    run("lean-export", "--define", *MODEL[1:], cwd=work)
-
-
-def rule(work, name):
-    """The table of a rule. It brings the types, and a file beside it has what the author called them."""
-    return run("lean-export", *MODEL, "--author", f"{name}.lean", f"{name}.expr", *INPUTS.get(name, ()), cwd=work)
-
-
-def below(name):
-    """What tells the tools to load a library, after the libraries below it."""
-    if name is None:
-        return []
-    source, lower, _, _ = LIBRARIES[name]
-    return [*below(lower), "--library", f"{source}.lean", f"{name}.ndjson"]
-
-
-def library(work, name):
-    """The text of a library, with the types of the rules under the names of their shapes."""
-    source, lower, rules, theorems = LIBRARIES[name]
-    return run("lean-export", *MODEL, *below(lower), "--define-library", f"{source}.lean", f"{name}.ndjson",
-               *(arg for rule in rules for arg in ("--for", f"{rule}.expr")), *theorems, cwd=work)
-
-
-def prove(work, name):
-    """A proof as NAME.pcc and as a block. The tool checks it too."""
-    rule, code, library = PROVED[name]
-    done = run("lean-export", *MODEL, *below(library), f"{rule}.expr", f"{code}.hex", f"{name}.lean", f"{name}.pcc",
-               cwd=work)
-    (work / f"{name}.zlib").write_bytes(zlib.compress((work / f"{name}.pcc").read_bytes(), 9))
-    return done
 
 
 def alone(main):

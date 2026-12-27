@@ -11,7 +11,7 @@ use crate::{
     notices::{self, Answer, Source},
     predicate,
     project::{self, Parcel, Terms},
-    property_dag, proving, sys, toolchain,
+    property_dag, sys, toolchain,
     uint::U256,
     verifier::{self, Evidence, Verdict},
 };
@@ -147,9 +147,7 @@ pub trait World {
 
     /// Proofs in this directory.
     fn saved(&self, reference: &str, code: &[u8]) -> Vec<(PathBuf, Vec<u8>)> {
-        let mut found = project::proofs(reference, code);
-        found.extend(proving::saved(reference, code));
-        found
+        project::proofs(reference, code)
     }
 
     fn verify(&self, prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], evidence: &[Evidence]) -> Result<Vec<Verdict>> {

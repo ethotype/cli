@@ -22,8 +22,10 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
+from checker import BOOL, c, proof, refl  # noqa: E402
 from formats import (DAG, LEAN, Link, cid, dag_cbor, library_block, model_block, proof_head,  # noqa: E402
                      property_block, rule_table, save_copy, text_blocks, unpack)
+from sources import build  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
 # How many libraries one proof may have.
@@ -46,25 +48,31 @@ end Plain
     "Lemmas": """import Plain
 namespace Lib
 theorem sized (code : ByteArray) (n : Nat) (h : code.size = n) : Plain.Sized code n := h
-theorem other (code : ByteArray) (n m : Nat) (h : code.size = m) (ne : m ≠ n) : ¬ Plain.Sized code n :=
-  fun same => ne (h.symm.trans same)
+theorem other (code : ByteArray) (n m : Nat) (h : code.size = m) (ne : Nat.beq m n = false) : ¬ Plain.Sized code n :=
+  fun same => Nat.ne_of_beq_eq_false ne (h.symm.trans same)
 def same (a b : Nat) : Bool := a == b
 theorem owned (code : ByteArray) (h : code.size = 3) (owner expected : Nat) :
     Plain.Owned code owner expected ↔ same owner expected = true := by
   unfold Plain.Owned same
   simp [h]
+def below (owner expected : Nat) : Bool := same owner expected && decide (owner < 100)
+theorem some (code : ByteArray) (h : code.size = 3) (owner expected : Nat) (b : below owner expected = true) :
+    Plain.Owned code owner expected := (owned code h owner expected).mpr (Bool.and_eq_true_iff.mp b).1
 end Lib
 """,
-    # A library on that one.
+    # A theorem about one contract. With what it needs beside the library, it is a library on that one.
     "Top": """import Lemmas
-namespace Top
-theorem three (code : ByteArray) (h : code.size = 3) : Plain.Sized code 3 := Lib.sized code 3 h
-end Top
+import Three
+import Ethotype.Code
+theorem Top.three (code : ByteArray) (h : code.size = 3) : Plain.Sized code 3 := Lib.sized code 3 h
+theorem Code.three : Three Code.code := Top.three _ (by decide)
 """,
-    # The same names as in Lemmas, with proofs that are none. Lean itself has the axiom sorryAx for them.
+    # The same name as in Lemmas, with a proof that is none. Lean itself has the axiom sorryAx for that.
     "Sorry": """import Plain
+theorem Lib.sized (code : ByteArray) (n : Nat) (h : code.size = n) : Plain.Sized code n := sorryAx _ false
+""",
+    "Mixed": """import Plain
 namespace Lib
-theorem sized (code : ByteArray) (n : Nat) (h : code.size = n) : Plain.Sized code n := sorryAx _ false
 theorem cheat (code : ByteArray) : Plain.Sized code 3 := sorryAx _ false
 theorem good (code : ByteArray) (h : code.size = 3) : Plain.Sized code 3 := h
 def Small (_ : ByteArray) : Prop := True
@@ -91,30 +99,31 @@ theorem sized (code : ByteArray) (n : Nat) (h : code.size = n) : Plain.Sized cod
 end Lib
 """,
     # Lean's native_decide declares an axiom for what it has computed.
-    "Native": "import Plain\nnamespace Lib\ntheorem native : 2 + 2 = 4 := by native_decide\nend Lib\n",
+    "Native": "import Plain\nnamespace Lib\ntheorem native : 2 + 2 = 4 := by native_decide\n"
+              "theorem plain : 2 + 2 = 4 := rfl\nend Lib\n",
+    "Used": "import Native\nimport Three\nimport Ethotype.Code\n"
+            "theorem Code.three : Three Code.code := (fun _ => by decide : 2 + 2 = 4 → Code.code.size = 3) Lib.native\n",
+    "Nothing": "import Plain\n",
 }
+# The project for each library: its model, its rules and its contracts.
+OWNED = ["Owned", "wallet:owner", "wallet:expected"]
+PROJECTS = {
+    "lemmas": (["Plain"], ["Lemmas"], {"three": "Three", "owned": OWNED}, {"code": ("60f400", "Top")}),
+    "bytes": ([], ["Bytes"], {"short": "Short"}), "other": (["Other"], None), "sorry": (["Plain"], ["Sorry"]),
+    "mixed": (["Plain"], ["Mixed"]), "slow": (["Plain"], ["Slow"]), "nested": (["Plain"], ["Nested"]),
+}
+# Terms of proofs with these libraries. `r` is the contract.
+R, SIZE = ("r",), refl(("n", 3))
 PROOFS = {
-    "Pass": "import Target\nimport Top\ntheorem certificate : Target.property Target.runtime := Top.three _ (by decide)\n",
-    "Single": "import Target\nimport Lemmas\n"
-              "theorem certificate : Target.property Target.runtime := Lib.sized _ 3 (by decide)\n",
-    "Fail": "import Target\nimport Lemmas\ntheorem certificate : ¬ Target.property Target.runtime :=\n"
-            "  Lib.other _ 3 2 (by decide) (by decide)\n",
-    "Owner": "import Target\nimport Lemmas\ndef evaluate (owner expected : Nat) : Bool := Lib.same owner expected\n"
-             "theorem certificate (owner expected : Nat) :\n"
-             "    Target.property Target.runtime owner expected ↔ evaluate owner expected = true :=\n"
-             "  Lib.owned _ (by decide) owner expected\n",
+    "single": (("a", c("Lib.sized"), R, ("n", 3), SIZE), "three"),
+    "fail": (("a", c("Lib.other"), R, ("n", 3), ("n", 2), refl(("n", 2)), refl(c("Bool.false"), BOOL)), "two", "FAIL"),
+    "owner": (("a", c("Lib.owned"), R, SIZE), "three", "IFF", c("Lib.same")),
     # A one-way proof, for owners below 100.
-    "Some": "import Target\nimport Lemmas\n"
-            "def evaluate (owner expected : Nat) : Bool := Lib.same owner expected && decide (owner < 100)\n"
-            "theorem certificate (owner expected : Nat) :\n"
-            "    evaluate owner expected = true → Target.property Target.runtime owner expected := by\n"
-            "  intro h\n  rw [evaluate, Bool.and_eq_true] at h\n"
-            "  exact (Lib.owned _ (by decide) owner expected).mpr h.1\n",
-    "Good": "import Target\nimport Sorry\ntheorem certificate : Target.property Target.runtime := Lib.good _ (by decide)\n",
-    "Short3": "import Target\nimport Bytes\n"
-              "theorem certificate : Target.property Target.runtime := Lib.short _ (by decide)\n",
+    "some": (("a", c("Lib.some"), R, SIZE), "three", "IF", c("Lib.below")),
+    "good": (("a", c("Lib.good"), R, SIZE), "three"),
+    "short": (("a", c("Lib.short"), R, SIZE), "three"),
     # Without a library.
-    "Alone": "import Target\ntheorem certificate : Target.property Target.runtime := (by decide : Target.runtime.size = 3)\n",
+    "alone": (SIZE, "three"),
 }
 CODES = {"three": "60f400", "two": "60f4"}
 
@@ -257,100 +266,68 @@ def named(work, name, proof, library, code=None, claim=None):
 
 
 def main(work):
-    for name, text in {**SOURCES, **PROOFS}.items():
-        (work / f"{name}.lean").write_text(text)
     for name, code in CODES.items():
         (work / f"{name}.hex").write_text(code)
     three, two = work / "three.hex", work / "two.hex"
 
-    def tool(*args):
-        """A tool of an author. The last argument can be the status that it must end with."""
-        *words, status = args if isinstance(args[-1], tuple) else (*args, (0,))
-        return run(*words, cwd=work, status=status)
+    # What an author writes: the model, two rules on it and the libraries, and a theorem about one contract. All of it
+    # here, side by side, also for the parts below.
+    def made(name, *project, status=(0,)):
+        return build(run, work / f"project-{name}", SOURCES, *project, status=status)
 
-    # What an author writes with the tools: the model, two rules on it, the libraries from their sources and
-    # proofs that name what the libraries declare. All of it here, side by side, also for the parts below.
-    model = ("--model", "Plain.lean", "plain.ndjson")
-    together((tool, "lean-export", "--define", "Plain.lean", "plain.ndjson"),
-             (tool, "lean-export", "--define", "Other.lean", "other.ndjson"))
-    library = ("lean-export", *model, "--define-library")
-    together((tool, "lean-export", *model, "--author", "Three.lean", "three.expr"),
-             (tool, "lean-export", *model, "--author", "Owned.lean", "owned.expr", "wallet:owner", "wallet:expected"),
-             (tool, *library, "Lemmas.lean", "lemmas.ndjson", "Lib.sized", "Lib.other", "Lib.owned"),
-             (tool, "lean-export", "--author", "Short.lean", "short.expr"),
-             (tool, "lean-export", "--define-library", "Bytes.lean", "bytes.ndjson", "Lib.short"))
-    lemmas = (*model, "--library", "Lemmas.lean", "lemmas.ndjson")
-    proof = ("three.expr", "three.hex")
-    answers = together(
-        (tool, "lean-export", *lemmas, "--define-library", "Top.lean", "top.ndjson", "Top.three"),
-        (tool, "lean-export", *lemmas, *proof, "Single.lean", "single.pcc"),
-        (tool, "lean-export", *lemmas, "three.expr", "two.hex", "Fail.lean", "fail.pcc"),
-        (tool, "lean-export", *lemmas, "owned.expr", "three.hex", "Owner.lean", "owner.pcc"),
-        (tool, "lean-export", *model, *proof, "Alone.lean", "alone.pcc"),
-        (tool, "lean-export", *lemmas, "owned.expr", "three.hex", "Some.lean", "some.pcc"),
-        (tool, "lean-export", "--library", "Bytes.lean", "bytes.ndjson", "short.expr", "three.hex", "Short3.lean",
-         "short.pcc"),
-        (tool, *library, "Sorry.lean", "sorry.ndjson", "Lib.sized"),
-        (tool, *library, "Sorry.lean", "mixed.ndjson", "Lib.good", "Lib.cheat", "Lib.small"),
-        (tool, *library, "Slow.lean", "slow.ndjson", "Slow.slow", "Slow.sized"),
-        (tool, *library, "Nested.lean", "nested.ndjson", "Lib.sized", "Lib.leaf"),
-        # What the tools refuse: a library that would declare nothing, and one with an axiom of its own.
-        (tool, "lean-export", *lemmas, "--define-library", "Top.lean", "none.ndjson", "Lib.sized", (2,)),
-        (tool, *library, "Native.lean", "native.ndjson", "Lib.native", (2,)))
-    said = [done.stdout.strip() for done in answers[1:7]]
-    assert said == ["PASS", "FAIL", "IFF", "PASS", "IF", "PASS"], answers
-    assert "This is a one-way proof. Wallets get PASS" in answers[5].stderr, answers[5].stderr
-    assert "These names need nothing that the layers below do not declare" in answers[-2].stderr, answers[-2].stderr
-    assert "is an axiom. A library cannot add one" in answers[-1].stderr, answers[-1].stderr
-    answers = together(
-        (tool, "lean-export", *lemmas, "--library", "Top.lean", "top.ndjson", *proof, "Pass.lean", "pass.pcc"),
-        (tool, "lean-export", *model, "--library", "Sorry.lean", "mixed.ndjson", *proof, "Good.lean", "good.pcc"))
-    assert [done.stdout for done in answers] == ["PASS\n"] * 2, answers
-    table, owned = (work / "three.expr").read_bytes(), (work / "owned.expr").read_bytes()
+    plain = ["Plain"], ["Native"], {"three": "Three"}, {"code": ("60f400", "Used")}
+    *built, nothing, native = together(
+        *((made, name, *project) for name, project in PROJECTS.items()),
+        # What the tools refuse: a library that would declare nothing, and a proof with an axiom of its own.
+        (lambda: made("nothing", ["Plain"], ["Nothing"], status=(2,)),),
+        (lambda: made("native", *plain, status=(2,)),))
+    assert "Nothing has nothing that the layers below do not have" in nothing.stderr, nothing.stderr
+    assert "The library leaves out Lib.native. Tactics, notation and what rests on another axiom" in native.stderr, native.stderr
+    assert "Code.three rests on the axiom Lib.native." in native.stderr, native.stderr
+    built = dict(zip(PROJECTS, built))
+    author = built["lemmas"]
+    table, owned, passes = author.rule("three"), author.rule("owned"), author.proof("three", "code")
     assert table.startswith(b"pcc-rule-v1\n") and owned.startswith(b"pcc-rule-v1 wallet:owner wallet:expected\n")
-    world = World(work, (work / "plain.ndjson").read_bytes())
-    text = {name: (work / f"{name}.ndjson").read_bytes()
-            for name in ("plain", "other", "lemmas", "top", "sorry", "mixed", "slow", "nested", "bytes")}
+    text = {"plain": author.model, "other": built["other"].model, "top": author.above(passes),
+            **{name: project.library for name, project in built.items() if name != "other"}}
+    for name, data in {**{f"{name}.ndjson": data for name, data in text.items()}, "three.expr": table, "owned.expr": owned,
+                       "short.expr": built["bytes"].rule("short")}.items():
+        (work / name).write_bytes(data)
+    world = World(work, text["plain"])
     low = Library(world.cid, text["lemmas"])
     top = Library(low.cid, text["top"])
     # A library has the theorems with their proofs and what only those use. It leaves out what is below it.
     rows = Text(text["lemmas"])
-    assert set(rows.found) == {"Lib.sized", "Lib.other", "Lib.owned", "Lib.same"} and "Plain.Sized" in rows.names
-    assert set(Text(text["top"]).found) == {"Top.three"}
+    assert set(rows.found) == {f"Lib.{name}" for name in ("sized", "other", "owned", "same", "below", "some")}, rows.found
+    # A theorem about one contract states it with the author's names, so its library has those too.
+    above = set(Text(text["top"]).found)
+    assert "Plain.Sized" in rows.names and above == {"Top.three", "Code.three", "Code.code", "Three"}, above
 
     # The program cuts and lists a library like the second implementation in formats.py.
-    key = tool("lean-export", "--cut", "lemmas.ndjson", "parts", world.cid).stdout.strip()
     assert low.listed == dag_cbor({"base": Link(world.cid), "parts": [Link(cid(low.blocks[0]))],
                                    "encoding": "pcc-ndjson-zlib-v1"})
-    assert len(low.listed) == 82 + 41 and key == low.cid == cid(low.listed, DAG), key
-    assert (work / "parts/library.cbor").read_bytes() == low.listed
-    assert [(work / "parts/part-00.zlib").read_bytes()] == low.blocks and len(list((work / "parts").iterdir())) == 2
+    assert len(low.listed) == 82 + 41 and (author.note["model"], author.note["library"]) == (world.cid, low.cid)
+    assert all(author.block(key) == block for library in (low, top) for key, block in library.files().items())
 
-    # The first line of a proof has the uppermost library after the contract.
-    proofs = {name: (work / f"{name}.pcc").read_bytes()
-              for name in ("pass", "single", "fail", "owner", "alone", "good", "some", "short")}
-    heads = {name: proof.split(b"\n")[0].decode() for name, proof in proofs.items()}
-    code = bytes.fromhex(CODES["three"])
-    assert heads["pass"] == proof_head(code, "PASS", library=top.cid) == f"{heads['alone'][:-3]}{top.cid} -", heads
-    assert heads["single"] == proof_head(code, "PASS", library=low.cid) and heads["alone"].endswith(" - -"), heads
-    for name, claim in (("owner", "IFF"), ("some", "IF")):
-        assert heads[name] == proof_head(code, claim, int(heads[name].split(" ")[-1]), low.cid), heads
-    assert b"\nc Top.three\n" in proofs["pass"] and b"\nc Lib.sized\n" in proofs["single"]
-    assert b"\nc Lib.same\n" in proofs["owner"] and heads["alone"].startswith("pcc-proof-v1 PASS 3 ")
+    # The first line of a proof has the uppermost library after the contract. A library for the rules that need no
+    # definitions of their own rests on the model without parts.
+    lean = World(work)
+    bytes_only = Library(lean.cid, text["bytes"])
+    libraries = {"alone": None, "good": Library(world.cid, text["mixed"]).cid, "short": bytes_only.cid}
+    proofs = {name: proof(term, bytes.fromhex(CODES[code]), *more, library=libraries.get(name, low.cid))
+              for name, (term, code, *more) in PROOFS.items()} | {"pass": passes}
+    assert passes.split(b"\n")[0].decode() == proof_head(bytes.fromhex(CODES["three"]), "PASS", library=top.cid), passes
     files = {}
-    for name, proof in proofs.items():
+    for name, data in proofs.items():
+        (work / f"{name}.pcc").write_bytes(data)
         files[name] = work / f"{name}.zlib"
-        files[name].write_bytes(zlib.compress(proof, 9))
+        files[name].write_bytes(zlib.compress(data, 9))
 
     # A wallet has a copy of the rule and finds the blocks of the libraries like those of a model. Here they
     # are in its cache. Both verdicts, with and without inputs, and with one library on another.
     values = ("--input", "owner=12", "--input", "expected=12")
     one, two_layers = world.copy(table, low), world.copy(table, low, top)
     inputs = world.copy(owned, low)
-    # A library for the rules that need no definitions of their own rests on the model without parts.
-    lean = World(work)
-    bytes_only = Library(lean.cid, text["bytes"])
-    assert heads["short"] == proof_head(code, "PASS", library=bytes_only.cid), heads
     together(
         (check, lean.copy((work / "short.expr").read_bytes(), bytes_only), three, files["short"], "PASS"),
         (check, two_layers, three, files["pass"], "PASS"),
@@ -621,7 +598,6 @@ def lists(work, world, table, text, low, proofs, files, **_):
 def chains(work, world, table, text, low, top, proofs, files, **_):
     """The libraries of a proof lead to the model of its rule, in at most four steps."""
     three, rows, jobs = work / "three.hex", Text(text["lemmas"]), []
-    lemmas = ("--model", "Plain.lean", "plain.ndjson", "--library", "Lemmas.lean", "lemmas.ndjson")
 
     def refused(name, reason, proof, libraries, more=None):
         copy = world.copy(table, *libraries, more=more)
@@ -677,7 +653,7 @@ def chains(work, world, table, text, low, top, proofs, files, **_):
         done = run("prepare", "rule", work / "three.hex", "--proof", files[name], "--out", "guard.json",
                    cwd=world.copy(owned, low), status=(2,))
         assert "cannot be prepared" in done.stdout + done.stderr, done
-    # The tools: a rule is written and shown without a library, and no text can stand on another one than its own.
+    # A rule is shown without a library, and no text can stand on another one than its own.
     named(work, "stray", proofs["single"], Library(cid(model_block(), DAG), (work / "lemmas.ndjson").read_bytes()).cid)
     plain = ("--model", "plain.ndjson", "--library", "lemmas.ndjson")
     for args, reason in (
@@ -688,17 +664,15 @@ def chains(work, world, table, text, low, top, proofs, files, **_):
             (("lean-check", "--library", "lemmas.ndjson", "verify", "short.expr", "three.hex", "single.pcc"),
              "No proof names the library"),
             (("lean-check", "--library", "lemmas.ndjson", "verify", "short.expr", "three.hex", "stray.pcc"),
-             "the kernel rejected Lib.sized"),
+             "the kernel rejected Lib."),
             (("lean-check", "--model", "plain.ndjson", *["--library", "lemmas.ndjson"] * 5, "verify", "three.expr",
-              "three.hex", "single.pcc"), "at most 4 libraries"),
-            (("lean-export", *lemmas, "--author", "Three.lean", "again.expr"), "lean-export"),
-            (("lean-export", "--define-library", "Lemmas.lean", "bare.ndjson", "Lib.sized"), "Plain")):
+              "three.hex", "single.pcc"), "at most 4 libraries")):
         done = run(*args, cwd=work, status=(2,))
         assert reason in done.stderr and not done.stdout, (args, done)
-    return len(jobs) + 9
+    return len(jobs) + 7
 
 
-def budgets(work, world, table, text, proofs, **_):
+def budgets(work, world, table, text, **_):
     """The kernel counts what it does for each library apart from the others, the rule and the proof, and it may do
     more for a library than for a model. How the counts end is in test-model and test-own-names."""
     rows = Text(text["slow"])
@@ -713,8 +687,7 @@ def budgets(work, world, table, text, proofs, **_):
     # names a theorem of the lower one, which says what Lib.good says.
     lower = Library(world.cid, again("again", 7))
     upper = Library(lower.cid, again("above", 1, rows.bare()))
-    assert b"\nc Lib.good\n" in proofs["good"]
-    path = named(work, "slowly", proofs["good"].replace(b"\nc Lib.good\n", b"\nc Slow.sized\n"), upper.cid)
+    path = named(work, "slowly", proof(("a", c("Slow.sized"), R, SIZE), bytes.fromhex(CODES["three"])), upper.cid)
     check(world.copy(table, lower, upper), work / "three.hex", path, "PASS")
     return 1
 

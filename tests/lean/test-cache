@@ -14,6 +14,7 @@ uses the folder only if nobody else can change it, and the same forged module sh
 any other folder.
 """
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -29,53 +30,68 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
-from formats import DAG, cid, library_block, model_block, save_copy, text_blocks  # noqa: E402
+from checker import BYTES, NAT, PROP, c, eq, fun, proof, refl, size  # noqa: E402
+from formats import DAG, Text, cid, library_block, model_block, rule_table, save_copy, text_blocks  # noqa: E402
+from sources import build  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
 # Everybody uses the Lean of this machine.
 LEAN = {"ELAN_HOME": os.environ.get("ELAN_HOME", str(Path.home() / ".elan")),
         "XDG_DATA_HOME": os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))}
-SOURCES = {
-    "Plain": "namespace Plain\ndef Sized (code : ByteArray) (n : Nat) : Prop := code.size = n\nend Plain\n",
-    # The same definition under another name, so another model. For its type, the kernel derives two recursors.
+
+
+def sized(code, n):
+    return "a", c("Plain.Sized"), code, n
+
+
+def three_bytes(code):
+    return eq(size(code), ("n", 3))
+
+
+B0, B1, B2 = ("b", 0), ("b", 1), ("b", 2)
+# Every contract of n bytes, and one of two bytes.
+ANY, OF_TWO = (BYTES, NAT, eq(size(B1), B0)), (BYTES, eq(size(B0), ("n", 2)))
+SORRY = c("sorryAx", 0)
+TEXTS = {
+    "plain": Text().define("Plain.Sized", fun(BYTES, NAT, body=PROP, bind="p"), fun(BYTES, NAT, body=eq(size(B1), B0))),
+    "lemmas": Text()
+    .prove("Lib.sized", fun(*ANY, body=sized(B2, B1), bind="p"), fun(*ANY, body=B0))
+    .prove("Lib.other", fun(*OF_TWO, body=("a", c("Not"), sized(B1, ("n", 3))), bind="p"),
+           fun(*OF_TWO, sized(B1, ("n", 3)), body=("a", c("Nat.succ_ne_self"), ("n", 2), (
+               "a", c("Eq.trans", 1), NAT, ("n", 3), size(B2), ("n", 2),
+               ("a", c("Eq.symm", 1), NAT, size(B2), ("n", 3), B0), B1)))),
+    # A library on that one.
+    "top": Text().prove("Top.three", fun(BYTES, three_bytes(B0), body=sized(B1, ("n", 3)), bind="p"),
+                        fun(BYTES, three_bytes(B0), body=("a", c("Lib.sized"), B1, ("n", 3), B0))),
+    # The same name as in lemmas, with a proof that is none. Lean itself has the axiom sorryAx for that.
+    "sorry": Text().prove("Lib.sized", fun(*ANY, body=sized(B2, B1), bind="p"),
+                          fun(*ANY, body=("a", SORRY, sized(B2, B1), c("Bool.false")))),
+    "mixed": Text()
+    .prove("Lib.cheat", fun(BYTES, body=sized(B0, ("n", 3)), bind="p"),
+           fun(BYTES, body=("a", SORRY, sized(B0, ("n", 3)), c("Bool.false"))))
+    .prove("Lib.good", fun(BYTES, three_bytes(B0), body=sized(B1, ("n", 3)), bind="p"), fun(BYTES, three_bytes(B0), body=B0)),
+}
+# The same definition under another name, so another model. For its type, the kernel derives two recursors.
+OTHER = {
     "Other": """namespace Other
 inductive Tree where
   | node : List Tree → Tree
 def Sized (code : ByteArray) (n : Nat) : Prop := code.size = n
+def leaf : Tree := .node []
 end Other
 """,
-    "Three": "import Plain\ndef Three (code : ByteArray) : Prop := Plain.Sized code 3\n",
     "Else": "import Other\ndef Else (code : ByteArray) : Prop := Other.Sized code 3\n",
-    "Lemmas": """import Plain
-namespace Lib
-theorem sized (code : ByteArray) (n : Nat) (h : code.size = n) : Plain.Sized code n := h
-theorem other (code : ByteArray) (n m : Nat) (h : code.size = m) (ne : m ≠ n) : ¬ Plain.Sized code n :=
-  fun same => ne (h.symm.trans same)
-end Lib
-""",
-    "Top": """import Lemmas
-namespace Top
-theorem three (code : ByteArray) (h : code.size = 3) : Plain.Sized code 3 := Lib.sized code 3 h
-end Top
-""",
-    # The same names as in Lemmas, with proofs that are none. Lean itself has the axiom sorryAx for them.
-    "Sorry": """import Plain
-namespace Lib
-theorem sized (code : ByteArray) (n : Nat) (h : code.size = n) : Plain.Sized code n := sorryAx _ false
-theorem cheat (code : ByteArray) : Plain.Sized code 3 := sorryAx _ false
-theorem good (code : ByteArray) (h : code.size = 3) : Plain.Sized code 3 := h
-end Lib
-""",
-    "Pass": "import Target\nimport Top\ntheorem certificate : Target.property Target.runtime := Top.three _ (by decide)\n",
-    "Single": "import Target\nimport Lemmas\n"
-              "theorem certificate : Target.property Target.runtime := Lib.sized _ 3 (by decide)\n",
-    "Fail": "import Target\nimport Lemmas\ntheorem certificate : ¬ Target.property Target.runtime :=\n"
-            "  Lib.other _ 3 2 (by decide) (by decide)\n",
-    "Good": "import Target\nimport Sorry\ntheorem certificate : Target.property Target.runtime := Lib.good _ (by decide)\n",
-    # Without a library.
-    "Alone": "import Target\ntheorem certificate : Target.property Target.runtime := (by decide : Target.runtime.size = 3)\n",
 }
 CODES = {"three": "60f400", "two": "60f4"}
+# The proofs, each with its contract and its library.
+R = ("r",)
+PROOFS = {
+    "pass": (("a", c("Top.three"), R, refl(("n", 3))), "three", "top"),
+    "single": (("a", c("Lib.sized"), R, ("n", 3), refl(("n", 3))), "three", "lemmas"),
+    "fail": (("a", c("Lib.other"), R, refl(("n", 2))), "two", "lemmas", "FAIL"),
+    "good": (("a", c("Lib.good"), R, refl(("n", 3))), "three", "mixed"),
+    "alone": (refl(("n", 3)), "three", None),
+}
 # A proof of three rows: a theorem of the library about every contract, applied to the bytes.
 CHEAT = b"pcc-proof-v1 PASS 0 - - -\nc Lib.cheat\nr\na 0 1\n"
 MODULE, RECORD = "module.olean", "record"
@@ -221,52 +237,29 @@ def user(work, name, home=None, cold=False):
 
 def main(work):
     home = user(work, "first")
-    for name, text in SOURCES.items():
-        (work / f"{name}.lean").write_text(text)
     for name, code in CODES.items():
         (work / f"{name}.hex").write_text(code)
     three, two = work / "three.hex", work / "two.hex"
 
-    def tool(*args):
-        return run(home, *args, cwd=work)
-
-    # What an author writes with the tools: two models, a rule on each, libraries and proofs.
-    plain, other = ("--model", "Plain.lean", "plain.ndjson"), ("--model", "Other.lean", "other.ndjson")
-    together(*((tool, "lean-export", "--define", f"{name}.lean", f"{name.lower()}.ndjson")
-               for name in ("Plain", "Other")))
-    library = ("lean-export", *plain, "--define-library")
-    together((tool, "lean-export", *plain, "--author", "Three.lean", "three.expr"),
-             (tool, "lean-export", *other, "--author", "Else.lean", "else.expr"),
-             (tool, *library, "Lemmas.lean", "lemmas.ndjson", "Lib.sized", "Lib.other"),
-             (tool, *library, "Sorry.lean", "sorry.ndjson", "Lib.sized"),
-             (tool, *library, "Sorry.lean", "mixed.ndjson", "Lib.good", "Lib.cheat"))
-    lemmas = (*plain, "--library", "Lemmas.lean", "lemmas.ndjson")
-    answers = together(
-        (tool, "lean-export", *lemmas, "--define-library", "Top.lean", "top.ndjson", "Top.three"),
-        (tool, "lean-export", *lemmas, "three.expr", "three.hex", "Single.lean", "single.pcc"),
-        (tool, "lean-export", *lemmas, "three.expr", "two.hex", "Fail.lean", "fail.pcc"),
-        (tool, "lean-export", *plain, "three.expr", "three.hex", "Alone.lean", "alone.pcc"),
-        (tool, "lean-export", *other, "else.expr", "three.hex", "Alone.lean", "else.pcc"),
-        (tool, "lean-export", *plain, "--library", "Sorry.lean", "mixed.ndjson", "three.expr", "three.hex",
-         "Good.lean", "good.pcc"))
-    assert [done.stdout for done in answers[1:]] == ["PASS\n", "FAIL\n", "PASS\n", "PASS\n", "PASS\n"], answers
-    done = tool("lean-export", *lemmas, "--library", "Top.lean", "top.ndjson", "three.expr", "three.hex",
-                "Pass.lean", "pass.pcc")
-    assert done.stdout == "PASS\n", done
-    text = {name: (work / f"{name}.ndjson").read_bytes()
-            for name in ("plain", "other", "lemmas", "top", "sorry", "mixed")}
-    table, table_else = (work / "three.expr").read_bytes(), (work / "else.expr").read_bytes()
-    world, world_else = Layer(text["plain"]), Layer(text["other"])
+    # A rule on each of two models, and libraries on the first one.
+    other = build(partial(run, home), work / "other", OTHER, ["Other"], rules={"else": "Else"})
+    text = {name: written.data() for name, written in TEXTS.items()}
+    table, table_else = rule_table(fun(BYTES, body=sized(B0, ("n", 3)))), other.rule("else")
+    world, world_else = Layer(text["plain"]), Layer(other.model)
     low, sorry, mixed = (Layer(text[name], world) for name in ("lemmas", "sorry", "mixed"))
     top = Layer(text["top"], low)
     # The text of a library of one model as a library of the other model: the same parts under another CID.
     moved = Layer(text["lemmas"], world_else)
-    proofs = {name: (work / f"{name}.pcc").read_bytes() for name in ("pass", "single", "fail", "alone", "else", "good")}
-    files = {}
-    for name, proof in proofs.items():
+    code = {name: bytes.fromhex(digits) for name, digits in CODES.items()}
+    above, proofs, files = {"lemmas": low, "top": top, "mixed": mixed}, {}, {}
+    for name, (term, contract, library, *claim) in PROOFS.items():
+        proofs[name] = proof(term, code[contract], *claim, library=above[library].cid if library else None)
+        (work / f"{name}.pcc").write_bytes(proofs[name])
         files[name] = work / f"{name}.zlib"
-        files[name].write_bytes(zlib.compress(proof, 9))
-    code = {name: bytes.fromhex(text) for name, text in CODES.items()}
+        files[name].write_bytes(zlib.compress(proofs[name], 9))
+    # What the tool of the checker reads.
+    for name, data in {"three.expr": table, **{f"{name}.ndjson": data for name, data in text.items()}}.items():
+        (work / name).write_bytes(data)
     # The proof that was written for the honest library, for the one whose theorem of that name has no proof,
     # and for the one on the other model. The contract of two bytes is not three bytes long, and a library
     # says that every contract is.
@@ -289,7 +282,7 @@ def main(work):
         ("a theorem without one", copy(table, world, mixed), two, files["cheat"], "UNKNOWN"),
         ("the same name without a proof", answer_free, three, files["sorry"], "UNKNOWN"),
         # Another model, and libraries that do not belong to it.
-        ("another model", copy(table_else, world_else), three, files["else"], "PASS"),
+        ("another model", copy(table_else, world_else), three, files["alone"], "PASS"),
         ("a library of another model", copy(table_else, world_else, low), three, files["single"], "UNKNOWN"),
         ("the same text on another model", copy(table_else, world_else, moved), three, files["moved"], "UNKNOWN"),
     ]
@@ -297,7 +290,7 @@ def main(work):
     def answers():
         return together(*((check, home, *row[1:]) for row in rows))
 
-    # A rule is shown from its model alone, and that keeps the model. Start without the layers of the tools.
+    # A rule is shown from its model alone, and that keeps the model. Start without the layers of the build.
     shutil.rmtree(layers(home))
     show = ("show", "rule", "--print", "Plain.Sized")
     shown = [run(home, *show[:2 + 2 * (i > 1)], cwd=one).stdout for i in range(4)]
@@ -315,7 +308,7 @@ def main(work):
     assert modules == {layer.cid: whole(home, layer) for layer in (*stack, mixed, world_else)}
     assert kept(home) == (set(modules), set())
     # A theorem that rests on sorryAx is refused when its library and its model are modules too.
-    done = run(home, "lean-check", *plain[:1], plain[2], "--library", "mixed.ndjson", "verify", "three.expr", "two.hex",
+    done = run(home, "lean-check", "--model", "plain.ndjson", "--library", "mixed.ndjson", "verify", "three.expr", "two.hex",
                "cheat.pcc", cwd=work, status=(2,))
     assert "forbidden axiom sorryAx" in done.stderr and not done.stdout, done
     # A proof with libraries and one without them on kept layers have the processor time of a check that replays the
@@ -330,7 +323,7 @@ def main(work):
     # The parts below have users of their own, so that they can run side by side.
     users = {name: user(work, name, home, cold) for name, cold in (
         ("failures", True), ("open", False), ("off", False), ("forged", False), ("unused", False))}
-    sorry_tool = ("lean-check", plain[0], plain[2], "--library", "sorry.ndjson", "verify", "three.expr", "three.hex", "sorry.pcc")
+    sorry_tool = ("lean-check", "--model", "plain.ndjson", "--library", "sorry.ndjson", "verify", "three.expr", "three.hex", "sorry.pcc")
     *counts, removed = together(
         (damage, home, stack, two_layers, three, files["pass"], cold[0]),
         (failures, work, users["failures"], world, low, top, table, copy, three, files, two_layers, answer_free),

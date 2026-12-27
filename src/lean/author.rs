@@ -172,7 +172,7 @@ impl Bench {
         self.run(&Below::default(), more, args).map(drop)
     }
 
-    /// The table of the rule `name` in this compiled module, and what the author called the types that it brings.
+    /// The table of the rule `name` in this compiled module.
     pub fn rule(
         &mut self,
         model: &Arc<Text>,
@@ -180,18 +180,14 @@ impl Bench {
         name: &str,
         inputs: &[String],
         more: &[PathBuf],
-    ) -> Result<(Rule, Option<Vec<u8>>)> {
+    ) -> Result<Rule> {
         let header = String::from_utf8_lossy(&inputs::header(inputs)?).into_owned();
         let out = self.place()?.join("rule.expr");
         let args = vec!["rule".into(), module.into(), name.into(), header.into(), out.clone().into()];
         let below = Below { model: model.clone(), libraries: vec![] };
         let used = self.run(&below, more, args)? == "MODEL\n";
         let table = read(&out, limits::RULE, "The table of this rule")?;
-        let rule = if used { Rule::new(table, model.clone()) } else { Rule::plain(table) };
-        let names = out.with_extension("expr.names");
-        let names =
-            if rule.brings_types() { Some(read(&names, limits::RULE, "The names of its types")?) } else { None };
-        Ok((rule, names))
+        Ok(if used { Rule::new(table, model.clone()) } else { Rule::plain(table) })
     }
 
     /// An error if the project reads the rule in another way than its table.

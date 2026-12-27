@@ -3,12 +3,12 @@ use crate::{
     error::{Error, Kind, Result},
     invalid, limits,
     models::Rule,
-    need, project,
+    need,
     sys::{self, Limits, TempDir},
     toolchain,
 };
 use std::{
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     time::{Duration, Instant},
@@ -16,13 +16,11 @@ use std::{
 
 pub mod author;
 pub mod check;
-pub mod export;
 mod layers;
 pub mod modules;
 pub mod runtime;
 mod tool;
 
-use export::Own;
 pub use tool::tool;
 
 /// A file of the Lean sources. They are part of the program, so nobody can change them on disk.
@@ -59,11 +57,6 @@ impl Limit {
         self.end.saturating_duration_since(Instant::now())
     }
 
-    /// The same limit, or so much time from now on if that is less.
-    fn within(self, time: Duration) -> Self {
-        Self { seconds: self.seconds, end: self.end.min(Instant::now() + time) }
-    }
-
     fn passed(self) -> Error {
         let text = format!("Local processing timed out after {}s. Retry with fewer simultaneous jobs.", self.seconds);
         Error::new(Kind::Timeout, text)
@@ -88,17 +81,6 @@ impl Log {
         match self {
             Self::Live => sys::progress(text),
             Self::Kept(kept) => kept.extend(format!("{text}\n").bytes()),
-        }
-    }
-
-    /// Pass on what another log has kept, as if it had been said here.
-    pub fn pass(&mut self, other: &Self) {
-        let Self::Kept(said) = other else { return };
-        match self {
-            Self::Live => {
-                let _ = io::stderr().write_all(said);
-            }
-            Self::Kept(kept) => kept.extend(said),
         }
     }
 
@@ -219,41 +201,6 @@ fn definition(name: &str) -> bool {
         })
 }
 
-/// Whether a project can have a proof of this rule at all. Otherwise say what to do.
-pub fn provable(rule: &Rule) -> Result {
-    need!(
-        !rule.brings_types(),
-        "This rule brings types of its own. A proof of it needs a library that declares them, and a project cannot \
-         name one yet. Write such a proof with ethotype lean-export"
-    );
-    Ok(())
-}
-
-/// Compile a trusted proof and return the checked, uncompressed table. components are premises, each with the number of
-/// the contract that it is about.
-pub fn prove(rule: &Rule, code: &[u8], source: &Path, components: &[(usize, Rule)]) -> Result<Vec<u8>> {
-    toolchain::require()?;
-    provable(rule)?;
-    let source_of_model = if rule.model().parts().is_empty() { None } else { project::model()? };
-    need!(
-        rule.model().parts().is_empty() || source_of_model.is_some(),
-        "This rule has a model of its own. To write a proof, put the source file of the model in this directory and \
-         add the line model = \"NAME.lean\" at the top of ethotype.toml"
-    );
-    let own = Own { source: source_of_model.as_deref(), model: rule.model().clone(), libraries: &[] };
-    let mut log = Log::quiet();
-    match export::proof(rule, code, source, components, &own, &mut log, Limit::seconds(360)) {
-        Ok((table, _)) => Ok(table),
-        Err(err) if err.kind == Kind::Timeout => Err(err),
-        Err(err) => {
-            export::explain(&err, &mut log);
-            let text = shorten(&log.text());
-            let start = text.char_indices().rev().nth(1499).map_or(0, |(start, _)| start);
-            Err(invalid!("{}", format!("Lean did not accept this proof.\n{}", &text[start..]).trim_end()))
-        }
-    }
-}
-
 /// Lean prints the whole contract as one number.
 pub fn shorten(text: &str) -> String {
     let mut out = String::new();
@@ -285,29 +232,6 @@ mod tests {
     #[test]
     fn the_toolchain_is_unchanged() {
         assert_eq!(crate::content::hex(&crate::content::sha256(PINNED.0)), PINNED.1);
-    }
-
-    #[test]
-    fn a_part_of_a_task_has_no_more_time_than_the_task() {
-        let hour = Duration::from_secs(3600);
-        let short = Limit::seconds(7200).within(Duration::from_secs(2));
-        assert!(short.left() <= Duration::from_secs(2) && short.left() > Duration::from_secs(1));
-        assert!(Limit::seconds(2).within(hour).left() <= Duration::from_secs(2));
-        assert_eq!(Limit::seconds(0).within(hour).left(), Duration::ZERO);
-        // The error still names the limit of the task.
-        assert!(short.passed().text.contains("after 7200s"));
-    }
-
-    #[test]
-    fn messages_can_wait_for_their_place() {
-        let (mut log, mut held) = (Log::quiet(), Log::quiet());
-        log.say("first");
-        held.say("held back");
-        log.pass(&held);
-        log.pass(&Log::Live);
-        log.say("last");
-        assert_eq!(log.text(), "first\nheld back\nlast");
-        assert_eq!(held.text(), "held back");
     }
 
     #[test]

@@ -1,13 +1,123 @@
 import PccCodec
-import Lean.Data.Json
 import Lean.Environment
 import Lean.Util.Sorry
+
+open Lean
+namespace PCC
+
+/- A proof is written with types that its author declared, under names that the author chose, and the checker has the
+   types of the rule under the names of their shapes. These functions find the author's types for those of a rule. -/
+
+/-- Whether a constant comes with Lean or with the tools, and not from a file of the author. -/
+private def shipped (env : Environment) (n : Name) : Bool :=
+  match env.getModuleIdxFor? n with
+  | some i => (env.header.moduleNames[i.toNat]?).any fun module =>
+      [`Init, `Std, `Lean].contains module.getRoot ||
+        (verifierModules ++ [`PccPack, `PccExport, `PccText, `PccStated]).contains module
+  | none => false
+
+/-- A term of the author with other names for some of its constants, like `renamed`, also inside the author's own
+    definitions: one that uses such a name is written out, because it has the old names in it. Nothing in a module
+    before `first` uses them. The state has the definitions that were seen, and the body of those that change. -/
+private partial def rewritten (env : Environment) (names : NameMap Name) (first : Nat) (e : Expr) :
+    StateM (NameMap (Option Expr) × Std.HashMap Expr Expr) Expr := do
+  if let some found := (← get).2[e]? then return found
+  let sub := rewritten env names first
+  let found ← match e with
+    | .const n us => do
+      if let some name := names.find? n then return .const name us
+      if (env.getModuleIdxFor? n).any (·.toNat < first) then return e
+      let some info := env.find? n | return e
+      let body ← match (← get).1.find? n with
+        | some known => pure known
+        | none => do
+          let some body := info.value? (allowOpaque := true) | return e
+          let changed ← sub body
+          let changed := if changed == body then none else some changed
+          modify fun s => (s.1.insert n changed, s.2)
+          pure changed
+      pure <| (body.map (·.instantiateLevelParams info.levelParams us)).getD e
+    | .proj n i x => return .proj ((names.find? n).getD n) i (← sub x)
+    | .app f x => pure <| e.updateApp! (← sub f) (← sub x)
+    | .lam _ t b _ => pure <| e.updateLambdaE! (← sub t) (← sub b)
+    | .forallE _ t b _ => pure <| e.updateForallE! (← sub t) (← sub b)
+    | .letE _ t v b _ => pure <| e.updateLetE! (← sub t) (← sub v) (← sub b)
+    | .mdata _ x => sub x
+    | _ => pure e
+  modify fun s => (s.1, s.2.insert e found)
+  return found
+
+/-- A term of the author with other names for these types, their constructors and their recursors, also where a
+    definition of the author uses them. -/
+def respelled (env : Environment) (names : NameMap Name) (e : Expr) : Expr :=
+  let file := fun (n : Name) => ((env.getModuleIdxFor? n).map (·.toNat)).getD env.header.moduleNames.size
+  let first := names.foldl (fun least n _ => min least (file n)) env.header.moduleNames.size
+  Id.run <| (rewritten env names first e).run' ({}, {})
+
+/-- The author's types that are the types which a rule brings: those with the same parameters and with types
+    and constructor types that the kernel finds equal, once the author's definitions are unfolded. `checker` has
+    what the checker declares. A type that is there under the author's name is never the type of a rule, and what
+    comes with Lean or with the tools is none either. `brought` has each type after the types that it uses.
+
+    Two types of the author can have one shape, and they are one type of the rule. So a third type may use both,
+    where the rule has the one twice. To compare it, the second of the two is written as the first.
+
+    Returns the name of the shape for every such type of the author, its constructors and its recursors, and for
+    each name of a shape the first such type of the author: the one from the last file, as the uppermost library
+    is where a proof finds the types of its rule, and of two in one file the first in the alphabet. -/
+def ownTypes (env : Environment) (checker : Kernel.Environment) (brought : Array Brought) :
+    NameMap Name × NameMap Name := Id.run do
+  if brought.isEmpty then return ({}, {})
+  let families := env.constants.fold (init := #[]) fun found n info => match info with
+    | .inductInfo v =>
+      if v.levelParams.isEmpty && v.all.head? == some n && (shapeType? n).isNone && (checker.find? n).isNone &&
+          !shipped env n then
+        found.push v
+      else found
+    | _ => found
+  let file := fun (n : Name) => ((env.getModuleIdxFor? n).map (·.toNat)).getD env.header.moduleNames.size
+  let families := families.qsort fun a b =>
+    file a.name > file b.name || file a.name == file b.name && a.name.toString < b.name.toString
+  let mut (shapes, authors) := (({} : NameMap Name), ({} : NameMap Name))
+  -- For each further type of the author with the shape of an earlier one, the names of the earlier one.
+  let mut twins : NameMap Name := {}
+  for types in brought do
+    let some named := types.types.head? | continue
+    for first in families do
+      unless first.numParams == types.params && first.all.length == types.types.length do continue
+      -- The names of a shape and the author's names for the same things, type by type.
+      let mut pairs := (List.range first.numNested).map fun i =>
+        (Name.str named.name s!"rec_{i + 1}", Name.str first.name s!"rec_{i + 1}")
+      let mut counted := true
+      for type in types.types, member in first.all do
+        let ctors := match env.find? member with
+          | some (.inductInfo v) => v.ctors
+          | _ => []
+        counted := counted && ctors.length == type.ctors.length
+        pairs := (type.name, member) :: (type.name ++ `rec, member ++ `rec) :: (type.ctors.map (·.name)).zip ctors ++ pairs
+      let own := renamed (pairs.foldl (fun map (shape, author) => map.insert shape author) authors)
+      let others := pairs.foldl (fun map (_, author) => map.erase author) twins
+      let same := fun (shape : Expr) (name : Name) => match pairs.find? (·.1 == name) with
+        | some (_, author) => (env.find? author).any fun info =>
+            let type := if others.isEmpty then info.type else respelled env others info.type
+            (Kernel.isDefEq env {} (own shape) type).toOption == some true
+        | none => false
+      let fits := counted && types.types.all fun type =>
+        same type.type type.name && type.ctors.all fun ctor => same ctor.type ctor.name
+      if fits then
+        for (shape, author) in pairs do
+          shapes := shapes.insert author shape
+          match authors.find? shape with
+          | some earlier => if earlier != author then twins := twins.insert author earlier
+          | none => authors := authors.insert shape author
+  return (shapes, authors)
+
+end PCC
 
 namespace PCC.Producer
 /- Offline producer. Close the rule or proof, inline every
    producer-only definition and lemma, and preserve sharing via back references.
    Binder names and pretty-printing metadata have no kernel significance. -/
-open Lean
 
 structure Table where
   ids : Std.HashMap Expr Nat := {}
@@ -107,21 +217,10 @@ structure Shapes where
   shaped : NameMap Name := {}
   /-- The rows `t` of the rule, each after the types that it uses. -/
   brought : Array PCC.Brought := #[]
-  /-- For each type the name of its shape and the names that its author gave: no part of the rule. -/
-  display : Array Json := #[]
   /-- Definitions of the author, written out. -/
   bodies : NameMap Expr := {}
 
 abbrev Shape := StateT Shapes IO
-
-/-- The names of the fields of a constructor, after the parameters of its type. -/
-private def fields (type : Expr) (params : Nat) : List String := Id.run do
-  let mut (type, names) := (type, #[])
-  for i in [0:type.getForallBinderNames.length] do
-    let .forallE name _ body _ := type | break
-    if i ≥ params then names := names.push (name.toString false)
-    type := body
-  return names.toList
 
 mutual
 
@@ -192,7 +291,7 @@ partial def canonical (base producer : Environment) (n : Name) : Shape Name := d
     | .error reason => throw <| refused s!"it uses {reason}"
   let named := (members.zip names).foldl (fun map (member, name) => map.insert member name) ({} : NameMap Name)
   let mut shaped := (← get).shaped
-  let mut (rows, display) := (#[], (← get).display)
+  let mut rows := #[]
   for (member, _, type, ctors) in types, name in names do
     shaped := shaped.insert member name |>.insert (member ++ `rec) (name ++ `rec)
     let mut written := #[]
@@ -200,9 +299,6 @@ partial def canonical (base producer : Environment) (n : Name) : Shape Name := d
       shaped := shaped.insert ctor (.str name s!"c{k}")
       written := written.push (Constructor.mk (.str name s!"c{k}") (PCC.renamed named type))
     rows := rows.push (InductiveType.mk name (PCC.renamed named type) written.toList)
-    display := display.push <| Json.mkObj [("name", name.toString false), ("type", member.toString false),
-      ("constructors", toJson (ctors.map (·.1.toString false))),
-      ("fields", toJson (← ctors.mapM fun (ctor, _) => return fields (← find ctor).type first.numParams))]
   -- A type that uses itself inside another type has further recursors, which the kernel names after the first type.
   for i in [1:first.numNested + 1] do
     shaped := shaped.insert (.str first.name s!"rec_{i}") (.str (names.headD first.name) s!"rec_{i}")
@@ -210,7 +306,7 @@ partial def canonical (base producer : Environment) (n : Name) : Shape Name := d
   let mut brought := (← get).brought
   unless brought.any (·.types.head?.map (·.name) == names.head?) do
     brought := brought.push { params := first.numParams, types := rows.toList }
-  modify fun s => { s with shaped, brought, display }
+  modify fun s => { s with shaped, brought }
   let some name := shaped.find? n | throw <| IO.userError s!"{n} is no part of the type {first.name} that a rule can name"
   return name
 

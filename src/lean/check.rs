@@ -289,7 +289,8 @@ mod tests {
             [&[top.clone(), low.clone()][..], std::slice::from_ref(&top), &[low.clone(), low.clone(), top.clone()]]
         {
             let question = Question::Folder { action: "check", folder: folder.path(), model: &model, libraries };
-            let error = ask(question, &mut Log::quiet(), Limit::seconds(5)).unwrap_err().text;
+            // The first run of a new version compiles the checker.
+            let error = ask(question, &mut Log::quiet(), Limit::seconds(120)).unwrap_err().text;
             assert!(error.contains("of this proof rests on"), "{error}");
         }
     }

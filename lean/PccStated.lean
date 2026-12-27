@@ -30,8 +30,8 @@ def rule (source : Model.Source) (module name : Name) (header path : String) : I
     throw <| IO.userError <| "rule arguments must match the declared inputs: a ByteArray for the contract and for each " ++
       "code:SLOT, then a Nat for each other input, returning Prop"
   -- A rule with a structure or an inductive type of its own brings that type. Its table declares it before the
-  -- term, under the name of its shape. What the author called the types, their constructors and their fields goes
-  -- to a file beside the table and is no part of the rule.
+  -- term, under the name of its shape. What the author called the types, their constructors and their fields is no
+  -- part of the rule.
   let (shapes, body) ← closed base env name
   let mut kernel := base.toKernelEnv
   for types in shapes.brought do
@@ -40,7 +40,6 @@ def rule (source : Model.Source) (module name : Name) (header path : String) : I
     | .error reason => throw <| IO.userError s!"The checker would refuse a type of this rule: {reason}"
   let rows ← IO.ofExcept <| (table shapes.brought body).mapError IO.userError
   IO.FS.writeFile path ("\n".intercalate (header :: rows.toList) ++ "\n")
-  unless shapes.brought.isEmpty do IO.FS.writeFile (path ++ ".names") ((Json.arr shapes.display).compress ++ "\n")
   -- A rule that needs nothing from the author's model is a rule on the empty one.
   let terms := body :: shapes.brought.toList.flatMap fun row =>
     row.types.flatMap fun type => type.type :: type.ctors.map (·.type)
@@ -75,17 +74,23 @@ def agrees (source : Model.Source) (module name : Name) (path : String) : IO Uni
   let some (terms, brought) := decode rows | throw <| IO.userError "invalid rule table"
   let own := fun loaded found => renamed (ownTypes env loaded (brought ++ found)).1
   let checker ← source.stack (← Export.base).toKernelEnv env.toKernelEnv own (Export.project [·])
-  let term := renamed (ownTypes env checker.top brought).2 (terms.back?.getD (mkSort .zero))
-  let goal := mkApp3 (mkConst `Eq [.succ .zero]) info.type (mkConst name) term
-  let proof := mkApp2 (mkConst `Eq.refl [.succ .zero]) info.type (mkConst name)
+  let term := terms.back?.getD (mkSort .zero)
+  let (shapes, authors) := ownTypes env checker.top brought
+  -- Both with the types of the rule under the names of their shapes. Two types of the author can have one shape.
+  let body := respelled env shapes (mkConst name)
+  let goal := mkApp3 (mkConst `Eq [.succ .zero]) info.type body term
+  let proof := mkApp2 (mkConst `Eq.refl [.succ .zero]) info.type body
   let decl := Declaration.thmDecl { name := `_pcc.same, levelParams := [], type := goal, value := proof }
   let same : Option Bool ← alone fun _ => do
-    match env.toKernelEnv.addDeclCore Limits.steps.toUSize Limits.depth.toUSize decl none with
+    let mut kernel := env.toKernelEnv
+    for types in brought do if let .ok (next, _) := bring kernel types then kernel := next
+    match kernel.addDeclCore Limits.steps.toUSize Limits.depth.toUSize decl none with
     | .ok _ => return none
     | .error e => return some (unfinished? e).isSome
   let some undecided := same | return
   let reason := if undecided then "The kernel could not decide in time whether the two are the same"
     else "The two are not the same"
+  let term := renamed authors term
   -- What differs can be an argument that Lean fills in, and only then those are worth their room.
   let full := (← spelledOut env (nameless info.value)) == (← spelledOut env (nameless term))
   let (own, published) := (← spelledOut env info.value full, ← spelledOut env term full)
@@ -289,7 +294,6 @@ def proofs (source : Model.Source) (path out : String) : IO Unit := do
   let brought := rules.foldl (fun all rule => all ++ rule.brought) #[]
   let own := fun loaded found => renamed (ownTypes env loaded (brought ++ found)).1
   let below ← source.stack base.toKernelEnv env.toKernelEnv own (Export.project [·])
-  let authors := (ownTypes env below.top (brought ++ below.shapes)).2
   let contract := contractTerm (← readContract (← text spec "code"))
   let mut problems : Array String := #[]
   let mut good : Array Found := #[]
@@ -323,7 +327,7 @@ def proofs (source : Model.Source) (path out : String) : IO Unit := do
           problems := problems.push <| s!"{module} has several theorems about {(rules[found.rule]?.map (·.name)).getD `Rule}: " ++
             s!"{", ".intercalate (twins.toList.map (·.theorem_.toString))}. Name the one to publish"
       else good := good.push found
-  -- The checker's own statement, for the author's names. The kernel says whether the theorem proves it.
+  -- The checker's own statement, about the rule as its definition has it. The kernel says whether the theorem proves it.
   let mut proved : Array Found := #[]
   for found in good do
     let some rule := rules[found.rule]? | continue
@@ -332,8 +336,8 @@ def proofs (source : Model.Source) (path out : String) : IO Unit := do
         else s!"rests on the axiom {axiom_}, which no wallet accepts"
       continue
     let premises := found.premises.filterMap fun (i, contracts) =>
-      rules[i]?.map fun rule => { rule := renamed authors rule.term, contracts : Premise }
-    let goal := withTest (← statement found.claim (renamed authors rule.term) contract rule.inputs premises) found.evaluator
+      rules[i]?.map fun rule => { rule := mkConst rule.name, contracts : Premise }
+    let goal := withTest (← statement found.claim (mkConst rule.name) contract rule.inputs premises) found.evaluator
     let same := fun (type value : Expr) => alone fun _ => return (env.toKernelEnv.addDeclCore 0 Limits.depth.toUSize
       (.thmDecl { name := `_pcc.stated, levelParams := [], type, value }) none).toOption.isSome
     if ← same goal found.proof then proved := proved.push found else

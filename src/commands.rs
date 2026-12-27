@@ -258,7 +258,7 @@ pub static COMMANDS: [Command; 18] = [
             place("inputs", "").optional().takes(Takes::Several).hidden(),
             flag("--local", "Check all rules in ethotype.toml").exclusive(),
             option("--catalog", "CID", "Check every rule in a fixed catalog").exclusive(),
-            option("--proof", "CID_OR_FILE", "Use only this proof, for one property"),
+            option("--proof", "CID_OR_FILE", "Use only this proof, for one property. A file has the proof block"),
             flag("--json", "Write one JSON verdict to stdout for one property and one target"),
             option("--input", "NAME=VALUE", "Public input in decimal or 0x hex. Repeat for distinct names")
                 .takes(Takes::Each),
@@ -287,7 +287,7 @@ pub static COMMANDS: [Command; 18] = [
             option("--proof", "CID_OR_FILE", "Proof CID or file. Default searches proof indexes"),
             option("--out", "FILE", "New predicate file").required(),
         ],
-        examples: "ethotype prepare sole-signer account.hex --proof account.pcc --out guard.json",
+        examples: "ethotype prepare sole-signer account.hex --out guard.json",
         ..EMPTY
     },
     Command {
@@ -352,19 +352,14 @@ pub static COMMANDS: [Command; 18] = [
     Command {
         name: "prove",
         summary: "Prove or refute a rule for your contract",
-        usage: &["PROPERTY RUNTIME [--lean FILE.lean] [--out FILE]"],
+        usage: &["[-h] PROPERTY RUNTIME"],
         about: "Prove a rule for a contract with a theorem in this project, and check the proof as a wallet does. The \
                 rule is one of ethotype.toml or a published one, which is added to it, and so is the contract. If no \
                 file has a theorem about the two, create one that lets Lean compute the answer. For size-limit and \
                 runtime.hex that is RuntimeSizeLimit.lean. Edit it if a rule needs more. CHECKED means the proof is \
                 valid, also if it refutes the rule. Nothing is published. Lean can run code. Use only files that you \
                 trust.",
-        args: &[
-            PROPERTY,
-            place("RUNTIME", "File with deployed runtime hex, or a contract of ethotype.toml"),
-            option("--lean", "FILE.lean", "Compile a proof of Target.property instead"),
-            option("--out", "FILE", "Also write the proof to this file"),
-        ],
+        args: &[PROPERTY, place("RUNTIME", "File with deployed runtime hex, or a contract of ethotype.toml")],
         examples: "ethotype prove size-limit runtime.hex\n\
                    ethotype check size-limit runtime.hex\n\
                    ethotype prove winterlock.app/quiet-transfer token.hex",
@@ -372,10 +367,11 @@ pub static COMMANDS: [Command; 18] = [
     },
     Command {
         name: "env",
-        summary: "Run Lean with the model of this project",
+        summary: "Run Lean with the modules of this project",
         usage: &["[-h] {lean} FILE.lean"],
-        about: "Run one trusted local Lean file offline with the pinned toolchain and \
-                the model of this project available. Lean code can have side effects.",
+        about: "Run one trusted local Lean file offline with the pinned toolchain. It can import the files of this \
+                project, its model and its contracts, once you have built the project. Lean code can have side \
+                effects.",
         args: &[Arg { value: "{lean}", ..place("tool", "") }, place("FILE.lean", "Trusted local source")],
         examples: "ethotype env lean SizeLimit.lean",
         ..EMPTY

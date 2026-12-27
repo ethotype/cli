@@ -74,26 +74,11 @@ fn olean(folder: &Path, name: &str) -> PathBuf {
 }
 
 /// Lean names a module after its path below the working directory. So the path of the sources does not matter,
-/// as long as Lean runs in their folder.
-pub(super) fn compile(source: &Path, out: &Path, log: &mut Log, limit: Limit) -> Result<bool> {
-    compile_with(source, out, &[], &[], log, limit)
-}
-
-/// The same with options of Lean for this file, each as `name=value`, and with more folders to import from.
-pub(super) fn compile_with(
-    source: &Path,
-    out: &Path,
-    more: &[&Path],
-    options: &[&str],
-    log: &mut Log,
-    limit: Limit,
-) -> Result<bool> {
+/// as long as Lean runs in their folder. more has further folders to import from.
+fn compile(source: &Path, out: &Path, more: &[&Path], log: &mut Log, limit: Limit) -> Result<bool> {
     let folder = source.parent().ok_or_else(|| invalid!("Expected a Lean file"))?;
     let name = source.file_stem().unwrap_or_default().to_string_lossy();
     let mut command = compiler(&[&[out], more].concat())?;
-    for option in options {
-        command.arg("-D").arg(option);
-    }
     command.current_dir(folder).arg("-o").arg(olean(out, &name)).arg(source);
     Ok(log.run(&mut command, limit, Limits::default(), false)?.0.success())
 }
@@ -103,7 +88,7 @@ fn compile_into(sources: Sources, out: &Path, more: &[&Path], log: &mut Log, lim
     for (name, data) in sources {
         let source = folder.path().join(format!("{name}.lean"));
         sys::create_new(&source, data)?;
-        let done = compile_with(&source, out, more, &[], log, limit)?;
+        let done = compile(&source, out, more, log, limit)?;
         need!(done, "Could not prepare Lean modules. Lean did not compile {name}.lean");
     }
     Ok(())
@@ -277,7 +262,7 @@ mod tests {
     fn one_key_for_these_sources() {
         // Worked out apart from this program, with sha256sum. It changes with every change to a Lean source, so
         // that a cache from another version is never used.
-        assert_eq!(key(), "16c9b2adf29178f06050260e74568a997d0b0cddbd252cef0fad6a43cf4dcd44");
+        assert_eq!(key(), "3eebe9ec100cab732ad7fc73707de0fcf303b62e855159a18df47f0ee4712e6c");
     }
 
     #[test]

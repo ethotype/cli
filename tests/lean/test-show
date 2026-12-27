@@ -147,10 +147,7 @@ def suite(desk):
     shown("a short name that is taken", clash, [typed("Type1", "T1 code ∧ T1.size = 1")], model, types=[brings])
 
     # The types of a model with their constructors, from the source of an author.
-    source = desk.work / "Kinds.lean"
-    source.write_text(KINDS)
-    desk.run("lean-export", "--define", source, desk.work / "kinds.ndjson", status=0)
-    kinds = (desk.work / "kinds.ndjson").read_bytes()
+    kinds = desk.build("kinds", {"Kinds": KINDS}, ["Kinds"]).model
     plain = fun(BYTES, body=c("True"))
     for name, expected in {
             "Kinds.Account": "-- An inductive type with 0 parameters\ninductive Kinds.Account : Type\n"
