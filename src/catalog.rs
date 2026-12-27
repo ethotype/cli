@@ -1,8 +1,9 @@
 //! An IPFS catalog is canonical JSON. It names rules and describes them. Only local TOML remembers where they came from.
 use crate::{
     content::{self, Codec, cid, suggestion, valid, validate_name},
+    document::Place,
     domains,
-    error::Result,
+    error::{Error, Result},
     invalid, ipfs, json, library, need,
     project::start::Sheet,
     root, sys,
@@ -227,13 +228,13 @@ pub fn toml(text: &str) -> Result<toml::Table> {
 /// The whole local file, after checking its top level.
 pub fn document(text: &str) -> Result<toml::Table> {
     let mut whole = toml(text)?;
-    // Who only proves something about a contract needs no rule in the file.
-    if ["contracts", "library", "model"].iter().any(|name| whole.contains_key(*name)) {
+    // Who only proves something about a contract, or only says which model a chain has, needs no rule in the file.
+    if ["contracts", "library", "model", "places"].iter().any(|name| whole.contains_key(*name)) {
         whole.entry("properties").or_insert_with(|| toml::Table::new().into());
     }
-    let known =
-        whole.keys().all(|name| ["contracts", "indexes", "library", "model", "properties"].contains(&name.as_str()));
-    let lists = whole.get("indexes").is_none_or(toml::Value::is_array);
+    let known = ["contracts", "indexes", "library", "model", "places", "properties"];
+    let known = whole.keys().all(|name| known.contains(&name.as_str()));
+    let lists = ["indexes", "places"].iter().all(|name| whole.get(*name).is_none_or(toml::Value::is_array));
     let Some(rules) = whole.get("properties").and_then(toml::Value::as_table).filter(|_| known && lists) else {
         return Err(invalid!("Expected a single [properties] table, with an optional list of proof indexes above it"));
     };
@@ -275,6 +276,42 @@ pub fn extras(path: &Path) -> Result<Extras> {
         root::MAX_PROOFS
     );
     Ok((notes.collect(), indexes))
+}
+
+/// The places in a local file: which model describes a chain from when on, in the words of whoever wrote the file. They
+/// serve models and chains of his own, which no publisher knows. A row that cannot be read is an error, because it could
+/// speak against a verdict.
+pub fn places(path: &Path) -> Result<Vec<Place>> {
+    let whole = document(&read_text(path)?)?;
+    let rows = whole.get("places").and_then(toml::Value::as_array).into_iter().flatten();
+    let places = rows.enumerate().map(|(at, row)| {
+        let number = at + 1;
+        place(row).ok_or_else(|| {
+            invalid!(
+                "Row {number} of places: Expected [[places]] with chain and from, a Unix time, and optionally fork, model \
+                 and reason"
+            )
+        })
+    });
+    let wrong = |err: Error| invalid!("Invalid places in {FILE}. {}", err.text);
+    Place::sorted(places.collect::<Result<_>>().map_err(wrong)?).map_err(wrong)
+}
+
+fn place(row: &toml::Value) -> Option<Place> {
+    let fields = row.as_table()?;
+    let known = |name: &String| ["chain", "fork", "from", "model", "reason"].contains(&name.as_str());
+    let text = |name: &str| match fields.get(name) {
+        None => Some(None),
+        Some(value) => value.as_str().map(|text| Some(text.to_string())),
+    };
+    fields.keys().all(known).then_some(Place {
+        chain: text("chain")??,
+        from: fields.get("from")?.as_integer()?.try_into().ok()?,
+        fork: text("fork")?,
+        model: text("model")?,
+        reason: text("reason")?,
+        ..Place::default()
+    })
 }
 
 /// The names that an entry of a local file has for its rule. Catalog::new and Form reject the empty text that stands for
@@ -625,6 +662,77 @@ mod tests {
         {
             assert!(read(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn local_places() {
+        let world = Fake::new();
+        let path = world.folder.path().join(FILE);
+        let (key, model) = (first(), cid(b"model", Codec::Dag));
+        let read = |text: &str| {
+            fs::write(&path, text).unwrap();
+            places(&path)
+        };
+        let begin = format!("[[places]]\nchain = \"eip155:31337\"\nfrom = 0\nmodel = \"{model}\"\n");
+        let end = "[[places]]\nchain = \"eip155:31337\"\nfrom = 9\nfork = \"0x07c9462e\"\nreason = \"A test.\"\n";
+        let chain = "eip155:31337".to_string();
+        let expected = [
+            Place { chain: chain.clone(), model: Some(model.clone()), ..Place::default() },
+            Place {
+                chain,
+                from: 9,
+                fork: Some("0x07c9462e".into()),
+                reason: Some("A test.".into()),
+                ..Place::default()
+            },
+        ];
+        // The order in the file says nothing. A file can have places alone, or beside rules and contracts.
+        assert_eq!(read(&format!("{end}\n{begin}")).unwrap(), expected);
+        let rules = format!("indexes = []\n[properties]\na = \"{key}\"\n\n");
+        assert_eq!(read(&format!("{rules}{begin}{end}")).unwrap(), expected);
+        assert_eq!(described(&path).unwrap().entries, map([("a", &key)]));
+        // A choice that is saved later leaves them as they are.
+        edit(&path, DOMAIN, "exit", &next(), None, false).unwrap();
+        edit(&path, DOMAIN, "exit", &key, None, true).unwrap();
+        assert_eq!(places(&path).unwrap(), expected);
+        read(&begin).unwrap();
+        edit(&path, DOMAIN, "exit", &key, None, false).unwrap();
+        assert_eq!((places(&path).unwrap(), local(&path).unwrap().0), (expected[..1].to_vec(), map([("exit", &key)])));
+        for none in [&rules, "places = []\n"] {
+            assert_eq!(read(none).unwrap(), []);
+        }
+        for (old, new, why) in [
+            ("from = 0", "from = 0.5", "Row 1 of places: Expected [[places]] with chain and from"),
+            ("from = 0", "from = \"0\"", "Row 1 of places: Expected"),
+            ("from = 0", "from = -1", "Row 1 of places: Expected"),
+            ("from = 0", "from = 2027-01-26T00:00:00Z", "Row 1 of places: Expected"),
+            ("from = 0\n", "", "Row 1 of places: Expected"),
+            ("from = 0", "from = 253402300800", "Row 1 of places: from must be a Unix time before the year 10000"),
+            ("chain = \"eip155:31337\"\n", "", "Row 1 of places: Expected"),
+            ("\"eip155:31337\"", "31337", "Row 1 of places: Expected"),
+            ("\"eip155:31337\"", "\"31337\"", "Row 1 of places: chain must be written as in CAIP-2"),
+            ("from = 0", "from = 0\nuntil = 9", "Row 1 of places: Expected"),
+            ("from = 0", "from = 0\nfork = 7", "Row 1 of places: Expected"),
+            ("from = 0", "from = 0\nfork = \"prague\"", "Row 1 of places: fork must be a fork ID"),
+            ("from = 0", "from = 0\nreason = \"\"", "Row 1 of places: reason must be one line"),
+            (&*model, &*cid(b"model", Codec::Raw), "Row 1 of places: model must link a dag-cbor block"),
+            ("from = 0", "from = 9", "Row 2 of places: It has another fork than the row before"),
+            ("[[places]]", "[[place]]", "Expected a single [properties] table"),
+            ("[[places]]", "[places]", "Expected a single [properties] table"),
+            ("[[places]]", "[[places]", "Invalid TOML in line 1"),
+        ] {
+            let text = begin.replace(old, new);
+            assert_ne!(text, begin);
+            let more = if old == "from = 0" && new == "from = 9" { end } else { "" };
+            let err = read(&(text + more)).unwrap_err().text;
+            assert!(err.contains(why), "{new}: {err}");
+        }
+        let err = read(&format!("{begin}{begin}")).unwrap_err().text;
+        assert_eq!(
+            err,
+            "Invalid places in ethotype.toml. Row 2 of places: It is not in order, or the same one is there twice"
+        );
+        assert!(places(&world.folder.path().join("absent.toml")).is_err());
     }
 
     #[test]

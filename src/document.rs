@@ -34,9 +34,9 @@ const ADDRESS: usize = 255;
 /// A document with more bytes than this gives away its blocks and then its proofs, because every check reads all of it.
 const FULL: usize = 262_144;
 /// The kind of a replacement that lets a verdict stand.
-const OUTDATED: &str = "outdated";
-/// A chain whose forks are named as EIP-2124 does it.
-const ETHEREUM: &str = "eip155:";
+pub(crate) const OUTDATED: &str = "outdated";
+/// A chain whose forks are named as EIP-2124 does it. The number of the chain follows.
+pub(crate) const ETHEREUM: &str = "eip155:";
 
 /// The entries that this version does not know. A reader ignores them. Whoever publishes a new document for the same name
 /// keeps them.
@@ -821,12 +821,23 @@ pub enum Described {
 }
 
 impl Place {
-    fn names(&self, model: &str) -> bool {
+    pub(crate) fn names(&self, model: &str) -> bool {
         self.model.as_deref() == Some(model)
     }
 
-    fn same_time(&self, other: &Self) -> bool {
+    pub(crate) fn same_time(&self, other: &Self) -> bool {
         self.chain == other.chain && self.from == other.from
+    }
+
+    /// The places that somebody has written by hand, in the order of a document. An error names the row as it was
+    /// written, unless the row is only wrong beside another one.
+    pub fn sorted(mut places: Vec<Self>) -> Result<Vec<Self>> {
+        for (at, place) in places.iter().enumerate() {
+            place.check().map_err(|err| in_row::<Self>(at, err))?;
+        }
+        places.sort_by_cached_key(Row::order);
+        check_places(&places)?;
+        Ok(places)
     }
 }
 
