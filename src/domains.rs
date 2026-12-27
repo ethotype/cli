@@ -1,12 +1,11 @@
 //! Look up the one record of a domain: a DNSLink under etho.<domain>, or a text record of an ENS name. It names a root.
 //! Never follow offchain redirects.
 use crate::{
-    content::{Codec, valid},
     dnssec::{self, Status},
     ens::{self, Said},
     error::Result,
     ethereum::{self, Times},
-    invalid, ipfs, need, sys,
+    invalid, ipfs, need, root, sys,
 };
 use serde_json::{Value, json};
 use std::{
@@ -281,7 +280,7 @@ impl Dns {
             let value = value.replace("\" \"", "");
             if let Some(link) = value.strip_prefix("\"dnslink=") {
                 let key = link.strip_prefix("/ipfs/").and_then(|link| link.strip_suffix('"'));
-                let key = key.filter(|key| valid(key, Codec::Raw));
+                let key = key.filter(|key| root::is_key(key));
                 found.push(
                     key.ok_or_else(|| invalid!("Expected a direct DNSLink to the CID of an Ethotype root"))?
                         .to_string(),
@@ -393,7 +392,7 @@ pub fn chain_with(host: &str, own: Option<String>, times: Times, rpc: Rpc) -> Re
     };
     match said {
         Said::Text(text) if text.is_empty() => Ok(Record::Nothing { proved: true }),
-        Said::Text(text) => match text.strip_prefix(IPFS).filter(|key| valid(key, Codec::Raw)) {
+        Said::Text(text) => match text.strip_prefix(IPFS).filter(|key| root::is_key(key)) {
             Some(key) => Ok(Record::Link(key.into())),
             None => Err(invalid!("Expected {IPFS} and the CID of a root, and nothing else, in the {record}")),
         },
@@ -404,11 +403,17 @@ pub fn chain_with(host: &str, own: Option<String>, times: Times, rpc: Rpc) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{content::cid, ens::tests::response, error::Error};
+    use crate::{
+        content::{Codec, cid},
+        ens::tests::response,
+        error::Error,
+    };
     use std::sync::Mutex;
 
     const DOMAIN: &str = "example.org";
     const QUERY: &str = "_dnslink.etho.example.org.";
+    /// The CID of a folder, which is neither a root nor a document.
+    const FILES: &str = "bafybeif6iliens3nlox4d34avzp3jhnwpqio4ctbrs5u66ky44daivzalq";
 
     fn key() -> String {
         cid(b"{}", Codec::Raw)
@@ -500,13 +505,15 @@ mod tests {
         assert_eq!(read(&format!("{valid}\n{QUERY}\tTXT  \"v=spf1\""), false), Ok(key()));
         assert_eq!(read(&valid.replace("example.org", "Example.ORG"), false), Ok(key()));
         assert_eq!(read(&unsigned, true), Ok(key()));
+        let document = cid(b"{}", Codec::Dag);
+        assert_eq!(read(&valid.replace(&key(), &document), false), Ok(document));
         for bad in [
             unsigned.clone(),
             txt(),
             format!("{valid}\n{}", txt()),
             valid.replace("/ipfs/", "/ipns/"),
             valid.replace(&key(), &format!("{}/file", key())),
-            valid.replace(&key(), &cid(b"{}", Codec::Dag)),
+            valid.replace(&key(), FILES),
             valid.replace(&key(), &key().to_uppercase()),
             valid.replace(DOMAIN, "wrong.org"),
             valid.replace(" TXT ", " CNAME "),
@@ -712,7 +719,7 @@ mod tests {
                 None,
                 "Expected a direct DNSLink to the CID of an Ethotype root",
             ),
-            (Some(signed.replace(&key(), &cid(b"{}", Codec::Dag))), None, "Expected a direct DNSLink to the CID"),
+            (Some(signed.replace(&key(), FILES)), None, "Expected a direct DNSLink to the CID"),
             (Some(signed.replace("etho", "notices.etho")), None, "Expected direct TXT records"),
         ] {
             let found = told(delv.as_deref(), builtin, server);
@@ -898,10 +905,13 @@ mod tests {
             let said = || Err(format!("{unread}{why}"));
             assert_eq!(chain(answer.as_deref().map_err(Error::clone)), (said(), said()));
         }
-        let other = cid(b"{}", Codec::Dag);
+        let document = cid(b"{}", Codec::Dag);
+        let named = || Ok(Record::Link(document.clone()));
+        assert_eq!(chain(Ok(&response(format!("ipfs://{document}").as_bytes()))), (named(), named()));
+        let other = FILES;
         for wrong in [
             key(),
-            other.clone(),
+            other.into(),
             format!("ipfs://{other}"),
             format!("ipns://{}", key()),
             format!("/ipfs/{}", key()),

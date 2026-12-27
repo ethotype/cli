@@ -3,6 +3,7 @@
 use crate::{
     catalog,
     content::{self, Codec, cid, valid},
+    document::Document,
     error::Result,
     invalid, ipfs, json, need, notices,
     world::World,
@@ -163,6 +164,29 @@ pub fn decode(raw: &[u8]) -> Result<Root> {
     Ok(root)
 }
 
+/// What the record of a domain names, or somebody who gives the CID in its place.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Publisher {
+    Document(Box<Document>),
+    /// A root of version 0.3 and earlier.
+    Root(Root),
+}
+
+impl Publisher {
+    /// The CID says which of the two a block is: a document is DAG-CBOR, and a root is a raw block.
+    pub fn decode(key: &str, raw: &[u8]) -> Result<Self> {
+        if valid(key, Codec::Dag) {
+            return Ok(Self::Document(Box::new(Document::decode(raw)?)));
+        }
+        decode(raw).map(Self::Root)
+    }
+}
+
+/// Whether a record can name this CID.
+pub fn is_key(text: &str) -> bool {
+    valid(text, Codec::Raw) || valid(text, Codec::Dag)
+}
+
 /// Read the block of a root, or say what it is if it is another list of this program.
 pub fn get(get: &dyn Fn(&str, usize) -> Result<Vec<u8>>, key: &str) -> Result<Root> {
     decode(&get(key, catalog::LIMIT)?)
@@ -182,6 +206,18 @@ pub fn load(world: &dyn World, source: &str, browse: bool) -> Result<(Root, Vec<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_cid_says_which_format_a_publisher_uses() {
+        let document = Document { indexers: vec!["https://example.org".into()], ..Document::default() };
+        let root = Root { rules: Some(cid(b"rules", Codec::Raw)), ..Root::default() };
+        let (new, old) = (document.raw().unwrap(), root.raw().unwrap());
+        let read = |raw: &[u8], codec| Publisher::decode(&cid(raw, codec), raw);
+        assert_eq!(read(&new, Codec::Dag).unwrap(), Publisher::Document(Box::new(document)));
+        assert_eq!(read(&old, Codec::Raw).unwrap(), Publisher::Root(root));
+        assert!(read(&new, Codec::Raw).is_err() && read(&old, Codec::Dag).is_err());
+        assert!(is_key(&cid(&new, Codec::Dag)) && is_key(&cid(&old, Codec::Raw)) && !is_key("example.org"));
+    }
+
     use super::*;
 
     fn raw(text: &str) -> String {
