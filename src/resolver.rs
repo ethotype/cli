@@ -182,11 +182,9 @@ pub fn resolve(
     let result = offers(world, prop, &codes[0], proof, &mut |block| {
         tried += 1;
         let more = search.offer(&target, &[], &vec![], &block, &mut |_, plan| {
-            if plan.len() > 1 {
-                if replays == MAX_REPLAYS {
-                    return Ok(true);
-                }
-                replays += 1;
+            let linked = plan.len() > 1;
+            if linked && replays == MAX_REPLAYS {
+                return Ok(true);
             }
             let evidence: Vec<_> = plan.into_iter().map(|(_, evidence)| evidence).collect();
             // One check loads one chain of libraries. Another proof of a premise can still fit.
@@ -194,6 +192,7 @@ pub fn resolve(
                 world.progress(&format!("Leaving out a proof. {err}"));
                 return Ok(true);
             }
+            replays += usize::from(linked); // Only what Lean gets to see.
             // An error of the receiver is no failed search. Keep it apart.
             let more = visit(evidence).unwrap_or_else(|err| {
                 stopped = Some(err);
@@ -587,6 +586,32 @@ mod tests {
         assert_eq!(cids, [leaf, top]);
         assert_eq!(evidence[0].libraries, std::slice::from_ref(&lower));
         assert_eq!(evidence[1].libraries, [lower, upper]);
+    }
+
+    #[test]
+    fn proofs_that_do_not_fit_together_use_up_no_replay() {
+        let mut world = world();
+        let (low, _) = shelve(&world, &identity::model_cid(&Text::default()), "lower\n");
+        let named = |key: &str, header: Header| proof(PROXY, &Header { library: Some(key.into()), ..header });
+        let linked = Header { premises: vec![(vec![0], key("leaf"))], ..Header::new(Claim::Pass) };
+        // More proofs of the target than one check replays, on libraries beside the one of the premise. The last fits.
+        let sides: Vec<_> = (1..MAX_OFFERS).map(|at| shelve(&world, &low, &format!("beside {at}\n")).0).collect();
+        let (other, _) = shelve(&world, &low, "of the premise\n");
+        for side in sides.iter().chain([&other]) {
+            world.offer(&key("target"), PROXY, &named(side, linked.clone()));
+        }
+        let (more, _) = shelve(&world, &low, "of another proof of the premise\n");
+        for library in [&more, &other] {
+            world.offer(&key("leaf"), PROXY, &named(library, Header::new(Claim::Pass)));
+        }
+        let (target, mut found) = (key("target"), 0);
+        resolve(&world, &target, &world.rules[&target], &[PROXY.to_vec()], None, &mut |_| {
+            found += 1;
+            Ok(true)
+        })
+        .unwrap();
+        assert!(world.err.take().matches("Leaving out a proof.").count() > MAX_REPLAYS);
+        assert_eq!(found, 1);
     }
 
     #[test]
