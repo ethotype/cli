@@ -54,7 +54,7 @@ FULL = bytes([0, 0, 0x60, 0x80]) + bytes((7 * i + 1) % 256 for i in range(24576 
 # The second one is the first without its leading zero bytes. As a number they are the same.
 CODES = {"four": "00002a01", "two": "2a01", "other": "00002b01", "full": "0x" + FULL.hex() + "\r\n",
          "changed": FULL[:-1].hex() + "00", "over": FULL.hex() + "00", "empty": ""}
-PROJECT = """model = "Plain.lean"
+PROJECT = """model = ["Plain"]
 
 [properties]
 four = "Four.lean"
@@ -123,15 +123,16 @@ def project(work, code):
     assert done.stdout == "UNKNOWN expected 1–24576 bytes of runtime hex\n", done
     done = run("check", "full", code["over"], "--proof", full, cwd=folder, status=(2,))
     assert done.stdout == "UNKNOWN expected 1–24576 bytes of runtime hex\n", done
-    # The first proof, which ethotype prove writes itself. It leaves the bytes folded, and it is tried for the
-    # opposite claim too.
-    run("prove", "short", code["four"], cwd=folder)
-    first = (folder / "Short.proof.lean").read_text()
-    assert first.endswith(": Target.property Target.runtime := by\n  unfold Target.property\n  decide +kernel\n"), first
-    run("prove", "short", code["two"], cwd=folder)
-    # With an input, the first proof brings an evaluator, which reads the bytes and is not compiled.
-    run("prove", "under", code["four"], cwd=folder)
-    assert "\nnoncomputable def evaluate (x0 : Nat) : Bool :=\n" in (folder / "Under.proof.lean").read_text()
+    # The first theorem, which ethotype prove writes itself. It leaves the bytes folded, and it says what holds. Two
+    # contracts have the name of a rule, so they get another one.
+    for runtime, name, sign in (("four", "ContractFour", ""), ("two", "Two", "¬ ")):
+        run("prove", "short", code[runtime], "--out", folder / f"{runtime}.short.pcc", cwd=folder)
+        first = (folder / f"{name}Short.lean").read_text()
+        assert first.endswith(f".short : {sign}Short {name}.code := by\n  unfold Short\n  decide +kernel\n"), first
+    # With an input, it brings an evaluator, which reads the bytes and is not compiled.
+    run("prove", "under", code["four"], "--out", folder / "four.under.pcc", cwd=folder)
+    first = (folder / "ContractFourUnder.lean").read_text()
+    assert "\nnoncomputable def ContractFour.under.evaluate (x0 : Nat) : Bool :=\n" in first, first
     together((check, folder, "under", code["four"], folder / "four.under.pcc", "PASS", "--input", "limit=4"),
              (check, folder, "under", code["four"], folder / "four.under.pcc", "FAIL", "--input", "limit=3"),
              (check, folder, "short", code["four"], folder / "four.short.pcc", "PASS"),
@@ -203,7 +204,7 @@ def worst(work):
     folder = work / "worst"
     shutil.copytree(ROOT / "examples/own-model", folder)
     (folder / "jumps.hex").write_text("5b" * 24576)
-    run("prove", "own-code-only", "jumps.hex", cwd=folder)
+    run("prove", "own-code-only", "jumps.hex", "--out", "jumps.own-code-only.pcc", cwd=folder)
     check(folder, "own-code-only", "jumps.hex", "jumps.own-code-only.pcc", "PASS")
 
 

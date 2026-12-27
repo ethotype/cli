@@ -1,4 +1,4 @@
-model = "Opcodes.lean"
+model = ["Opcodes"]
 
 [properties.own-code-only]
 file = "OwnCodeOnly.lean"

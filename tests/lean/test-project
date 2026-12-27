@@ -1,0 +1,412 @@
+#!/usr/bin/env -S python3 -IB
+"""The project of an author, from Lean files to blocks that a wallet accepts.
+
+An author has a model, a library and rules, and proves theorems about contracts. `ethotype build` finds out from each
+theorem which rule and which contract it is about, and writes the proof. Check every kind of theorem, and that a
+second build does nothing again. Then a stranger, who has the published blocks and none of the Lean files, proves
+two of these rules for a contract of their own, in a fresh home and without a network. One of the rules brings a type.
+
+The same sources give the same CIDs when Lake builds them. A changed byte in a contract, a proof or a library is
+never a PASS. What a project gets wrong has an answer that says what to do, and a rule that means something else on
+the text of its model than in its project is refused.
+
+Nothing here needs a package. tests/full-model does the same with a model of the EVM.
+"""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
+# A stranger has no network. Whoever asks for a block that is not there fails at once.
+NOWHERE = dict(HTTPS_PROXY="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9", ALL_PROXY="http://127.0.0.1:9")
+
+AUTHOR = {
+    "ethotype.toml": """
+model = ["Words"]
+library = ["kit"]
+
+[properties]
+short = "rules/Short.lean"
+counted = "rules/Counted.lean"
+fits = "rules/Fits.lean"
+bounded = { file = "rules/Bounded.lean", inputs = ["wallet:most"] }
+limited = { file = "rules/Bounded.lean", inputs = ["storage:0"] }
+paired = { file = "rules/Paired.lean", inputs = ["code:1"] }
+
+[contracts.token]
+code = "token.hex"
+proofs = ["Token.lean", "Values.lean"]
+
+[contracts.empty]
+code = "empty.hex"
+proofs = [{ file = "Empty.lean", theorem = "Empty.short" }, "Empty2.lean"]
+""",
+    "token.hex": "0x600160020160ff\n",
+    "empty.hex": "00",
+    "Words.lean": """
+/-- How many bytes of a contract are zero. -/
+def Words.zeros (code : ByteArray) : Nat := (code.data.toList.filter (· == 0)).length
+/-- A part of a contract. -/
+structure Words.Part where
+  start : Nat
+  size : Nat
+deriving DecidableEq
+def Words.all (code : ByteArray) : Words.Part := ⟨0, code.size⟩
+instance : LE Words.Part := ⟨fun a b => a.size ≤ b.size⟩
+macro "compute!" : tactic => `(tactic| decide +kernel)
+""",
+    "kit/Facts.lean": """
+import Words
+theorem Words.all_start (code : ByteArray) : (Words.all code).start = 0 := rfl
+theorem Words.le_of (a b : Words.Part) (h : a.size ≤ b.size) : a ≤ b := h
+""",
+    "rules/Short.lean": "def Short (code : ByteArray) : Prop := code.size < 5\n",
+    # A name of a field, an instance and an argument by its name: all of them come from the text of the model.
+    "rules/Counted.lean": """
+import Words
+def Counted (code : ByteArray) : Prop :=
+  Words.zeros (code := code) = 0 ∧ (Words.all code).start = 0 ∧ Words.all code ≤ { start := 0, size := 100 }
+""",
+    "rules/Fits.lean": """
+import Words
+structure InPlace (code : ByteArray) (n : Nat) : Prop where
+  small : code.size ≤ n
+  starts : (Words.all code).start = 0
+def Fits (code : ByteArray) : Prop := InPlace code 10
+""",
+    "rules/Bounded.lean": "def Bounded (code : ByteArray) (most : Nat) : Prop := code.size ≤ most\n",
+    "rules/Paired.lean": "def Paired (code other : ByteArray) : Prop := code.size < 512 ∧ other.size < 512\n",
+    "Token.lean": """
+import rules.Short
+import rules.Counted
+import rules.Fits
+import kit.Facts
+import Ethotype.Token
+namespace Token
+theorem not_short : ¬ Short Token.code := by unfold Short; decide +kernel
+theorem counted : Counted Token.code := ⟨by compute!, Words.all_start _, Words.le_of _ _ (by decide +kernel)⟩
+theorem fits : Fits Token.code := ⟨by decide +kernel, Words.all_start _⟩
+end Token
+""",
+    "Values.lean": """
+import rules.Bounded
+import Ethotype.Token
+theorem Token.bounded (most : Nat) : Bounded Token.code most ↔ 7 ≤ most := by
+  have h : Token.code.size = 7 := by decide +kernel
+  unfold Bounded; rw [h]
+""",
+    "Empty.lean": """
+import rules.Short
+import Ethotype.Empty
+theorem Empty.short : Short Empty.code := by unfold Short; decide +kernel
+theorem Empty.short_too : Short Empty.code := Empty.short
+""",
+    "Empty2.lean": """
+import rules.Short
+import rules.Bounded
+import rules.Paired
+import Ethotype.Empty
+theorem Empty.bounded (most : Nat) (h : most = 5) : Bounded Empty.code most := by
+  subst h; unfold Bounded; decide +kernel
+theorem Empty.paired (other : ByteArray) (h : Short other) : Paired Empty.code other :=
+  ⟨by decide +kernel, Nat.lt_trans h (by decide)⟩
+""",
+}
+CLAIMS = {("token", "short"): "FAIL", ("token", "counted"): "PASS", ("token", "fits"): "PASS", ("token", "bounded"): "IFF",
+          ("token", "limited"): "IFF", ("empty", "short"): "PASS", ("empty", "bounded"): "IF", ("empty", "limited"): "IF",
+          ("empty", "paired"): "PASS"}
+
+
+class Project:
+    """A folder with these files, and a home that nobody else has."""
+
+    def __init__(self, folder, files, home, **settings):
+        home.mkdir(mode=0o700, exist_ok=True)
+        # The checker and what it keeps are in the home itself. Lean stays where it is installed.
+        lean = {"ELAN_HOME": str(Path.home() / ".elan"), "XDG_DATA_HOME": str(Path.home() / ".local/share")}
+        lean = {name: os.environ.get(name, place) for name, place in lean.items()}
+        self.folder = Path(folder)
+        self.env = dict(os.environ, HOME=str(home), XDG_CACHE_HOME=str(home / "cache"), ETHOTYPE_NOTICES="none", **lean, **settings)
+        self.env.pop("IPFS_PATH", None)
+        self.folder.mkdir()
+        self.write(files)
+
+    def write(self, files):
+        for name, text in files.items():
+            path = self.folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text.lstrip("\n"))
+
+    def run(self, *args, status=0):
+        done = subprocess.run([ETHOTYPE, *args], cwd=self.folder, env=self.env, capture_output=True, text=True, timeout=900)
+        assert done.returncode == status, (args, done.returncode, done.stdout[-500:], done.stderr[-3000:])
+        return done
+
+    def note(self):
+        return json.loads((self.folder / ".ethotype/build.json").read_text())
+
+    def refused(self, *reasons, command=("build",)):
+        said = self.run(*command, status=2).stderr
+        for reason in reasons:
+            assert reason in said, f"expected {reason!r} in\n{said}"
+        return said
+
+
+def author(work, home):
+    """All kinds of theorems, and builds after the first one."""
+    project = Project(work / "author", AUTHOR, home)
+    first = project.run("build")
+    note = project.note()
+    proofs = {(proof["contract"], proof["rule"]): proof for proof in note["proofs"]}
+    assert {key: proof["claim"] for key, proof in proofs.items()} == CLAIMS, proofs
+    assert proofs["empty", "short"]["theorem"] == "Empty.short"
+    # The same definition with other inputs is another rule, and one block proves both.
+    assert proofs["token", "bounded"]["proof"] == proofs["token", "limited"]["proof"]
+    assert note["rules"]["catalog"] == first.stdout.strip()
+    for words in ("of 20,000,000 steps", "of 120,000,000 steps", "of 5,000,000 steps", "of 50,000 steps", "of 16 parts",
+                  "short: FAIL, by Token.not_short", "T1.c0 : "):
+        assert words in first.stderr, (words, first.stderr)
+    # A second build finds everything done. So Lean does not run.
+    again = project.run("build")
+    assert again.stdout == first.stdout and project.note() == note
+    assert not any(word in again.stderr for word in ("Compiling", "Reading", "Checking", "Writing")), again.stderr
+    assert "counted: PASS, by Token.counted" in again.stderr
+    # What a wallet says with these blocks.
+    for args, answer, status in [
+            (("counted", "token.hex"), "PASS", 0), (("fits", "token.hex"), "PASS", 0), (("short", "token.hex"), "FAIL", 1),
+            (("short", "empty.hex"), "PASS", 0), (("counted", "empty.hex"), "UNKNOWN", 2),
+            (("bounded", "token.hex", "--input", "most=7"), "PASS", 0), (("bounded", "token.hex", "--input", "most=6"), "FAIL", 1),
+            (("bounded", "empty.hex", "--input", "most=5"), "PASS", 0), (("bounded", "empty.hex", "--input", "most=9"), "UNKNOWN", 2)]:
+        assert project.run("check", *args, status=status).stdout.startswith(answer), (args, answer)
+    # Another proof is compiled alone, and another rule changes nothing for the others.
+    project.write({"Values.lean": AUTHOR["Values.lean"].replace("7 ≤ most", "6 < most") + "  exact Iff.rfl\n"})
+    changed = project.run("build")
+    assert changed.stdout == first.stdout and "Compiling Values.lean" in changed.stderr
+    assert "Compiling Token.lean" not in changed.stderr and "Compiling rules" not in changed.stderr
+    new = {(proof["contract"], proof["rule"]): proof["proof"] for proof in project.note()["proofs"]}
+    assert {key for key in new if new[key] != proofs[key]["proof"]} == {("token", "bounded"), ("token", "limited")}
+    return note
+
+
+def stranger(work, blocks, note):
+    """A published rule has a name in Lean, also one that brings a type. The library of its author helps as well."""
+    rules = note["rules"]["properties"]
+    model, library = layers(blocks, rules["counted"], note)
+    files = {
+        "ethotype.toml": f"""
+model = "{model}"
+library = "{library}"
+
+[properties]
+in-place = "{rules["fits"]}"
+counted = {{ cid = "{rules["counted"]}", source = "example.org" }}
+short = "{rules["short"]}"
+
+[contracts.mine]
+code = "mine.hex"
+proofs = ["Mine.lean", "Other.lean"]
+""",
+        "mine.hex": "6001ff",
+        "Mine.lean": """
+import Library
+import Ethotype.InPlace
+import Ethotype.Counted
+import Ethotype.Mine
+theorem Mine.fits : InPlace Mine.code := ⟨by decide +kernel, Words.all_start _⟩
+theorem Mine.counted : Counted Mine.code := ⟨by decide +kernel, Words.all_start _, Words.le_of _ _ (by decide +kernel)⟩
+""",
+        "Other.lean": """
+import Ethotype.Short
+import Ethotype.Mine
+theorem Mine.short : Short Mine.code := by unfold Short; decide +kernel
+"""}
+    project = Project(work / "stranger", files, work / "other-home", ETHOTYPE_BLOCKS=str(blocks), **NOWHERE)
+    project.run("build")
+    found = {proof["rule"]: proof for proof in project.note()["proofs"]}
+    assert {rule: proof["claim"] for rule, proof in found.items()} == {"in-place": "PASS", "counted": "PASS", "short": "PASS"}
+    assert found["in-place"]["property"] == rules["fits"]
+    # From now on the project has every block that a check needs.
+    del project.env["ETHOTYPE_BLOCKS"]
+    assert project.run("check", "in-place", "mine.hex").stdout.startswith("PASS")
+    assert project.run("check", rules["counted"], "mine.hex").stdout.startswith("PASS")
+    tampered(project, found, library)
+    # A rule on another model than that of the project.
+    project.write({"ethotype.toml": "".join(files["ethotype.toml"].lstrip().splitlines(True)[2:])})
+    project.refused("The rule counted is about a model of its own", f'model = "{model}"')
+
+
+def newcomer(work, blocks, note):
+    """The shortest way: an empty folder, the CID of somebody's rule and a contract. `ethotype prove` writes the rest."""
+    rules = note["rules"]["properties"]
+    project = Project(work / "newcomer", {"Small.hex": "6001ff", "Large.hex": "00" * 9}, work / "other-home",
+                      ETHOTYPE_BLOCKS=str(blocks), **NOWHERE)
+    label = f"rule-{rules['short'][-8:]}"
+    for file, contract, verdict, status in (("Small.hex", "small", "PASS", 0), ("Large.hex", "large", "FAIL", 1)):
+        said = project.run("prove", rules["short"], file)
+        assert said.stdout.startswith("CHECKED ") and f"ethotype check {label} {file}" in said.stdout, said
+        assert project.run("check", label, file, status=status).stdout.startswith(verdict)
+        assert f"[contracts.{contract}]" in (project.folder / "ethotype.toml").read_text()
+    # The theorem says what holds, and a build repeats it.
+    camel = "Rule" + label.split("-")[1].capitalize() if label[5].isalpha() else "Rule_" + label[5:]
+    for contract, sign in (("Small", ""), ("Large", "¬ ")):
+        assert f" : {sign}{camel} {contract}.code := by" in (project.folder / f"{contract}{camel}.lean").read_text()
+    project.run("build")
+    assert len(project.note()["proofs"]) == 2
+    # A rule with a value gets an evaluator, and one on a model brings its line for ethotype.toml.
+    project.run("prove", rules["bounded"], "Small.hex")
+    bounded = f"rule-{rules['bounded'][-8:]}"
+    for most, verdict, status in ((3, "PASS", 0), (2, "FAIL", 1)):
+        assert project.run("check", bounded, "Small.hex", "--input", f"most={most}", status=status).stdout.startswith(verdict)
+    # Lean cannot compute this one alone. The author sees what is missing, and the file stays as it was.
+    said = project.refused("This proof is not enough. Edit Small", command=("prove", rules["counted"], "Small.hex"))
+    assert "Decidable" in said and f'model = "{layers(blocks, rules["counted"], note)[0]}"' in (
+        project.folder / "ethotype.toml").read_text()
+    # A rule about two contracts has no first theorem.
+    project.refused("speaks about 2 contracts", command=("prove", rules["paired"], "Small.hex"))
+    # Every proof is there after all that.
+    assert len(project.note()["proofs"]) == 3
+    # The block of a proof for somebody else.
+    project.run("prove", rules["short"], "small", "--out", "small.pcc")
+    assert (project.folder / "small.pcc").read_bytes()
+    project.refused("Refusing to overwrite small.pcc", command=("prove", rules["short"], "small", "--out", "small.pcc"))
+
+
+def layers(blocks, rule, note):
+    """The model that a rule links, and the library on it that a proof names or that lies below it. Each list of links
+    has the CID of what it rests on in a fixed place."""
+    from base64 import b32encode
+    text = lambda link: "b" + b32encode(link).decode().lower().rstrip("=")  # noqa: E731
+    model = text((blocks / rule).read_bytes()[12:48])
+    lists = {path.name: path.read_bytes() for path in blocks.iterdir() if path.name.startswith("bafyrei")}
+    on_model = [name for name, raw in lists.items() if raw[1:6] == b"\x64base" and text(raw[11:47]) == model]
+    assert len(on_model) == 1, on_model
+    return model, on_model[0]
+
+
+def tampered(project, found, library):
+    """A byte that somebody changed is never a PASS."""
+    folder = project.folder
+    (folder / "changed.hex").write_text("6002ff")
+    said = project.run("check", "in-place", "changed.hex", status=2)
+    assert said.stdout.startswith("UNKNOWN"), said
+    blocks = folder / ".ethotype/blocks"
+    index = (blocks / library).read_bytes()
+    for name in (library, found["in-place"]["proof"], found["in-place"]["property"]):
+        path = blocks / name
+        good = path.read_bytes()
+        path.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))
+        done = subprocess.run([ETHOTYPE, "check", found["in-place"]["property"], "mine.hex"], cwd=folder, env=project.env,
+                              capture_output=True, text=True, timeout=600)
+        assert done.returncode == 2 and "PASS" not in done.stdout, (name, done)
+        path.write_bytes(good)
+    assert (blocks / library).read_bytes() == index
+    assert project.run("check", "in-place", "mine.hex").stdout.startswith("PASS")
+
+
+def lake(work, home, note):
+    """The same sources with a lakefile. Lake builds the modules, and the blocks are the same ones."""
+    if not shutil.which("lake", path=os.pathsep.join([os.environ["PATH"], str(Path.home() / ".elan/bin")])):
+        print("SKIPPED the project that Lake builds. Install elan to run it.", flush=True)
+        return
+    pin = (ROOT / "lean/lean-toolchain").read_text()
+    config = 'name = "author"\n[[lean_lib]]\nname = "Author"\nglobs = ["Words", "kit.+", "rules.+", "Token", "Values", "Empty", "Empty2"]\n'
+    project = Project(work / "lake", dict(AUTHOR, **{"lakefile.toml": config, "lean-toolchain": "leanprover/lean4:v4.0.0\n"}), home)
+    project.refused("the file lean-toolchain of this project names leanprover/lean4:v4.0.0", f"Write {pin.strip()} into it")
+    project.write({"lean-toolchain": pin})
+    project.refused("Lake could not build Empty Empty2", "It said why above", 'globs = ["Ethotype.+"]')
+    project.write({"lakefile.toml": config + '[[lean_lib]]\nname = "Ethotype"\nglobs = ["Ethotype.+"]\n'})
+    project.run("build")
+    assert project.note() == dict(note, rules=dict(note["rules"], sources=project.note()["rules"]["sources"]))
+    assert (project.folder / ".lake/build/lib/lean/rules/Short.olean").is_file()
+
+
+def mistakes(work, home):
+    """What a contract's theorems get wrong, all of it in one build. What is right is there nevertheless."""
+    files = dict(AUTHOR)
+    files["ethotype.toml"] = """
+[properties]
+short = "Short.lean"
+bounded = { file = "Bounded.lean", inputs = ["wallet:most"] }
+
+[contracts.token]
+code = "token.hex"
+proofs = ["Good.lean", "Twice.lean", "Sorry.lean", "Axiom.lean", "None.lean", "Bytes.lean", "Many.lean", "State.lean",
+  { file = "Good.lean", theorem = "absent" }, { file = "Good.lean", theorem = "helper" }]
+"""
+    files |= {"Short.lean": AUTHOR["rules/Short.lean"], "Bounded.lean": AUTHOR["rules/Bounded.lean"]}
+    head = "import Short\nimport Bounded\nimport Ethotype.Token\n"
+    size = "by unfold Bounded; decide +kernel"
+    files |= {
+        "Good.lean": head + "theorem helper : 1 = 1 := rfl\ntheorem good : ¬ Short Token.code := by unfold Short; decide +kernel\n",
+        "Twice.lean": head + "theorem one : ¬ Short Token.code := by unfold Short; decide +kernel\ntheorem two : ¬ Short Token.code := one\n",
+        "Sorry.lean": head + "theorem unfinished : Short Token.code := sorry\n",
+        "Axiom.lean": head + "axiom trust : Short Token.code\ntheorem assumed : Short Token.code := trust\n",
+        "None.lean": head + "theorem nothing : 1 = 1 := rfl\n",
+        "Bytes.lean": head + "theorem others : Short (ByteArray.mk #[1, 2]) := by unfold Short; decide\n",
+        "Many.lean": head + "theorem many (n : Nat) (h : 7 < n) (i : n < 9) : Bounded Token.code n := by\n"
+                            "  have s : Token.code.size = 7 := by decide +kernel\n  unfold Bounded; omega\n",
+        "State.lean": head + f"theorem fixed : Bounded Token.code 7 := {size}\n",
+    }
+    project = Project(work / "mistakes", files, home)
+    project.refused(
+        "Twice has several theorems about Short: one, two. Name the one to publish",
+        "unfinished is not finished: it rests on sorry",
+        "assumed rests on the axiom trust, which no wallet accepts",
+        "None has no theorem about a rule in ethotype.toml",
+        "others is about other bytes than the file of this contract",
+        "many is no proof that a wallet can use: it has several conditions. Join them with ∧",
+        "fixed is no proof that a wallet can use: it must speak about every code and every number",
+        "Good has no theorem absent",
+        "helper says nothing about a rule in ethotype.toml")
+    proofs = project.note()["proofs"]
+    assert [(proof["theorem"], proof["claim"]) for proof in proofs] == [("good", "FAIL")], proofs
+    # The same answer again, without Lean.
+    assert "Reading" not in project.refused("it rests on sorry")
+
+
+def meaning(work, home):
+    """A rule that is not on the text of its model what it is in the project."""
+    def refuse(name, words, rule, *reasons, model='model = ["Words"]\n'):
+        files = {"ethotype.toml": model + '[properties]\nrule = "Rule.lean"\n', "Rule.lean": rule, "Extra.lean": "def Extra.limit := 9\n"}
+        Project(work / name, dict(files, **{"Words.lean": words} if words else {}), home).refused(*reasons)
+
+    limit = "def Words.limit : Nat := 512\n"
+    refuse("notation", limit + 'notation "LIMIT" => Words.limit\n', "import Words\ndef Rule (code : ByteArray) : Prop := code.size < LIMIT\n",
+           "The model has every definition that this rule needs", "LT.lt code.size Words.limit", "On the published model Lean says")
+    refuse("lacking", limit, "import Words\nimport Extra\ndef Rule (code : ByteArray) : Prop := code.size < Words.limit + Extra.limit\n",
+           "The model in ethotype.toml lacks what this rule uses", "Extra.limit from Extra", "Add these modules to the list")
+    # The text of a model has no priorities. So another instance wins there.
+    swapped = ("class Words.Size where\n  most : Nat\ninstance (priority := low) Words.small : Words.Size := ⟨1⟩\n"
+               "instance (priority := high) Words.large : Words.Size := ⟨512⟩\n"
+               "instance (priority := 10) Words.last : Words.Size := ⟨3⟩\n")
+    refuse("instances", swapped, "import Words\ndef Rule (code : ByteArray) : Prop := code.size < Words.Size.most\n",
+           "Rule means one thing with the modules of your project and another one on the text of the model", "Words.large")
+    refuse("no-model", limit, "import Words\ndef Rule (code : ByteArray) : Prop := code.size < Words.limit\n",
+           "Rule.lean imports Words", 'model = ["Words"]', model="")
+    refuse("absent", "", "import Mathlib.Order\ndef Rule (code : ByteArray) : Prop := code.size < 5\n",
+           "Rule.lean imports Mathlib.Order, which is neither a file of this project nor a part of Lean", "lakefile.toml",
+           model='model = ["Rule"]\n')
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="ethotype-project-") as folder:
+        work = Path(folder)
+        home = work / "home"
+        note = author(work, home)
+        blocks = work / "published"
+        shutil.copytree(work / "author/.ethotype/blocks", blocks)
+        with ThreadPoolExecutor(2) as pool:
+            jobs = [pool.submit(stranger, work, blocks, note), pool.submit(newcomer, work, blocks, note),
+                    pool.submit(mistakes, work, home),
+                    pool.submit(meaning, work, home), pool.submit(lake, work, home, note)]
+            for job in jobs:
+                job.result()
+    print("A project, a stranger's proofs of its rules, Lake, and what each of them can get wrong")
+
+
+main()

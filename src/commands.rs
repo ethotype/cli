@@ -44,9 +44,10 @@ Here the whole contract is one STOP instruction.
 
 Expect CHECKED for the proof and PASS for the contract.
 
-prove compiles the rule in SizeLimit.lean and creates a first proof,
-SizeLimit.proof.lean. That one lets Lean compute the answer. Rules that
-need more get a better proof from you. Edit the file and run prove again.
+prove adds the contract to ethotype.toml and creates StopSizeLimit.lean,
+a theorem that says SizeLimit Stop.code. It lets Lean compute the answer.
+Rules that need more get a better proof from you. Edit the file and run
+prove again, or ethotype build for all rules and proofs of the project.
 
 Lean can run code while it compiles. Use only files that you trust.
 
@@ -324,12 +325,21 @@ pub static COMMANDS: [Command; 20] = [
     },
     Command {
         name: "build",
-        summary: "Compile local rules and compute their CIDs",
+        summary: "Compile local rules and proofs, and check them",
         usage: &["[-h]"],
-        about: "Read ethotype.toml and compile its trusted Lean sources offline. Each exported definition \
-                must match its filename. Write .ethotype-build.json and print the catalog CID. Other commands \
-                do this by themselves if a rule changed. Run it to review the rules before you publish them. \
-                Nothing is published. Only compile code you trust.",
+        about: "Read ethotype.toml and compile its trusted Lean sources offline: the rules in [properties], and the \
+                theorems about each contract in [contracts.NAME]. Print every rule as its CID has it, and check \
+                every proof as a wallet does, from the blocks that would be published. They go to .ethotype, where \
+                ethotype check finds them. Show how much of each limit is used, and print the catalog CID. A project \
+                with a lakefile is built by Lake. Nothing is published. Only compile code you trust.",
+        more: "model lists the Lean modules with the definitions that rules can name, library\n\
+               those with lemmas for all contracts. Either can be a published CID instead.\n\n  \
+               model = [\"Opcodes\"]\n\n  \
+               [properties]\n  size-limit = \"SizeLimit.lean\"\n  \
+               quiet-transfer = { cid = \"bafy...\", source = \"example.org\" }\n\n  \
+               [contracts.token]\n  code = \"token.hex\"\n  proofs = [\"Token.lean\"]\n\n\
+               Token.lean can import Ethotype.Token, which has Token.code, and\n\
+               Ethotype.QuietTransfer, which has the published rule.",
         examples: "ethotype init\nethotype build\nethotype list\nethotype id size-limit",
         ..EMPTY
     },
@@ -337,19 +347,21 @@ pub static COMMANDS: [Command; 20] = [
         name: "prove",
         summary: "Prove or refute a rule for your contract",
         usage: &["PROPERTY RUNTIME [--lean FILE.lean] [--out FILE]"],
-        about: "Compile a Lean proof and keep it in this directory, where ethotype check finds it. \
-                For the rule size-limit the proof is SizeLimit.proof.lean. If there is none, create one that lets \
-                Lean compute the answer. Edit it if a rule needs more. CHECKED means the proof is valid, also if \
-                it refutes the rule. Nothing is published. Lean can run code. Use only files that you trust.",
+        about: "Prove a rule for a contract with a theorem in this project, and check the proof as a wallet does. The \
+                rule is one of ethotype.toml or a published one, which is added to it, and so is the contract. If no \
+                file has a theorem about the two, create one that lets Lean compute the answer. For size-limit and \
+                runtime.hex that is RuntimeSizeLimit.lean. Edit it if a rule needs more. CHECKED means the proof is \
+                valid, also if it refutes the rule. Nothing is published. Lean can run code. Use only files that you \
+                trust.",
         args: &[
             PROPERTY,
-            RUNTIME,
-            option("--lean", "FILE.lean", "Compile this proof instead"),
-            option("--out", "FILE", "New proof file (default RUNTIME.NAME.pcc here)"),
+            place("RUNTIME", "File with deployed runtime hex, or a contract of ethotype.toml"),
+            option("--lean", "FILE.lean", "Compile a proof of Target.property instead"),
+            option("--out", "FILE", "Also write the proof to this file"),
         ],
         examples: "ethotype prove size-limit runtime.hex\n\
                    ethotype check size-limit runtime.hex\n\
-                   ethotype prove winterlock.app/right-to-exit wallet.hex --lean Exit.lean",
+                   ethotype prove winterlock.app/quiet-transfer token.hex",
         ..EMPTY
     },
     Command {

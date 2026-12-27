@@ -44,8 +44,9 @@ pub trait World {
         domains::resolve(domain, browse)
     }
 
+    /// A block that the project in this directory has built, or a published one.
     fn get(&self, key: &str, limit: usize) -> Result<Vec<u8>> {
-        ipfs::get(key, limit)
+        project::block(key, limit).map_or_else(|| ipfs::get(key, limit), Ok)
     }
 
     /// Fail early if there is no node to publish with.
@@ -130,7 +131,9 @@ pub trait World {
 
     /// Proofs in this directory.
     fn saved(&self, reference: &str, code: &[u8]) -> Vec<(PathBuf, Vec<u8>)> {
-        proving::saved(reference, code)
+        let mut found = project::proofs(reference, code);
+        found.extend(proving::saved(reference, code));
+        found
     }
 
     fn verify(&self, prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], evidence: &[Evidence]) -> Result<Vec<Verdict>> {

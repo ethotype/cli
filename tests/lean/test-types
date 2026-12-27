@@ -10,8 +10,7 @@ once a field has another type or another place. A library for the proofs of such
 under the same names, and proofs with it are checked like a wallet checks them: for both verdicts, with inputs,
 with one library on another, with two rules that bring the same type, and from the layers that a check kept.
 A table that is written by hand, with the name of its type worked out here, has a proof without a library.
-The example in docs/authoring.md is followed to its end. A project can have such a rule too. It cannot prove it
-yet, because a proof about such a type needs a library with that type, and says so.
+The example in docs/authoring.md is followed to its end. A project can have such a rule too, and prove it.
 
 What must never be a PASS is in test-types-refused.
 """
@@ -253,8 +252,8 @@ def by_hand(work):
 
 
 def projects(work):
-    """A project can have a rule that brings a type, on its own model or on none. It can prove the rule once a project
-    can have a library, and says so until then."""
+    """A project can have a rule that brings a type, on its own model or on none, and prove it. Lean finds no way to
+    decide such a type, so its author writes the proof."""
     def build(name, model, rule, brings):
         folder = work / name
         folder.mkdir()
@@ -262,12 +261,19 @@ def projects(work):
             (folder / "Mine.lean").write_text(model)
         (folder / "Three.lean").write_text(rule)
         (folder / "ethotype.toml").write_text(
-            ('model = "Mine.lean"\n' if model else "") + '[properties]\nthree = "Three.lean"\n')
+            ('model = ["Mine"]\n' if model else "") + '[properties]\nthree = "Three.lean"\n')
         run("build", cwd=folder)
         table = run("fetch", "--predicate", "three", cwd=folder).stdout
         assert len(shapes(table.encode())) == brings, (name, table)
         done = run("prove", "three", work / "three.hex", cwd=folder, status=(2,) if brings else (0,))
-        assert not brings or "This rule brings types of its own. A proof of it needs a library" in done.stderr, done.stderr
+        if brings:
+            assert "This proof is not enough. Edit ContractThreeThree.lean" in done.stderr, done.stderr
+            theorem = folder / "ContractThreeThree.lean"
+            first = theorem.read_text()
+            assert first.endswith("by\n  unfold Three\n  decide +kernel\n"), first
+            theorem.write_text(first.replace("by\n  unfold Three\n  decide +kernel\n", "⟨(by decide +kernel : ContractThree.code.size = 3), by decide⟩\n"))
+            run("prove", "three", "contract-three", cwd=folder)
+        assert run("check", "three", work / "three.hex", cwd=folder).stdout.startswith("PASS")
         return table
 
     fits = "structure Fits (code : ByteArray) (n : Nat) : Prop where\n  sized : code.size = n\n  small : n < 10\n"

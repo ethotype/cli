@@ -227,7 +227,7 @@ The developer defines `evaluate` with the same extra arguments and a Boolean res
 
 ### Prove a rule for some inputs only
 
-The equivalence can be out of reach: for every input that `evaluate` refuses, it needs an execution that breaks the rule. Then prove only that the rule holds where `evaluate` is true. This is a one-way proof.
+The equivalence can be out of reach: for every input that breaks the rule, it needs an execution that shows this. Then prove only that the rule holds for some inputs, and write them as a condition of the theorem. This is a one-way proof.
 
 ```lean
 -- HasRoom.lean
@@ -239,20 +239,20 @@ def HasRoom (code : ByteArray) (reserve limit : Nat) : Prop :=
 # ethotype.toml
 [properties]
 has-room = { file = "HasRoom.lean", inputs = ["wallet:reserve", "wallet:limit"] }
+
+[contracts.three]
+code = "three.hex"
+proofs = ["ThreeHasRoom.lean"]
 ```
 
 ```lean
--- HasRoom.proof.lean
-import Target
+-- ThreeHasRoom.lean
+import HasRoom
+import Ethotype.Three
 
--- The inputs that this proof covers
-def evaluate (reserve limit : Nat) : Bool :=
-  decide (reserve ≤ 100 ∧ limit = 24576)
-
-theorem certificate (reserve limit : Nat) :
-    evaluate reserve limit = true → Target.property Target.runtime reserve limit := by
-  intro covered
-  have ⟨small, same⟩ := of_decide_eq_true covered
+theorem Three.has_room (reserve limit : Nat) (covered : reserve ≤ 100 ∧ limit = 24576) :
+    HasRoom Three.code reserve limit := by
+  have ⟨small, same⟩ := covered
   show 3 + reserve ≤ limit
   omega
 ```
@@ -264,7 +264,7 @@ ethotype check has-room three.hex --input reserve=50 --input limit=24576
 ethotype check has-room three.hex --input reserve=50 --input limit=30000
 ```
 
-`ethotype prove` and `ethotype publish proof` recognise the form and say which kind of proof it is. The first check answers PASS. The second one answers UNKNOWN, although the rule holds there too: this proof does not cover the limit 30000. Wallets never get FAIL from a one-way proof, so prefer the equivalence where you can prove it. A proof index keeps one proof for each rule and contract, so a one-way proof replaces an equivalence that you published there before.
+`ethotype prove` and `ethotype build` recognise the form and say which kind of proof it is. The first check answers PASS. The second one answers UNKNOWN, although the rule holds there too: this proof does not cover the limit 30000. Wallets never get FAIL from a one-way proof, so prefer the equivalence where you can prove it: a theorem that says `HasRoom Three.code reserve limit ↔ …`. A proof index keeps one proof for each rule and contract, so a one-way proof replaces an equivalence that you published there before.
 
 A one-way proof is for a rule with inputs. It can have [premises](#compose-proofs) of its own, and it cannot be one: a premise is a fact, without any condition on inputs. `ethotype prepare` refuses a one-way proof.
 

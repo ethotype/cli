@@ -3,8 +3,8 @@ use crate::{
     composition::{self, Header},
     content::{self, Codec, cid, hex, sha256},
     display,
-    error::{Error, Kind, Result},
-    identity, inputs, invalid, ipfs,
+    error::{Error, Result},
+    identity, inputs, ipfs,
     lean::{self, runtime::read_runtime},
     limits,
     models::{self, Rule},
@@ -73,48 +73,12 @@ fn compile(
 pub fn answers(claim: &str) -> Option<&'static str> {
     match claim {
         "IF" => Some(
-            "This is a one-way proof. Wallets get PASS from it for the inputs that evaluate accepts, UNKNOWN for all \
-             others, and never FAIL.",
+            "This is a one-way proof. Wallets get PASS from it for the inputs that it covers, UNKNOWN for all others, \
+             and never FAIL.",
         ),
         "IFF" => Some("This proof decides the rule for all inputs. Wallets get PASS or FAIL from it."),
         _ => None,
     }
-}
-
-/// A first proof that lets Lean compute the answer. The contract is a list with a term for each byte, which the proof
-/// leaves folded, so that only the kernel walks through it.
-fn starter(scalars: &[String], holds: bool) -> String {
-    if scalars.is_empty() {
-        return format!(
-            "import Target
-
--- Lean computes the answer. Replace the last line if a rule needs more than that.
--- To prove that the rule does not hold, put ¬ before Target.property.
--- As long as you leave this file as it is, ethotype prove tries both.
-theorem certificate : {}Target.property Target.runtime := by
-  unfold Target.property
-  decide +kernel
-",
-            if holds { "" } else { "¬ " },
-        );
-    }
-    let args = (0..scalars.len()).map(|i| format!("x{i}")).collect::<Vec<_>>().join(" ");
-    format!(
-        "import Target
-
--- Inputs in order: {}
--- Replace this evaluator and its proof if the rule needs more than computation.
--- A proof of only evaluate {args} = true → Target.property Target.runtime {args} is accepted too.
--- From that one-way proof wallets get PASS or UNKNOWN, and never FAIL.
-noncomputable def evaluate ({args} : Nat) : Bool :=
-  @decide (Target.property Target.runtime {args}) (by unfold Target.property; infer_instance)
-
-theorem certificate ({args} : Nat) :
-    Target.property Target.runtime {args} ↔ evaluate {args} = true := by
-  simp [evaluate]
-",
-        scalars.join(", "),
-    )
 }
 
 /// A short name for files that belong to this rule.
@@ -125,17 +89,6 @@ fn label(reference: &str) -> &str {
     }
     let start = name.char_indices().rev().nth(7).map_or(0, |(start, _)| start);
     &name[start..]
-}
-
-/// The name of the first proof file. size-limit becomes SizeLimit.proof.lean.
-fn starter_name(label: &str) -> String {
-    let words = label.split('-').map(|word| {
-        let mut chars = word.chars();
-        chars
-            .next()
-            .map_or(String::new(), |first| first.to_uppercase().chain(chars.flat_map(char::to_lowercase)).collect())
-    });
-    words.collect::<String>() + ".proof.lean"
 }
 
 /// Whether this file is a proof from an earlier run, which a new one may replace.
@@ -177,15 +130,8 @@ fn search(folder: &Path, reference: &str, code: &[u8]) -> Vec<(PathBuf, Vec<u8>)
     found.into_iter().take(4).map(|(_, path, block)| (path, block)).collect()
 }
 
-/// ethotype prove. Without a source, start with one that lets Lean compute the answer.
-pub fn prove(
-    prop: &str,
-    rule: &Rule,
-    runtime: &Path,
-    source: Option<&Path>,
-    out: Option<&Path>,
-    reference: &str,
-) -> Result {
+/// ethotype prove with --lean: one proof from a file that proves `Target.property`.
+pub fn prove(prop: &str, rule: &Rule, runtime: &Path, source: &Path, out: Option<&Path>, reference: &str) -> Result {
     let request = Request { here: Path::new(""), prop, rule, runtime, source, out, reference };
     say!("{}", display::harmless(&request.answer(&mut lean::prove)?));
     Ok(())
@@ -197,7 +143,7 @@ struct Request<'a> {
     prop: &'a str,
     rule: &'a Rule,
     runtime: &'a Path,
-    source: Option<&'a Path>,
+    source: &'a Path,
     out: Option<&'a Path>,
     reference: &'a str,
 }
@@ -205,7 +151,7 @@ struct Request<'a> {
 impl Request<'_> {
     /// Write the proof. Returns the text for the user.
     fn answer(&self, prover: Prover) -> Result<String> {
-        let Self { here, prop, rule, runtime, out, reference, .. } = *self;
+        let Self { here, prop, rule, runtime, source, out, reference } = *self;
         let label = label(reference);
         let stem = runtime.file_stem().unwrap_or_default().to_string_lossy();
         let destination = out.map_or_else(|| here.join(format!("{stem}.{label}.pcc")), Path::to_path_buf);
@@ -222,7 +168,9 @@ impl Request<'_> {
         lean::provable(rule)?;
         need!(paths.is_empty(), "Code inputs require ethotype publish proof with --using INDEX:PROPERTY ...");
         read_runtime(runtime)?;
-        let (code, block) = self.compile(label, &scalars, prover)?;
+        need!(source.is_file(), "Expected a Lean proof in a regular file at {}", source.display());
+        progress(&format!("Compiling and checking {}…", source.display()));
+        let (code, block) = compile(rule, runtime, source, &[], &fetch, prover)?;
         let work = TempDir::within(folder, "tmp")?;
         let staged = work.path().join("proof");
         sys::create_new(&staged, &block)?;
@@ -243,44 +191,6 @@ impl Request<'_> {
             hex(&sha256(&code)),
             hint.iter().map(|word| quote(word)).collect::<Vec<_>>().join(" ")
         ))
-    }
-
-    fn compile(&self, label: &str, scalars: &[String], prover: Prover) -> Result<(Vec<u8>, Vec<u8>)> {
-        let first = starter(scalars, true);
-        let (source, untouched) = match self.source {
-            Some(source) => (source.to_path_buf(), false),
-            None => {
-                let source = self.here.join(starter_name(label));
-                if !source.exists() {
-                    sys::create_new(&source, first.as_bytes())?;
-                    progress(&format!(
-                        "Created {}, a first proof that lets Lean compute the answer.",
-                        source.display()
-                    ));
-                }
-                need!(source.is_file(), "Expected a Lean proof in a regular file at {}", source.display());
-                let same = fs::read(&source).map_err(|err| Error::file(&source, err))? == first.as_bytes();
-                (source, scalars.is_empty() && same)
-            }
-        };
-        let shown = source.display();
-        need!(source.is_file(), "Expected a Lean proof in a regular file at {shown}");
-        progress(&format!("Compiling and checking {shown}…"));
-        let mut run = |source: &Path| compile(self.rule, self.runtime, source, &[], &fetch, prover);
-        run(&source).or_else(|err| {
-            if err.kind != Kind::Invalid {
-                return Err(err);
-            }
-            let failed = invalid!("{err}\n\nThis proof is not enough. Edit {shown} and run the same command again.");
-            if !untouched {
-                return Err(failed);
-            }
-            // As long as nobody has changed the first proof, try the opposite claim too.
-            let work = TempDir::new()?;
-            let opposite = work.path().join(source.file_name().unwrap_or_default());
-            sys::create_new(&opposite, starter(scalars, false).as_bytes())?;
-            run(&opposite).map_err(|other| if other.kind == Kind::Invalid { failed } else { other })
-        })
     }
 }
 
@@ -305,8 +215,7 @@ pub fn quote(word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::composition::Claim;
-    use std::cell::RefCell;
+    use crate::{composition::Claim, invalid};
 
     const RULE: &str = "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
 
@@ -349,7 +258,7 @@ mod tests {
             names
         }
 
-        fn prove(&self, rule: &str, source: Option<&Path>, out: Option<&Path>, prover: Prover) -> Result<String> {
+        fn prove(&self, rule: &str, source: &Path, out: Option<&Path>, prover: Prover) -> Result<String> {
             let rule = Rule::plain(rule);
             let prop = identity::property_id(&rule)?;
             let request = Request {
@@ -374,19 +283,19 @@ mod tests {
     }
 
     #[test]
-    fn first_proof_then_verdict_in_one_command() {
+    fn one_proof_and_how_to_check_it() {
         let desk = Desk::new();
+        let source = desk.path("Proof.lean");
+        fs::write(&source, "").unwrap();
         let mut calls = 0;
-        let mut prover = |rule: &Rule, code: &[u8], source: &Path, components: &[(usize, Rule)]| {
+        let mut prover = |rule: &Rule, code: &[u8], given: &Path, components: &[(usize, Rule)]| {
             calls += 1;
             assert_eq!((&rule[..], code, components.len()), (RULE.as_bytes(), &[0, 1][..], 0));
-            assert_eq!(source, desk.path("SizeLimit.proof.lean").canonicalize().unwrap());
+            assert_eq!(given, source.canonicalize().unwrap());
             Ok(pass())
         };
-        let text = desk.prove(RULE, None, None, &mut prover).unwrap();
+        let text = desk.prove(RULE, &source, None, &mut prover).unwrap();
         assert_eq!(calls, 1);
-        let starter = desk.path("SizeLimit.proof.lean");
-        assert!(fs::read_to_string(&starter).unwrap().contains("theorem certificate : Target.property Target.runtime"));
         assert_eq!(table(&desk.out()), pass());
         assert_eq!(fs::metadata(desk.out()).unwrap().permissions().mode() & 0o777, 0o644);
         let block = fs::read(desk.out()).unwrap();
@@ -399,83 +308,19 @@ mod tests {
                 desk.out().display(),
                 cid(&block, Codec::Raw),
                 hex(&sha256(&[0, 1])),
-                desk.runtime.display()
+                desk.runtime.display(),
             )
         );
-        // Again, with a better proof. The author's file stays, and the result replaces the old one.
-        fs::write(&starter, "better").unwrap();
-        desk.prove(RULE, None, None, &mut |_, _, _, _| Ok(with(Claim::Pass, "better"))).unwrap();
-        assert_eq!(fs::read(&starter).unwrap(), b"better");
-        assert_eq!(table(&desk.out()), with(Claim::Pass, "better"));
-        assert_eq!(desk.names().len(), 3);
-    }
-
-    #[test]
-    fn an_untouched_starter_also_tries_the_opposite() {
-        let desk = Desk::new();
-        let tried = RefCell::new(vec![]);
-        let mut prover = |_: &Rule, _: &[u8], source: &Path, _: &[(usize, Rule)]| {
-            let text = fs::read_to_string(source).unwrap();
-            tried.borrow_mut().push(text.clone());
-            let opposite = text.split_once("theorem").unwrap().1.contains("¬ Target");
-            if opposite { Ok(with(Claim::Fail, "")) } else { Err(invalid!("is false")) }
-        };
-        for _ in 0..2 {
-            // The file stays as it was, so the next contract starts from there.
-            desk.prove(RULE, None, None, &mut prover).unwrap();
-            assert_eq!(table(&desk.out()), with(Claim::Fail, ""));
-            assert_eq!(fs::read_to_string(desk.path("SizeLimit.proof.lean")).unwrap(), tried.borrow()[0]);
-        }
-        assert_eq!(tried.borrow().len(), 4);
-        let err = desk.prove(RULE, None, None, &mut |_, _, _, _| Err(invalid!("stuck"))).unwrap_err();
-        assert!(err.text.starts_with("stuck\n\nThis proof is not enough. Edit "), "{err}");
-        assert!(err.text.ends_with("SizeLimit.proof.lean and run the same command again."), "{err}");
-        // Never replace what the author wrote by a guess.
-        fs::write(desk.path("SizeLimit.proof.lean"), "mine").unwrap();
-        let mut calls = 0;
-        let mut stuck = |_: &Rule, _: &[u8], _: &Path, _: &[(usize, Rule)]| {
-            calls += 1;
-            Err(invalid!("stuck"))
-        };
-        assert!(desk.prove(RULE, None, None, &mut stuck).is_err());
-        assert_eq!(calls, 1);
-        // A timeout says nothing about the claim.
-        fs::remove_file(desk.path("SizeLimit.proof.lean")).unwrap();
-        let mut calls = 0;
-        let mut slow = |_: &Rule, _: &[u8], _: &Path, _: &[(usize, Rule)]| {
-            calls += 1;
-            Err(Error::new(Kind::Timeout, "slow"))
-        };
-        assert_eq!(desk.prove(RULE, None, None, &mut slow).unwrap_err().text, "slow");
-        assert_eq!(calls, 1);
-    }
-
-    #[test]
-    fn the_first_proof_leaves_the_contract_folded() {
-        for (holds, not) in [(true, ""), (false, "¬ ")] {
-            let text = starter(&[], holds);
-            let end = "Target.property Target.runtime := by\n  unfold Target.property\n  decide +kernel\n";
-            assert!(text.ends_with(&format!(": {not}{end}")), "{text}");
-        }
-        // With inputs, the proof brings an evaluator. Lean compiles none, because it could read the contract.
-        let text = starter(&["wallet:owner".to_string()], true);
-        assert!(text.contains("\nnoncomputable def evaluate (x0 : Nat) : Bool :=\n"), "{text}");
-    }
-
-    #[test]
-    fn scalar_starter_and_chain_hint() {
-        let desk = Desk::new();
+        // A new proof replaces an earlier one under its default name.
+        desk.prove(RULE, &source, None, &mut |_, _, _, _| Ok(with(Claim::Fail, ""))).unwrap();
+        assert_eq!(table(&desk.out()), with(Claim::Fail, ""));
+        // A rule with inputs from the chain and from the wallet, and a file elsewhere.
         let rule = RULE.replace("rule-v1", "rule-v1 storage:0 wallet:owner");
-        let (elsewhere, custom) = (TempDir::new().unwrap(), desk.path("custom.proof"));
-        let text = desk.prove(&rule, None, Some(&custom), &mut |_, _, _, _| Ok(pass())).unwrap();
-        let starter = fs::read_to_string(desk.path("SizeLimit.proof.lean")).unwrap();
-        assert!(starter.contains("-- Inputs in order: storage:0, wallet:owner\n"));
-        assert!(starter.contains("def evaluate (x0 x1 : Nat)"));
-        assert!(starter.contains("evaluate x0 x1 = true → Target.property Target.runtime x0 x1 is accepted too.\n"));
-        assert!(custom.is_file() && !desk.out().exists());
-        assert!(text.ends_with("\nethotype check size-limit ADDRESS --input owner=VALUE"), "{text}");
+        let elsewhere = TempDir::new().unwrap();
         let custom = elsewhere.path().join("p.pcc");
-        let text = desk.prove(&rule, None, Some(&custom), &mut |_, _, _, _| Ok(pass())).unwrap();
+        let text = desk.prove(&rule, &source, Some(&desk.path("own.pcc")), &mut |_, _, _, _| Ok(pass())).unwrap();
+        assert!(text.ends_with("\nethotype check size-limit ADDRESS --input owner=VALUE"), "{text}");
+        let text = desk.prove(&rule, &source, Some(&custom), &mut |_, _, _, _| Ok(pass())).unwrap();
         assert!(text.ends_with(&format!(" --proof {}", custom.display())), "{text}");
     }
 
@@ -495,7 +340,7 @@ mod tests {
         let absent = desk.path("absent");
         std::os::unix::fs::symlink(&absent, desk.out()).unwrap();
         let refused = |out: Option<&Path>| {
-            let err = desk.prove(RULE, Some(&source), out, &mut never).unwrap_err();
+            let err = desk.prove(RULE, &source, out, &mut never).unwrap_err();
             assert!(err.text.starts_with("Refusing to overwrite"), "{err}");
         };
         refused(None);
@@ -507,11 +352,11 @@ mod tests {
         fs::remove_file(desk.out()).unwrap();
         for bad in [Err(invalid!("rejected")), Ok(vec![]), Ok(b"garbage\n".to_vec()), Ok(vec![b'x'; limits::PROOF + 1])]
         {
-            assert!(desk.prove(RULE, Some(&source), None, &mut |_, _, _, _| bad.clone()).is_err());
+            assert!(desk.prove(RULE, &source, None, &mut |_, _, _, _| bad.clone()).is_err());
             assert!(!desk.out().exists());
         }
         let named = desk.path("named.pcc");
-        desk.prove(RULE, Some(&source), Some(&named), &mut |_, _, _, _| Ok(pass())).unwrap();
+        desk.prove(RULE, &source, Some(&named), &mut |_, _, _, _| Ok(pass())).unwrap();
         refused(Some(&named));
         assert_eq!(fs::read(&source).unwrap(), b"existing");
         assert_eq!(desk.names(), ["Proof.lean", "example runtime.hex", "named.pcc"]);
@@ -521,27 +366,29 @@ mod tests {
     fn reject_invalid_requests_before_compiling() {
         let desk = Desk::new();
         let (absent, folder) = (desk.path("Absent.lean"), desk.path("missing/proof.pcc"));
-        let refused = |rule: &str, source, out, text: &str| {
+        let source = desk.path("Proof.lean");
+        fs::write(&source, "").unwrap();
+        let refused = |rule: &str, source: &Path, out, text: &str| {
             let err = desk.prove(rule, source, out, &mut never).unwrap_err();
             assert!(err.text.contains(text), "{err}");
         };
-        refused(RULE, Some(&absent), None, "Expected a Lean proof in a regular file");
-        refused(RULE, None, Some(&folder), "Expected an existing output directory at ");
-        refused(&RULE.replace("rule-v1", "rule-v1 code:0"), None, None, "--using INDEX:PROPERTY");
+        refused(RULE, &absent, None, "Expected a Lean proof in a regular file");
+        refused(RULE, &source, Some(&folder), "Expected an existing output directory at ");
+        refused(&RULE.replace("rule-v1", "rule-v1 code:0"), &source, None, "--using INDEX:PROPERTY");
         let rule = Rule::plain(RULE);
         let other = Request {
             here: desk.folder.path(),
             prop: &identity::property_id(&Rule::plain(RULE.replace("True", "False"))).unwrap(),
             rule: &rule,
             runtime: &desk.runtime,
-            source: None,
+            source: &source,
             out: None,
             reference: "size-limit",
         };
         assert_eq!(other.answer(&mut never).unwrap_err().text, "Property differs from the selected CID");
         fs::write(&desk.runtime, "0xxyz").unwrap();
-        refused(RULE, None, None, "runtime hex");
-        assert_eq!(desk.names(), ["example runtime.hex"]);
+        refused(RULE, &source, None, "runtime hex");
+        assert_eq!(desk.names(), ["Proof.lean", "example runtime.hex"]);
     }
 
     #[test]
@@ -611,8 +458,6 @@ mod tests {
         for (reference, want) in [("a.b/size-limit", "size-limit"), ("x", "x"), (&key, &key[51..]), ("a/B_1", "B_1")] {
             assert_eq!(label(reference), want);
         }
-        assert_eq!(starter_name("size-limit2-a"), "SizeLimit2A.proof.lean");
-        assert_eq!(starter_name("6q4wfv6a"), "6q4wfv6a.proof.lean");
         for (word, want) in
             [("a/b-c_1.hex", "a/b-c_1.hex"), ("", "''"), ("a b", "'a b'"), ("é", "'é'"), ("it's", "'it'\"'\"'s'")]
         {

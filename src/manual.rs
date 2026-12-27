@@ -234,7 +234,16 @@ For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. etho
         "Local project, tracked CID choices or a fetched rule. In a source project \
          the [properties] table maps each label to a file, for example size-limit = \"SizeLimit.lean\".",
     );
-    page.paragraph(".ethotype-build.json", "Disposable local build output. Rebuild after editing sources.");
+    page.paragraph(
+        ".ethotype",
+        "The blocks of the rules, libraries and proofs that ethotype build has made in a project, and a note of what \
+         they are. It can be built again at any time.",
+    );
+    page.paragraph(
+        "Ethotype",
+        "Lean files that ethotype build writes into a project for its published rules and its contracts, so that a \
+         theorem can import them. It can be built again too.",
+    );
     page.paragraph(
         "statement.txt",
         "Readable preview in a fetched directory. Keep ethotype.toml, property.cbor, \

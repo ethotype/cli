@@ -257,7 +257,7 @@ def documented(folder):
     path = {"PATH": f"{folder}/bin:{os.environ['PATH']}"}
     done = [run(command, cwd=folder, program=("sh", "-euc"), settings=path, status=(0, 2)) for command in commands]
     assert [one.returncode for one in done] == [0, 0, 0, 2], done
-    assert done[1].stdout.startswith("CHECKED three.has-room.pcc ") and "This is a one-way proof." in done[1].stderr, done[1]
+    assert done[1].stdout.startswith("CHECKED Three.has_room ") and "This is a one-way proof." in done[1].stderr, done[1]
     assert "UNKNOWN for all others, and never FAIL" in done[1].stderr, done[1].stderr
     assert done[2].stdout.startswith("PASS "), done[2]
     assert done[3].stdout.startswith("UNKNOWN ") and OPEN in done[3].stdout, done[3]

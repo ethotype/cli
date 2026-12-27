@@ -47,10 +47,11 @@ def run_flow():
     with scenario() as lab:
         author, developer = lab.work / "author", lab.work / "developer"
         for folder, files in ((author, ("Opcodes.lean", "OwnCodeOnly.lean", "ethotype.toml")),
-                              (developer, ("Opcodes.lean", "ethotype.toml", "Proof.lean"))):
+                              (developer, ("Opcodes.lean", "Proof.lean"))):
             folder.mkdir()
             for name in files:
                 shutil.copy(EXAMPLE / name, folder)
+        (developer / "ethotype.toml").write_text('model = ["Opcodes"]\n')
         lab.community["HOME"], lab.developer["HOME"] = str(author), str(developer)
 
         cli(lab.community, PUBLISHER, "build", quiet=True)

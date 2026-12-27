@@ -1,4 +1,4 @@
-model = "Exit.lean"
+model = ["Exit"]
 
 [properties]
 right-to-exit = "RightToExit.lean"

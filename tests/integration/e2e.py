@@ -15,7 +15,7 @@ from local import run
 def exit_model(home, properties=""):
     """A project on the model of the exit rules, for whoever writes a rule or proves one."""
     shutil.copy(ROOT / "examples/wallet-rules/Exit.lean", home)
-    (Path(home) / "ethotype.toml").write_text(f'model = "Exit.lean"\n{properties}')
+    (Path(home) / "ethotype.toml").write_text(f'model = ["Exit"]\n{properties}')
 
 
 def publish_rule(community, hours="48", domain=None):

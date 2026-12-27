@@ -21,7 +21,8 @@ LEAN
 grep -q 'ByteArray.size' review
 mkdir project
 cp "$root/examples/wallet-rules/Exit.lean" project/
-printf 'model = "Exit.lean"\n[properties]\nrule = "Rule.lean"\n' > project/ethotype.toml
+printf 'model = ["Exit"]\n[properties]\nrule = "Rule.lean"\n' > project/ethotype.toml
+printf 'def Rule (code : ByteArray) : Prop := code.size < 5\n' > project/Rule.lean
 cat > project/Review.lean <<'LEAN'
 import Exit
 #print Exit.ExitWithin
@@ -69,7 +70,7 @@ if "$ethotype" lean-check inspect bad.expr ByteArray.size > shown; then exit 1; 
 mkdir display
 cd display
 cat > ethotype.toml <<'TOML'
-model = "Own.lean"
+model = ["Own"]
 
 [properties]
 plain = "Plain.lean"

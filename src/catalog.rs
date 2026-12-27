@@ -213,13 +213,21 @@ pub fn toml(text: &str) -> Result<toml::Table> {
 
 /// The whole local file, after checking its top level.
 pub fn document(text: &str) -> Result<toml::Table> {
-    let whole = toml(text)?;
-    let known = whole.keys().all(|name| ["indexes", "model", "properties"].contains(&name.as_str()));
+    let mut whole = toml(text)?;
+    // Who only proves something about a contract needs no rule in the file.
+    if ["contracts", "library", "model"].iter().any(|name| whole.contains_key(*name)) {
+        whole.entry("properties").or_insert_with(|| toml::Table::new().into());
+    }
+    let known =
+        whole.keys().all(|name| ["contracts", "indexes", "library", "model", "properties"].contains(&name.as_str()));
     let lists = whole.get("indexes").is_none_or(toml::Value::is_array);
     let Some(rules) = whole.get("properties").and_then(toml::Value::as_table).filter(|_| known && lists) else {
         return Err(invalid!("Expected a single [properties] table, with an optional list of proof indexes above it"));
     };
-    validate_names(rules.keys())?;
+    // A project can begin without a rule. What needs one says so.
+    if !rules.is_empty() {
+        validate_names(rules.keys())?;
+    }
     Ok(whole)
 }
 

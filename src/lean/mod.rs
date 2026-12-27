@@ -8,7 +8,6 @@ use crate::{
     toolchain,
 };
 use std::{
-    ffi::OsStr,
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
@@ -266,24 +265,17 @@ pub fn shorten(text: &str) -> String {
     out.trim().to_string()
 }
 
-/// ethotype env lean FILE. Type-check one trusted local source. Returns the exit status: 0, or 2 for
-/// whatever Lean reports. Lean ends with 1 for an error, which stands for FAIL in Ethotype.
-/// It can import the project's own model.
-pub fn env(source: &Path) -> Result<i32> {
-    need!(source.extension() == Some(OsStr::new("lean")) && source.is_file(), "Expected a trusted local .lean file");
-    let source = source.canonicalize().map_err(|err| Error::file(source, err))?;
+/// Type-check one trusted local source, which can import the modules in these folders. Returns the exit status: 0, or
+/// 2 for whatever Lean reports. Lean ends with 1 for an error, which stands for FAIL in Ethotype.
+pub fn env(source: &Path, folders: &[PathBuf]) -> Result<i32> {
     let work = TempDir::new()?;
     modules::stage(work.path(), &mut Log::Live, Limit::none())?;
-    let run = |command: &mut Command| {
-        let limits = Limits::default();
-        sys::run_with(command, b"", Limit::none().left(), limits, Stdio::inherit(), Stdio::inherit())
-    };
-    if let Some(own) = project::model()?.filter(|own| own.canonicalize().ok().as_ref() != Some(&source)) {
-        let module = work.path().join(&own).with_extension("olean");
-        let done = run(compiler(&[work.path()])?.arg("-o").arg(module).arg(std::path::absolute(&own)?))?;
-        need!(done.status.success(), "Lean did not accept {}", own.display());
-    }
-    Ok(if run(compiler(&[work.path()])?.arg(source))?.status.success() { 0 } else { 2 })
+    let folders = [&[work.path().to_path_buf()], folders].concat();
+    let mut command = compiler(&folders)?;
+    let (limits, streams) = (Limits::default(), [Stdio::inherit(), Stdio::inherit()]);
+    let [stdout, stderr] = streams;
+    let done = sys::run_with(command.arg(source), b"", Limit::none().left(), limits, stdout, stderr)?;
+    Ok(if done.status.success() { 0 } else { 2 })
 }
 
 #[cfg(test)]

@@ -16,8 +16,8 @@ use crate::{
     models::Rule,
     need,
     notices::{self, Effect, Scope, Watch},
-    predicate, project,
-    project::Terms,
+    predicate,
+    project::{self, Choice, Terms},
     property_dag, proving,
     resolver::{self, Observed, Proof},
     sys, toolchain,
@@ -621,6 +621,24 @@ fn resolve(world: &dyn World, reference: &str, browse: bool) -> Result<(String, 
     Ok((catalog::lookup(world, reference, browse)?, None))
 }
 
+/// The rule that somebody wants to prove in this directory: one that ethotype.toml names, or a published one.
+fn choice(world: &dyn World, reference: &str) -> Result<Choice> {
+    let file = world.folder().join(catalog::FILE);
+    let named = |text: &str| content::slug(text) && !cid_of_any_kind(text);
+    if named(reference) && file.exists() && !bundle::saved(world.folder())? {
+        let rules = catalog::table(&catalog::read_text(&file)?)?;
+        let hint = suggestion(reference, rules.keys().map(String::as_str));
+        need!(rules.contains_key(reference), "No property named {reference} in ethotype.toml.{hint} Try ethotype list");
+        return Ok(Choice::Own(reference.into()));
+    }
+    let (key, local) = resolve(world, reference, false)?;
+    let rule = read_rule(world, &key, local)?;
+    let (source, name) = reference.split_once('/').map_or((None, reference), |(source, name)| (Some(source), name));
+    let label = if named(name) { name.into() } else { format!("rule-{}", &key[key.len() - 8..]) };
+    let source = source.filter(|source| is_domain(source)).map(String::from);
+    Ok(Choice::Published { rule, label, source })
+}
+
 /// The domains that the choices in ethotype.toml were saved from, by their names. ethotype add writes them.
 fn saved_sources(world: &dyn World) -> BTreeMap<String, String> {
     let file = world.folder().join(catalog::FILE);
@@ -926,22 +944,27 @@ fn main(world: &dyn World, args: &Args) -> Result<i32> {
         "build" => {
             need!(file.is_file(), "No ethotype.toml here. Run ethotype init in a new directory or enter your project.");
             world.require()?;
-            let key = project::build(false)?;
+            let key = project::build()?;
             world.print(&if world.terminal() { format!("Catalog {key}") } else { key })?;
         }
         "env" => {
             world.require()?;
-            return lean::env(&path(args.need("FILE.lean")?));
+            return project::env(&path(args.need("FILE.lean")?));
         }
         "prepare" => prepare(world, args)?,
         "evaluate" => return evaluate(world, args),
         "prove" => {
-            let reference = args.need("PROPERTY")?;
-            let (key, local) = resolve(world, reference, false)?;
-            let rule = read_rule(world, &key, local)?;
-            let (source, out) = (args.get("--lean").map(path), args.get("--out").map(path));
-            let runtime = path(args.need("RUNTIME")?);
-            proving::prove(&key, &rule, &runtime, source.as_deref(), out.as_deref(), reference)?;
+            let (reference, runtime) = (args.need("PROPERTY")?, args.need("RUNTIME")?);
+            let out = args.get("--out").map(path);
+            if let Some(source) = args.get("--lean").map(path) {
+                let (key, local) = resolve(world, reference, false)?;
+                let rule = read_rule(world, &key, local)?;
+                proving::prove(&key, &rule, &path(runtime), &source, out.as_deref(), reference)?;
+            } else {
+                let choice = choice(world, reference)?;
+                world.require()?;
+                world.print(&harmless(&project::prove(&choice, runtime, out.as_deref())?))?;
+            }
         }
         "id" => {
             let (key, _) = resolve(world, args.need("PROPERTY")?, false)?;
