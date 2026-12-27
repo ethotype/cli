@@ -14,7 +14,7 @@ use crate::{
     world::World,
 };
 use serde_json::json;
-use std::{fmt::Write, path::Path};
+use std::{fmt::Write, path::Path, sync::OnceLock};
 
 /// ethotype --version
 pub fn version() -> String {
@@ -28,8 +28,13 @@ pub fn programs() -> [String; 2] {
     [format!("lean:{}", toolchain::VERSION), format!("checker:{}", checker())]
 }
 
-/// A digest that covers every file that decides about a verdict.
-fn checker() -> String {
+/// A digest that covers every file that decides about a verdict. A check of a whole catalog needs it for every rule.
+fn checker() -> &'static str {
+    static CHECKER: OnceLock<String> = OnceLock::new();
+    CHECKER.get_or_init(digest)
+}
+
+fn digest() -> String {
     let pin = lean_source!("lean-toolchain");
     let files: [&[u8]; 15] = [
         include_bytes!("verifier.rs"),

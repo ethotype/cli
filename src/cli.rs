@@ -111,7 +111,7 @@ struct Given<'a> {
     /// Whether the block must stay the one that was read: other rules are answered at it, as in a check of a whole
     /// catalog, or it is the second one already.
     shared: bool,
-    /// The lists of notices about models that count for this rule.
+    /// The lists of notices that count for this rule.
     notices: Scope<'a>,
 }
 
@@ -339,15 +339,15 @@ impl<'a> Question<'a> {
         Ok(reason)
     }
 
-    /// What the notices about the model of this rule leave of the verdicts of Lean: all of them as they are, or
-    /// none. A notice never makes a verdict, and it is read after the proof was chosen and checked.
+    /// What the notices about this rule, its model and the checker leave of the verdicts of Lean: all of them as they
+    /// are, or none. A notice never makes a verdict, and it is read after the proof was chosen and checked.
     fn noticed(
         &self,
         snapshot: &Snapshot,
         record: &mut Record,
         mut results: Vec<Option<Outcome>>,
     ) -> Result<Vec<Option<Outcome>>> {
-        match self.given.notices.effect(&self.rule, snapshot, &mut record.notices)? {
+        match self.given.notices.effect(self.prop, &self.rule, snapshot, &mut record.notices)? {
             Effect::Stands => {}
             Effect::Accepted(model) => {
                 for (_, line) in results.iter_mut().flatten() {
@@ -842,8 +842,8 @@ fn show(world: &dyn World, reference: &str, definition: Option<&str>) -> Result 
     let watch = Watch::start(world, &from, vec![])?;
     world.print(&display::overview(&rule, reference, library::about(&key).as_ref())?)?;
     world.print(&format!("\n{}", render(world, &key, &rule, definition)?))?;
-    // What a publisher says against the model of this rule. Nobody verifies it.
-    watch.scope(&from).lines(&rule)?.iter().try_for_each(|line| world.print(line))
+    // What the publishers say about this rule, its model and the checker. Nobody verifies it.
+    watch.scope(&from).lines(&key, &rule)?.iter().try_for_each(|line| world.print(line))
 }
 
 fn fetch(world: &dyn World, args: &Args) -> Result {
