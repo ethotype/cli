@@ -124,7 +124,7 @@ def run_flow():
         out, err = lab.wallet("check", ref, addr, status=2)
         assert "because nobody says that the model of this rule describes this chain now. " in out, out
         assert len(unread(err)) == 1 and "There is no earlier copy" in err, err
-        assert f"The list of notices of {DEFAULT} could not be read." in err, err
+        assert f"The document of {DEFAULT} could not be read." in err, err
         # One lookup is for the rule and one for the notices. Where nobody answers, the wallet may ask again.
         asked = lab.asked()
         assert set(asked) == {record(DOMAIN), DEFAULT} and asked.count(record(DOMAIN)) == 2, asked

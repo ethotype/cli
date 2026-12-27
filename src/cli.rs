@@ -1146,7 +1146,7 @@ fn fetch_copy(world: &dyn World, args: &Args, reference: &str) -> Result {
 
 /// Save a choice from a domain or a root in ethotype.toml, or adopt its new version.
 fn track(world: &dyn World, reference: &str, update: bool, expected: Option<&str>) -> Result {
-    let source = origin(reference).ok_or_else(|| invalid!("Expected DOMAIN/NAME or ROOT_CID/NAME"))?;
+    let source = origin(reference).ok_or_else(|| invalid!("Expected DOMAIN/NAME or CID/NAME"))?;
     let label = &reference[source.len() + 1..];
     validate_name(label)?;
     let file = world.folder().join(catalog::FILE);

@@ -191,7 +191,7 @@ def here(project, note):
     # A block counts only if it has its CID.
     (blocks / cid(listed)).write_bytes(listed.replace(b"wrong", b"right"))
     said = check(cid(warned), 0)
-    assert said.stdout.startswith("PASS ") and f"The list of notices of {cid(warned)} could not be read." in said.stderr, said
+    assert said.stdout.startswith("PASS ") and f"The document of {cid(warned)} could not be read." in said.stderr, said
     for block in (listed, warned):
         (blocks / cid(block)).unlink()
 

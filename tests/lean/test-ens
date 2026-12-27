@@ -129,9 +129,9 @@ def two_services(reader, work, root, rule, wrong, bare, stale):
                         assert not lines, said
                         continue
                     line, = lines
-                    assert line.startswith(f"The list of notices of {source} could not be read. "), line
+                    assert line.startswith(f"The document of {source} could not be read. "), line
                     instead = "The copy in use is 8 days old" if kept else "There is no earlier copy"
-                    assert line.endswith(f". {instead}, so a notice about a model can go unseen."), line
+                    assert line.endswith(f". {instead}, so a notice can go unseen."), line
                     if absent:
                         assert " The answer says that there is none, but ethotype.eth always has one. " in line, line
                     # The one answer of "one-slow" comes after a second, and waits about as long as the check for another.
@@ -235,7 +235,7 @@ def main():
                 assert said.stdout.startswith("PASS "), said
                 # Notices can be in a document, so there the block is read as one.
                 unread = "Invalid publisher document. format is missing" if name == "rule" else why
-                assert f"The list of notices of {domain} could not be read. " in said.stderr and unread in said.stderr, said
+                assert f"The document of {domain} could not be read. " in said.stderr and unread in said.stderr, said
                 assert "\x1b" not in said.stderr, said
                 for first in ((), ("--first",)):
                     said, sent = reader.publish(work / f"node-{name}", *publish, domain, *first, status=2)

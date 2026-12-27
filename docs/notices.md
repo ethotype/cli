@@ -128,7 +128,7 @@ A check must not get slow or fail because of a list. So Ethotype keeps what the 
 - If the clock of the machine was set back after a copy was read, nobody knows how old the copy is. It keeps counting. Ethotype asks at once, and if that fails, the check says that the copy is of unknown age until the domain answers.
 
 ```
-The list of notices of ethotype.eth could not be read. No public Ethereum service gave the text record eth.ethotype of ethotype.eth. Set ENS_RPC_URL to use your own. The copy in use is 8 days old, so a notice about a model can go unseen.
+The document of ethotype.eth could not be read. No public Ethereum service gave the text record eth.ethotype of ethotype.eth. Set ENS_RPC_URL to use your own. The copy in use is 8 days old, so a notice can go unseen.
 ```
 
 The time of a copy is the time at which the domain named the list. Commands can run side by side, and one can come to its answer late. It then uses what another one has read after that, and never puts an older list back.

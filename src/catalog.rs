@@ -184,7 +184,7 @@ pub fn indexes(world: &dyn World, source: &str) -> Result<Vec<String>> {
     Ok(found.proofs())
 }
 
-/// The property CID behind a CID, a local name, DOMAIN/NAME or ROOT_CID/NAME.
+/// The property CID behind a CID, a local name, DOMAIN/NAME or CID/NAME.
 pub fn lookup(world: &dyn World, reference: &str, browse: bool) -> Result<String> {
     Ok(find(world, reference, browse)?.0)
 }
@@ -198,10 +198,7 @@ pub fn find(world: &dyn World, reference: &str, browse: bool) -> Result<(String,
         Some((source, label)) => (Some(source), label),
         None => (None, reference),
     };
-    need!(
-        content::slug(label) && label.len() <= 63,
-        "Expected a property CID, a local name, DOMAIN/NAME or ROOT_CID/NAME"
-    );
+    need!(content::slug(label) && label.len() <= 63, "Expected a property CID, a local name, DOMAIN/NAME or CID/NAME");
     need!(
         source.is_some() || world.folder().join(FILE).exists(),
         "No {FILE} in this directory. Use DOMAIN/{label} from ethotype list or run ethotype add DOMAIN/{label} \

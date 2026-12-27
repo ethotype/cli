@@ -166,7 +166,7 @@ pub fn indexes(chosen: Option<&str>, sources: &Sources) -> Result<Vec<String>> {
             let first: Vec<_> = chosen.split(',').map(String::from).collect();
             need!(
                 first.len() <= MAX_INDEXES && first.iter().all(|name| is_source(name)),
-                "Set ETHOTYPE_INDEXES to 1–{MAX_INDEXES} comma-separated domains, CIDs of publishers or addresses of \
+                "Set ETHOTYPE_INDEXES to 1–{MAX_INDEXES} comma-separated domains, CIDs of documents or addresses of \
                  indexers like https://index.example.org, or to {NONE}"
             );
             add(&first, usize::MAX);

@@ -35,7 +35,7 @@ use std::{
     fmt,
     fs::File,
     panic::{AssertUnwindSafe, catch_unwind},
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
     slice,
     sync::mpsc::{self, Receiver, RecvTimeoutError},
@@ -223,15 +223,6 @@ impl List {
             .map(|(model, notices)| (model.clone(), Value::Array(notices.iter().map(Notice::value).collect())));
         json::canonical(&json!({"format": FORMAT, "models": Value::Object(models.collect())})).into_bytes()
     }
-
-    /// What the list says, one line for each notice.
-    pub fn lines(&self) -> Vec<String> {
-        let lines = self
-            .models
-            .iter()
-            .flat_map(|(model, notices)| notices.iter().map(move |notice| format!("{model}  {}", notice.text())));
-        lines.collect()
-    }
 }
 
 /// Read a published list. It must be the canonical JSON of what it says, so that one list has one CID.
@@ -255,35 +246,6 @@ pub fn decode(raw: &[u8]) -> Result<List> {
         return Err(wrong());
     }
     Ok(list)
-}
-
-/// The list in a local file, which names one notice after the other.
-pub fn file(path: &Path) -> Result<List> {
-    let whole = catalog::toml(&catalog::read_text(path)?)?;
-    let wrong = || {
-        invalid!(
-            "Expected [[notices]] with model, kind and reason, and with chain and until for the kind covers. \
-             Write notices = [] for a list without notices"
-        )
-    };
-    let entries =
-        whole.get("notices").filter(|_| whole.len() == 1).and_then(toml::Value::as_array).ok_or_else(wrong)?;
-    let mut models: BTreeMap<String, Vec<Notice>> = BTreeMap::new();
-    for entry in entries {
-        let fields = entry.as_table().ok_or_else(wrong)?;
-        let text = |name: &str| fields.get(name).and_then(toml::Value::as_str);
-        let number =
-            |name: &str| fields.get(name).and_then(toml::Value::as_integer).and_then(|value| u64::try_from(value).ok());
-        let (Some(model), Some(reason)) = (text("model"), text("reason")) else { return Err(wrong()) };
-        let reason = reason.to_string();
-        let notice = match (text("kind"), fields.len(), number("chain"), number("until")) {
-            (Some("wrong"), 3, ..) => Notice::Wrong { reason },
-            (Some("covers"), 5, Some(chain), Some(until)) => Notice::Covers { chain, until, reason },
-            _ => return Err(wrong()),
-        };
-        models.entry(model.into()).or_default().push(notice);
-    }
-    List::new(models)
 }
 
 /// Who says something: a publisher, who also names the rules and the proofs.
@@ -331,7 +293,7 @@ pub fn chosen(setting: &str) -> Result<Vec<Source>> {
     }
     need!(
         (1..=MAX_SOURCES).contains(&found.len()),
-        "Set ETHOTYPE_NOTICES to 1–{MAX_SOURCES} comma-separated domains or CIDs of publishers, or to {NONE}"
+        "Set ETHOTYPE_NOTICES to 1–{MAX_SOURCES} comma-separated domains or CIDs of documents, or to {NONE}"
     );
     Ok(found)
 }
@@ -1044,8 +1006,7 @@ impl Scope<'_> {
                     Instead::Nothing => "There is no earlier copy".into(),
                 };
                 self.watch.world.progress(&format!(
-                    "The list of notices of {source} could not be read. {}. {copy}, so a notice about a model \
-                     can go unseen.",
+                    "The document of {source} could not be read. {}. {copy}, so a notice can go unseen.",
                     problem.why.trim_end_matches('.')
                 ));
                 self.watch.told.borrow_mut().push(source);
@@ -1467,58 +1428,6 @@ mod tests {
     }
 
     #[test]
-    fn a_publisher_writes_a_small_file() {
-        let folder = TempDir::new().unwrap();
-        let read = |text: &str| {
-            let path = folder.path().join("notices.toml");
-            std::fs::write(&path, text).unwrap();
-            file(&path)
-        };
-        let text = format!(
-            "[[notices]]\nmodel = \"{0}\"\nkind = \"covers\"\nchain = 1\nuntil = {AMSTERDAM}\n\
-             reason = \"Amsterdam changes the EVM.\"\n\n\
-             [[notices]]\nmodel = \"{0}\"\nkind = \"wrong\"\nreason = \"SSTORE refunds are wrong.\"\n",
-            model()
-        );
-        assert_eq!(read(&text).unwrap(), list(&[covers(AMSTERDAM), wrong()]));
-        assert_eq!(read("notices = []\n").unwrap(), List::default());
-        let lines = list(&[covers(AMSTERDAM)]).lines();
-        assert_eq!(
-            lines,
-            [format!(
-                "{}  The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.",
-                model()
-            )]
-        );
-        for bad in [
-            String::new(),
-            "notices = 1\n".into(),
-            format!("{text}other = 1\n"),
-            format!("other = 1\n{text}"),
-            text.replace("kind = \"wrong\"", "kind = \"paused\""),
-            text.replace("kind = \"wrong\"\n", ""),
-            text.replace("kind = \"wrong\"", "kind = \"wrong\"\nchain = 1"),
-            text.replace("chain = 1\n", ""),
-            text.replace("chain = 1", "chain = 0"),
-            text.replace("chain = 1", "chain = \"1\""),
-            text.replace("chain = 1", "chain = -1"),
-            text.replace(&AMSTERDAM.to_string(), "1800921600.5"),
-            text.replace(&AMSTERDAM.to_string(), "2027-01-26T00:00:00Z"),
-            text.replace("reason = \"SSTORE refunds are wrong.\"", "reason = \"\""),
-            text.replace("SSTORE refunds are wrong.", "two\\nlines"),
-            text.replace("reason = \"SSTORE refunds are wrong.\"\n", ""),
-            text.replace("reason = \"SSTORE", "note = \"x\"\nreason = \"SSTORE"),
-            text.replace(&model(), "bafy"),
-            text.replace(&model(), &cid(b"x", Codec::Raw)),
-            text.replace("[[notices]]", "[notices]"),
-            text.replace("kind = \"wrong\"", "kind = \"wrong\"\nkind = \"wrong\""),
-        ] {
-            assert!(read(&bad).is_err(), "{bad}");
-        }
-        assert!(file(&folder.path().join("absent.toml")).is_err());
-    }
-
-    #[test]
     fn the_setting_names_the_sources() {
         let key = cid(&List::default().raw(), Codec::Raw);
         let (domain, block) = (Source::Domain(ORG.into()), Source::Cid(key.clone()));
@@ -1829,10 +1738,8 @@ mod tests {
         assert_eq!((lines.len(), asked), (1, 2));
         assert_eq!(
             err,
-            "The list of notices of example.org could not be read. offline. The copy in use is 7 days old, so a \
-             notice about a model can go unseen.\n\
-             The list of notices of ethotype.eth could not be read. offline. The copy in use is 7 days old, so a \
-             notice about a model can go unseen.\n"
+            "The document of example.org could not be read. offline. The copy in use is 7 days old, so a notice can go unseen.\n\
+             The document of ethotype.eth could not be read. offline. The copy in use is 7 days old, so a notice can go unseen.\n"
         );
         // Between two tries the user reads the same.
         later(&world, 60);
@@ -1854,10 +1761,8 @@ mod tests {
         assert_eq!((lines.len(), asked), (0, 2));
         assert_eq!(
             err,
-            "The list of notices of example.org could not be read. offline. There is no earlier copy, so a notice \
-             about a model can go unseen.\n\
-             The list of notices of ethotype.eth could not be read. offline. There is no earlier copy, so a notice \
-             about a model can go unseen.\n"
+            "The document of example.org could not be read. offline. There is no earlier copy, so a notice can go unseen.\n\
+             The document of ethotype.eth could not be read. offline. There is no earlier copy, so a notice can go unseen.\n"
         );
         // A block that is no list, or that nobody has, is the same.
         world.lists.insert(ORG.into(), Some(world.block(b"{\"format\":\"pcc-notices-v1\"}", Codec::Raw)));
@@ -1896,7 +1801,7 @@ mod tests {
             world.notices = setting.map(String::from);
             let (lines, err, asked) = shown(&world, Some(domain));
             assert_eq!((lines.len(), asked), (0, 1));
-            let said = format!("The list of notices of {domain} could not be read. No record was found");
+            let said = format!("The document of {domain} could not be read. No record was found");
             assert!(err.contains(&said) && err.contains("There is no earlier copy"), "{err}");
         }
         // A root that names no list is an answer, and so is the proof that there is no root. Both count also for a
@@ -1933,9 +1838,7 @@ mod tests {
         let lines = watch.scope(&[ORG]).lines(&prop(), &rule()).unwrap();
         assert!(lines.is_empty() && started.elapsed() < Duration::from_secs(2));
         let err = world.err.take();
-        assert!(
-            err.starts_with("The list of notices of example.org could not be read. No answer within 0.005 seconds")
-        );
+        assert!(err.starts_with("The document of example.org could not be read. No answer within 0.005 seconds"));
         assert_eq!(err.lines().count(), 1);
         // The answer comes while the command does something else. The next command has it without asking.
         late(&world, &list(&[wrong()]));
@@ -1978,8 +1881,8 @@ mod tests {
         assert_eq!((lines.len(), asked), (1, 2), "{err}");
         assert!(
             err.starts_with(
-                "The list of notices of example.org could not be read. offline. The copy in use is of unknown age \
-                 because the clock was set back, so a notice about a model can go unseen.\n"
+                "The document of example.org could not be read. offline. The copy in use is of unknown age \
+                 because the clock was set back, so a notice can go unseen.\n"
             ),
             "{err}"
         );
@@ -2158,8 +2061,8 @@ mod tests {
                 gone(&mut world);
                 let said = |copy: &str| {
                     format!(
-                        "The list of notices of ethotype.eth could not be read. The answer says that there is none, but \
-                         ethotype.eth always has one. {copy}, so a notice about a model can go unseen.\n"
+                        "The document of ethotype.eth could not be read. The answer says that there is none, but \
+                         ethotype.eth always has one. {copy}, so a notice can go unseen.\n"
                     )
                 };
                 assert_eq!(shown(&world, None), (vec![], said("There is no earlier copy"), 1));
@@ -2201,8 +2104,8 @@ mod tests {
         world.lists.insert(DEFAULT.into(), Some(keys[1].clone()));
         let said = |copy: &str| {
             format!(
-                "The list of notices of ethotype.eth could not be read. The answer names no places, but ethotype.eth \
-                 always has some. {copy}, so a notice about a model can go unseen.\n"
+                "The document of ethotype.eth could not be read. The answer names no places, but ethotype.eth \
+                 always has some. {copy}, so a notice can go unseen.\n"
             )
         };
         assert_eq!(shown(&world, None), (vec![], said("There is no earlier copy"), 1));
@@ -3696,7 +3599,7 @@ mod tests {
         /// The documents that the four domains would publish in place of their roots, as the format draft has them.
         #[test]
         fn the_documents_of_the_live_domains() {
-            let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/documents");
+            let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/documents");
             let read = |name: &str| std::fs::read(folder.join(format!("{name}.cbor"))).unwrap();
             let home = Document::decode(&read("ethotype.eth")).unwrap();
             let model = home.places.iter().find_map(|place| place.model.clone()).unwrap();
@@ -3801,8 +3704,7 @@ mod tests {
             assert_eq!(exit, 0);
             assert_eq!(
                 err.lines().last().unwrap(),
-                "The list of notices of ethotype.eth could not be read. offline. The copy in use is 7 days old, so a \
-                 notice about a model can go unseen."
+                "The document of ethotype.eth could not be read. offline. The copy in use is 7 days old, so a notice can go unseen."
             );
             let record = json::parse(out.as_bytes()).unwrap();
             assert_eq!(record["unread_notice_lists"], json!([{"copy_age": 608_401, "source": "ethotype.eth"}]));
