@@ -1,23 +1,9 @@
 # Source of the catalog at johba37.eth. Publish it with
 #   ethotype publish catalog catalogs/johba37.eth.toml --domain johba37.eth
-# Names follow <full|exclusive|sole>-<action>-permission[-<limit>], and expected-<thing> for facts.
-#   full       the owner's approval is enough
-#   exclusive  the owner's approval is required
-#   sole       both
+# Names follow sole-<action>-permission[-<limit>] if the owner's approval is both required and enough, and
+# expected-<thing> for facts.
 # The proof index has to be published first, because the CIDs of the rules are new. Then name it here.
 indexes = []
-
-# These two rules have no source in this repository, so they are not on the models of today and have no CID yet.
-#
-# [properties.full-spending-permission]
-# summary = "Are both of your keys together enough to make any payment?"
-# fail = "A payment that both of your keys approve can be refused, or the rule doesn't know this bytecode."
-# details = "If your phone and your laptop approve a payment, it is allowed and nobody can refuse it. Others may be able to pay as well, which exclusive-spending-permission rules out. The rule reads the answer of canWithdraw(bool,bool,bool). Each flag stands for an approval that was authenticated elsewhere. It knows two compiled example contracts. Other bytecode can't pass, even if its policy is the same."
-#
-# [properties.exclusive-spending-permission]
-# summary = "Are both of your keys required for every payment?"
-# fail = "Somebody can pay without both of your keys, or the rule doesn't know this bytecode."
-# details = "Without your phone and your laptop no payment is allowed, whoever else approves. Whether the two keys are enough is a separate question, see full-spending-permission. The rule reads the answer of canWithdraw(bool,bool,bool). Each flag stands for an approval that was authenticated elsewhere. It knows two compiled example contracts. Other bytecode can't pass, even if its policy is the same."
 
 [properties.sole-spending-permission]
 cid = "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
