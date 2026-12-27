@@ -181,7 +181,8 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
         "IPFS_PATH",
         "Set to the repository of your own Kubo node to read and publish through it. This disables public \
          gateway requests, as does LIBP2P_FORCE_PNET=1. ENS names are still looked up \
-         on Ethereum. Unset, Ethotype reads through gateways, never touches a node on this machine and cannot publish.",
+         on Ethereum, by the service in ENS_RPC_URL or by public ones. Unset, Ethotype reads through gateways, \
+         never touches a node on this machine and cannot publish.",
     );
     page.paragraph(
         "ETHOTYPE_INDEXES",
@@ -216,17 +217,19 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
     page.paragraph(
         "ETH_RPC_URL",
         &format!(
-            "HTTP or HTTPS Ethereum RPC endpoint for deployments. Unset, Ethotype reads Ethereum mainnet \
-             from the first of these public services that answers, and names it in the result: {}.",
+            "HTTP or HTTPS Ethereum RPC endpoint for the contracts, on mainnet or another chain. It is never asked \
+             about a name, also not for notices. Set ENS_RPC_URL too if you have a mainnet node of your own. Unset, \
+             Ethotype reads contracts on Ethereum mainnet from the first of these public services that answers, and \
+             names it in the result: {}.",
             services.join(", ")
         ),
     );
     page.paragraph(
         "ENS_RPC_URL",
-        "Ethereum mainnet RPC endpoint for the text records of ENS names, also for the notices of ethotype.eth. \
-         Defaults to ETH_RPC_URL if that is mainnet. Without either, Ethotype asks two of the public services at the \
-         same time, and only what both say counts. The next one takes the place of one that fails or is silent for a \
-         second.",
+        "Ethereum mainnet RPC endpoint for the text records of ENS names, also for the notices of ethotype.eth. If it \
+         fails, nobody else is asked. Unset, Ethotype asks two of the public services at the same time, whatever \
+         ETH_RPC_URL is, and only what both say counts. The next one takes the place of one that fails or is silent \
+         for a second. They see the name.",
     );
     page.paragraph(
         "ETHOTYPE_NO_CACHE",

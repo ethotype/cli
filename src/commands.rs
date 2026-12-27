@@ -251,7 +251,8 @@ pub static COMMANDS: [Command; 16] = [
              are tried first, then those in the indexes that the publisher of the rule names. Set \
              ETHOTYPE_INDEXES to search your own list of index CIDs or IPNS names before them. A rule given as a \
              CID alone has no publisher. Then Ethotype looks in all indexes that it has read about. Set \
-             ETH_RPC_URL to use your own RPC endpoint or another chain. Rules that read storage need an address. \
+             ETH_RPC_URL to read contracts from your own RPC endpoint or another chain, and ENS_RPC_URL to look up \
+             names at your own. Rules that read storage need an address. \
              A proof holds in the model of its rule. The publisher of the rule and ethotype.eth can publish \
              a notice that a model is wrong, or that it describes a chain only before a time. Then PASS and \
              FAIL become UNKNOWN with the notice as the reason, unless --accept-model names the model. Set \

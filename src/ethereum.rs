@@ -18,7 +18,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Ethereum mainnet, four independent operators without registration. ETH_RPC_URL replaces them.
+/// Ethereum mainnet, four independent operators without registration. ETH_RPC_URL replaces them for contracts, and
+/// ENS_RPC_URL for names.
 pub const PUBLIC: [&str; 4] = [
     "https://ethereum-rpc.publicnode.com",
     "https://mainnet.gateway.tenderly.co",

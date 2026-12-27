@@ -98,7 +98,7 @@ def serving(handler):
 
 @contextmanager
 def ethereum(records, chain="0x1", note=lambda about: None):
-    """One service with these records, for ENS_RPC_URL or ETH_RPC_URL. Yields its URL."""
+    """One service with these records, for ENS_RPC_URL, or for ETH_RPC_URL where nobody may ask it. Yields its URL."""
     class Node(Handler):
         def do_POST(self):
             self.reply(records, note, chain)
@@ -112,7 +112,8 @@ class Public:
     and nobody else over HTTPS."""
 
     def __init__(self, url, authority):
-        self.settings = dict(HTTPS_PROXY=url, https_proxy=url, ALL_PROXY=url, NO_PROXY="", no_proxy="", SSL_CERT_FILE=str(authority),
+        self.settings = dict(HTTPS_PROXY=url, https_proxy=url, ALL_PROXY=url, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1",
+                             SSL_CERT_FILE=str(authority),
                              ETH_RPC_URL="", ENS_RPC_URL="")
         self.records, self.log = {host: {} for host in PUBLIC}, []
 

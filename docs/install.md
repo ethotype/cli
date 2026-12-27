@@ -41,7 +41,13 @@ For a name such as `johba37.eth`, Ethotype asks two public Ethereum mainnet serv
 
 A check also reads the [notices about models](notices.md) of two sources, once a day for each: the domain of the rule, and `ethotype.eth`, the one source that comes with Ethotype. A domain in DNS is looked up as above, and the resolver sees its name and not what you check. A check does not wait long for that, so 1.1.1.1 is asked here as soon as your own resolver has not answered for a second. For `ethotype.eth` the Ethereum services are asked, also if you check a file. They see that your address asks for `ethotype.eth`, and not which rule, model or contract you check. Set `ETHOTYPE_NOTICES=none` to ask nobody, or name your own sources there.
 
-For a deployed address, Ethotype uses the first of the four services that answers, so that everything comes from one chain, and names it in the result. That service sees which address you check, and a wrong answer from it can lead to a wrong verdict. Set `ETH_RPC_URL` to an endpoint you trust, or to one for another chain, and Ethotype reads contracts only there. If that is Ethereum mainnet, it is also the only one that is asked for names. `ENS_RPC_URL` sets one for names alone. To check code from your build, give a file with its runtime bytecode instead of an address. That works for rules that need no chain state.
+For a deployed address, Ethotype uses the first of the four services that answers, so that everything comes from one chain, and names it in the result. That service sees which address you check, and a wrong answer from it can lead to a wrong verdict. Set `ETH_RPC_URL` to an endpoint you trust, or to one for another chain, and Ethotype reads contracts only there. To check code from your build, give a file with its runtime bytecode instead of an address. That works for rules that need no chain state.
+
+`ETH_RPC_URL` is for the chain that the contracts are on, and it is never asked about a name. It can be a local copy of mainnet, which would say what a name had when the copy was made. `ENS_RPC_URL` is for names and has to be Ethereum mainnet. Ethotype then asks only that one, trusts it, and asks nobody else if it fails. **If you have a mainnet node of your own, set both to it.** With `ETH_RPC_URL` alone, two public services still see the names that you look up, and that you ask for `ethotype.eth`:
+
+```sh
+export ETH_RPC_URL=http://localhost:8545 ENS_RPC_URL=http://localhost:8545
+```
 
 ## Behind a proxy
 
@@ -63,6 +69,6 @@ Lean gets the files for each check in a private folder below `TMPDIR`, normally 
 
 You need no IPFS node to read or check anything. Ethotype uses HTTPS gateways and never touches a node on your machine unless you tell it to.
 
-`ethotype publish` and `ethotype init --index` use your own [Kubo](https://docs.ipfs.tech/install/command-line/) node. Run `ipfs init` once, start `ipfs daemon` and set `IPFS_PATH` to its repository, for example `export IPFS_PATH="$HOME/.ipfs"`. Ethotype then reads through that node too and makes no public gateway requests. Set this before using private content. Names in ENS and `ethotype.eth` still come from the [Ethereum services](#online-checks), because your node cannot know them. If no public service may see that you ask, set `ENS_RPC_URL` to your own endpoint. `ETHOTYPE_NOTICES=none` leaves `ethotype.eth` out.
+`ethotype publish` and `ethotype init --index` use your own [Kubo](https://docs.ipfs.tech/install/command-line/) node. Run `ipfs init` once, start `ipfs daemon` and set `IPFS_PATH` to its repository, for example `export IPFS_PATH="$HOME/.ipfs"`. Ethotype then reads through that node too and makes no public gateway requests. Set this before using private content. Names in ENS and `ethotype.eth` still come from the [Ethereum services](#online-checks), because your node cannot know them. If no public service may see that you ask, set `ENS_RPC_URL` to your own mainnet endpoint. `ETH_RPC_URL` alone doesn't change who is asked for names. `ETHOTYPE_NOTICES=none` leaves `ethotype.eth` out.
 
 [Gateway settings](ipfs.md#reading-through-https) · [Blocks from a folder, without a network](ipfs.md#blocks-from-a-folder) · [Proof indexes and mirrors](ipfs.md#proof-indexes) · [Local proofs](local-proofs.md) · [Examples](examples.md)
