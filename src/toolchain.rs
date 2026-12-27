@@ -23,7 +23,7 @@ use std::{
     time::Duration,
 };
 
-/// The pinned Lean. A model in several parts names it too, see `models::LEAN`.
+/// The pinned Lean. The index of a model names it too, see `models::LEAN`.
 pub const VERSION: &str = "4.37.1";
 const RELEASE: &str = "https://github.com/leanprover/lean4/releases/download/v4.37.1/";
 /// SHA-256 of the official archives, the same on github.com and releases.lean-lang.org.

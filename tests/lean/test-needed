@@ -8,7 +8,7 @@ list=lean/needed.txt
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cat > "$work/Needed.lean" <<'LEAN'
-import Bytecode
+import Predicate
 open Lean in
 #eval show IO Unit from do
   let env ← importModules #[{module := `Predicate}, {module := `Lean.Data.Json}, {module := `Lean.Util.Sorry}, {module := `Lean.PrettyPrinter}] {}

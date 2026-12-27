@@ -165,9 +165,9 @@ pub fn inspect(rule: &Rule, name: Option<&str>) -> Result<String> {
         }
         (Err(err), _) if err.kind != Kind::Invalid => Err(err),
         (Err(_), None) => Err(invalid!("Lean rejected this predicate")),
-        (Err(_), Some(name)) if log.text().contains("expected a definition or a type of the model") => {
-            Err(invalid!("{name} is neither a definition nor a type in this property's model"))
-        }
+        (Err(_), Some(name)) if log.text().contains("expected a definition or a type of the model") => Err(invalid!(
+            "{name} is neither a definition nor a type of this property's model or of Lean's Init and Std"
+        )),
         (Err(_), Some(_)) => Err(invalid!("Lean could not check the predicate and print this part of the model")),
     }
 }
@@ -181,15 +181,21 @@ fn definition(name: &str) -> bool {
         })
 }
 
-/// Compile a trusted proof and return the checked, uncompressed table. components are premises, each with the number of
-/// the contract that it is about.
-pub fn prove(rule: &Rule, code: &[u8], source: &Path, components: &[(usize, Rule)]) -> Result<Vec<u8>> {
-    toolchain::require()?;
+/// Whether a project can have a proof of this rule at all. Otherwise say what to do.
+pub fn provable(rule: &Rule) -> Result {
     need!(
         !rule.brings_types(),
         "This rule brings types of its own. A proof of it needs a library that declares them, and a project cannot \
          name one yet. Write such a proof with ethotype lean-export"
     );
+    Ok(())
+}
+
+/// Compile a trusted proof and return the checked, uncompressed table. components are premises, each with the number of
+/// the contract that it is about.
+pub fn prove(rule: &Rule, code: &[u8], source: &Path, components: &[(usize, Rule)]) -> Result<Vec<u8>> {
+    toolchain::require()?;
+    provable(rule)?;
     let source_of_model = if rule.model().parts().is_empty() { None } else { project::model()? };
     need!(
         rule.model().parts().is_empty() || source_of_model.is_some(),

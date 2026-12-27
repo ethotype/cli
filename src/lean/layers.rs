@@ -50,12 +50,6 @@ fn record(cid: &str, data: &[u8]) -> String {
     format!("{cid} {}\n", hex(&sha256(data)))
 }
 
-/// The file that says that a check replayed this layer and had an answer, and that Lean wrote no module of it.
-/// The next check would most likely get none either, so nobody waits for it. Nothing else follows from the file.
-fn unkept(cid: &str) -> String {
-    format!("{cid}.unkept")
-}
-
 /// How long a check waits in all for other checks that replay its layers: a third of the time that it has left,
 /// and for a tool without a limit a third of the time that a check of a wallet has. The wait can save a replay,
 /// and it must not cost the answer. So two thirds of the time are left for a replay. For a wallet that is 160 of
@@ -285,10 +279,8 @@ pub fn stage(checker: Option<&Path>, cids: &[String], work: &Path, log: &mut Log
         let mut found = if whole { take(&staged.root, cid, work) } else { None };
         let mut build = None;
         if found.is_none() && kept {
-            // Another check may be replaying this layer. Wait for it and look again. If the last check that
-            // replayed it had no module to keep, there is nothing to wait for: take the lock only if it is free.
-            let hopeless = sys::present(&staged.root.join(unkept(cid)));
-            let wait = if hopeless { Duration::ZERO } else { until.saturating_duration_since(Instant::now()) };
+            // Another check may be replaying this layer. Wait for it and look again.
+            let wait = until.saturating_duration_since(Instant::now());
             // Without the lock the check replays and keeps nothing. So does it on a full or read-only disk.
             if let Ok(Some(lock)) = modules::lock_within(&staged.root.join(format!("{cid}.lock")), wait) {
                 found = if whole { take(&staged.root, cid, work) } else { None };
@@ -336,13 +328,6 @@ impl Staged {
     fn write(&mut self) {
         for build in std::mem::take(&mut self.builds) {
             let (file, entry) = (build.folder.path().join(MODULE), self.root.join(&build.cid));
-            let note = self.root.join(unkept(&build.cid));
-            if !sys::present(&file) {
-                // Lean keeps no model whose text leaves out a name that the kernel adds, and it may have failed
-                // to write. Say that there was nothing to keep, see `stage`.
-                let _ = sys::create_new(&note, b"");
-                break;
-            }
             let noted = sys::regular(&file)
                 && fs::read(&file).is_ok_and(|data| {
                     sys::create_new(&build.folder.path().join(RECORD), record(&build.cid, &data).as_bytes()).is_ok()
@@ -357,7 +342,6 @@ impl Staged {
             if !(noted && cleared && fs::rename(build.folder.path(), &entry).is_ok()) {
                 break;
             }
-            let _ = fs::remove_file(&note);
         }
     }
 }
@@ -421,14 +405,9 @@ mod tests {
         names
     }
 
-    /// The names in the folder of the layers, without the locks and the notes that a layer was not kept.
+    /// The names in the folder of the layers, without the locks.
     fn names(checker: &Path) -> Vec<String> {
-        folder(checker).into_iter().filter(|name| !name.ends_with(".lock") && !name.ends_with(".unkept")).collect()
-    }
-
-    /// The layers that a check with an answer had no module of.
-    fn unkept_layers(checker: &Path) -> Vec<String> {
-        folder(checker).iter().filter_map(|name| name.strip_suffix(".unkept")).map(String::from).collect()
+        folder(checker).into_iter().filter(|name| !name.ends_with(".lock")).collect()
     }
 
     fn module_of(cid: &str) -> Option<Vec<u8>> {
@@ -655,7 +634,7 @@ mod tests {
         let left = root.join(format!("{UPPER}.tmpAbc123"));
         fs::DirBuilder::new().mode(0o700).create(&left).unwrap();
         fs::write(left.join(MODULE), "half a module").unwrap();
-        // Everything else in the cache that is no layer: the modules of the checker, the locks, a note, folders
+        // Everything else in the cache that is no layer: the modules of the checker, the locks, folders
         // with other names, and layers that are not below a checker of this cache.
         let plain =
             |path: PathBuf| fs::DirBuilder::new().recursive(true).mode(0o700).create(&path).map(|()| path).unwrap();
@@ -667,7 +646,6 @@ mod tests {
         };
         fs::write(checker.join("Verify.olean"), "checker").unwrap();
         fs::write(cache.join(".lock"), "").unwrap();
-        fs::write(root.join(format!("{UPPER}.unkept")), "").unwrap();
         let outside = TempDir::new().unwrap();
         let far = layer(outside.path().join("b".repeat(64)).join(LAYERS).join(MODEL));
         let stay = [
@@ -863,18 +841,15 @@ mod tests {
         let checker = TempDir::new().unwrap();
         let checker = checker.path();
         let all = [MODEL, LIBRARY, UPPER];
-        // Lean ended without an answer, or wrote no module at all. Only the second is worth a note: the lowest
-        // layer that had no module is not waited for, see `stage`.
+        // Lean ended without an answer, or wrote no module at all.
         assert_eq!(check(checker, &all, &[], false), [None, None, None]);
-        assert_eq!((names(checker), unkept_layers(checker)), (vec![], vec![]));
+        assert_eq!(names(checker), [""; 0]);
         assert_eq!(check(checker, &all, &all, true), [None, None, None]);
-        assert_eq!((names(checker), unkept_layers(checker)), (vec![], cids(&[MODEL])));
+        assert_eq!(names(checker), [""; 0]);
         // A module is of no use without the one that it imports.
         assert_eq!(check(checker, &all, &[LIBRARY], true), [None, None, None]);
-        assert_eq!((names(checker), unkept_layers(checker)), (cids(&[MODEL]), cids(&[LIBRARY])));
+        assert_eq!(names(checker), [MODEL]);
         assert_eq!(check(checker, &all, &[MODEL], true), [module_of(MODEL), None, None]);
-        // The note goes when the layer is kept after all.
-        assert_eq!(unkept_layers(checker), [""; 0]);
         assert_eq!(check(checker, &all, &[], true), all.map(module_of));
     }
 
@@ -1087,15 +1062,11 @@ mod tests {
         let seconds = |limit| patience(limit).as_secs_f64().round() as u64;
         assert_eq!([240, 30, 0].map(|all| seconds(Limit::seconds(all))), [80, 10, 0]);
         assert_eq!(seconds(Limit::none()), 80);
-        // The slow check has its answer, and Lean wrote no module of the model: its text leaves out a name
-        // that the kernel adds. The next check finds the lock free and replays again. A third one does not wait
-        // for it: there was nothing to wait for last time.
+        // The slow check has its answer, and Lean could write no module. The next check finds the lock free.
         slow.keep();
-        assert_eq!((names(checker), unkept_layers(checker)), (vec![], cids(&[MODEL])));
-        let (next, _) = stage(&first, 5);
-        assert_eq!(next.builds.len(), 2);
-        let (third, time) = stage(&second, 30);
-        assert!(beside(&third) && time < Duration::from_millis(500), "{time:?}");
+        assert_eq!(names(checker), [""; 0]);
+        let (next, time) = stage(&first, 5);
+        assert!(next.builds.len() == 2 && time < Duration::from_millis(500), "{time:?}");
     }
 
     #[test]

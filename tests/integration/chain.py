@@ -11,7 +11,8 @@ from urllib.request import build_opener, ProxyHandler, Request
 from local import daemon, run, PATH, HOME
 
 DEMO = Path(__file__).resolve().parents[1] / "contracts"
-CONTROLLERS = ("ImmediateExit", "DelayedExit", "VendorVeto")
+# The contracts of Exit.sol, with what tests/contracts/Controllers.lean calls their code.
+CONTROLLERS = {"ImmediateExit": "immediate", "DelayedExit": "delayed", "VendorVeto": "veto"}
 
 
 def rpc(url, method, *params):

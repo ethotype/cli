@@ -10,7 +10,7 @@ import zlib
 
 from chain import anvil, receipt_of, rpc
 from flow import PUBLISHER, expect_proof, cli, received, size
-from formats import ROOT, unpack
+from formats import ROOT, proof_head, unpack
 from local import announce, discover, get, put, run, swarm, wallet
 
 # Proxy delegates to slot 1. Both guards compare CALLER with slot 0, in opposite
@@ -214,7 +214,7 @@ def run_flow():
         # A provider can also rewrite the digest and size in the header. The
         # certificate body must still prove the claim for the observed bytes.
         _, body = unpack(get(developer, proof_a)).split(b"\n", 1)
-        header = f"proof-v2 PASS {len(OPEN)//2} {digest(OPEN)}\n".encode()
+        header = proof_head(bytes.fromhex(OPEN), "PASS").encode() + b"\n"
         forged = put(developer, zlib.compress(header + body))
         announce(developer, rules["guarded"], digest(OPEN), forged)
         if forged not in discover(client, rules["guarded"], digest(OPEN)):

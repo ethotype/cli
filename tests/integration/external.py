@@ -5,7 +5,7 @@ import shutil
 import tempfile
 
 from chain import build_and_run, deploy, rpc
-from e2e import publish_rule
+from e2e import exit_model, publish_rule
 from flow import PUBLISHER, expect_proof, cli, received, runtime_digest, size
 from formats import ROOT
 from local import run, swarm, wallet
@@ -46,6 +46,7 @@ def exercise(reader, project, negatives):
         address = deploy(url, project, "StrictExit", first, source="StrictExit.sol")
         runtime = project / "StrictExit.hex"
         prop, snapshot = publish_rule(community)
+        exit_model(developer["HOME"])
         print(f"Catalog {snapshot}")
         if negatives:
             negative_tests(developer, prop, runtime)

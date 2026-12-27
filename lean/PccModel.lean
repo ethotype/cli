@@ -242,9 +242,10 @@ def base : IO Environment := importModules baseModules {}
 /-- A declaration that Lean keeps to its file `Lean.Environment`. -/
 elab "private% " n:ident : term => return mkConst (mkPrivateNameCore `Lean.Environment n.getId)
 
-/-- The modules of the base, taken from an environment that has them already. Every checker imports Init and Std for itself. Lean cannot map a file of a module a second time, so it would read all of
-    them again, which takes longer than most checks. The data is the one that Lean has read for each module, and
-    `importModules` would come to the same environment, which tests/lean/test-own-names compares. -/
+/-- The modules of the base, taken from an environment that has them already. Every checker imports Init and Std for
+    itself. Lean cannot map a file of a module a second time, so it would read all of them again, which takes longer
+    than most checks. The data is the one that Lean has read for each module, and `importModules` would come to the
+    same environment, which tests/lean/test-own-names compares. -/
 def shareBase (env : Environment) : IO ImportState := do
   let header := env.header
   let count := header.moduleNames.size

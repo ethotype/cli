@@ -1,11 +1,10 @@
-import ExitModel
+import Exit
 
 namespace Exit
-open Demo (Code)
 
-def immediate := runtime% "runtime/ImmediateExit.hex"
-def delayed := runtime% "runtime/DelayedExit.hex"
-def veto := runtime% "runtime/VendorVeto.hex"
+def immediate : ByteArray := ⟨#[52, 96, 30, 87, 54, 21, 96, 34, 87, 95, 84, 51, 3, 96, 30, 87, 95, 53, 96, 96, 28, 128, 21, 96, 30, 87, 96, 1, 85, 0, 91, 95, 128, 253, 91, 96, 1, 84, 95, 82, 96, 32, 95, 243]⟩
+def delayed : ByteArray := ⟨#[52, 96, 55, 87, 54, 21, 96, 68, 87, 95, 84, 51, 3, 96, 55, 87, 95, 53, 96, 96, 28, 128, 21, 96, 55, 87, 96, 2, 84, 129, 3, 96, 59, 87, 98, 2, 163, 0, 96, 3, 84, 66, 3, 16, 96, 55, 87, 96, 1, 85, 95, 96, 2, 85, 0, 91, 95, 128, 253, 91, 96, 2, 85, 66, 96, 3, 85, 0, 91, 96, 1, 84, 95, 82, 96, 32, 95, 243]⟩
+def veto : ByteArray := ⟨#[52, 96, 50, 87, 54, 21, 96, 59, 87, 95, 53, 96, 96, 28, 96, 4, 84, 51, 20, 96, 54, 87, 95, 84, 51, 3, 96, 50, 87, 128, 21, 96, 50, 87, 128, 96, 2, 84, 3, 96, 50, 87, 96, 1, 85, 95, 96, 2, 85, 0, 91, 95, 128, 253, 91, 96, 2, 85, 0, 91, 96, 1, 84, 95, 82, 96, 32, 95, 243]⟩
 
 set_option maxRecDepth 8192
 set_option maxHeartbeats 2400000
@@ -56,7 +55,7 @@ theorem target_ok {dest : Word} (h : Address dest) (owner time : Word) :
     Nat.mul_lt_mul_of_pos_right (show dest.toNat < 2^160 from h) (by decide)
   rw [Nat.mod_eq_of_lt lt, Nat.mul_div_cancel _ (by decide)]
 
-theorem unchanged {code : Code} (safe : NoOutsiderWrites code) {s : State}
+theorem unchanged {code : ByteArray} (safe : NoOutsiderWrites code) {s : State}
     (calls : List Call) (outside : ∀ c ∈ calls, c.sender ≠ s.owner) :
     trace code s calls = some s := by
   induction calls with
@@ -143,7 +142,7 @@ theorem vendor_can_block {s : State} (empty : s.pending = 0)
 def initial : State := {owner := 0x1111, active := 0x2222, vendor := 0x3333}
 def replacement : Word := 0x4444
 
-theorem missed_deadline {code : Code} {budget : Word} {mid : State}
+theorem missed_deadline {code : ByteArray} {budget : Word} {mid : State}
     (first : run code initial (request initial.owner replacement 0) = some mid)
     (unchangedActive : mid.active = initial.active)
     (retry : run code mid (request initial.owner replacement budget) = some mid) :

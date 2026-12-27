@@ -113,9 +113,16 @@ def suite(desk):
     shown("names", of_model, [unfolded + "\n\ndef Own.odd : Prop :=\nOwn.«a=b» = «term_∧»"], model, ["Own.odd"])
     cases.append(("a name that is none", "neither its model nor Init and Std of its Lean declare it",
                   partial(desk.inspect, rule_table(fun(BYTES, body=eq(c("Own.a=b"), ("n", 1)))), model=model)))
-    for name in ("Own", "Own.absent", "Nat.add", "ByteArray", "T1.size.x"):
+    for name in ("Own", "Own.absent", "Nat.add_comm", "ByteArray.absent", "PCC.decode", "Lean.Expr", "T1.size.x"):
         cases.append((f"not in the model: {name}", "expected a definition or a type of the model",
                       partial(desk.inspect, rule_table(of_model), name, model=model)))
+
+    # What Init and Std declare is there for every rule, and nothing else that the checker has imported.
+    for own in (None, model):
+        rule = fun(BYTES, body=c("True"))
+        shown("a definition of Init", rule, [f"{body('True')}\n\ndef id : {{α : Sort u}} → α → α :=\nfun {{α : Sort u}} (a : α) => a"], own, ["id"])
+        shown("a type of Init", rule, [f"{body('True')}\n\n-- An inductive type with 0 parameters\ninductive ByteArray : Type\n"
+                                       "| ByteArray.mk : Array UInt8 → ByteArray"], own, ["ByteArray"])
 
     # The types that a rule brings. Without doubt about a short name it is used, and otherwise another one or none.
     brings = (1, [(0, ("p", BYTES, PROP), [("p", BYTES, ("p", eq(size(B0), ("n", 1)), ("a", ("m", 0), ("b", 1))))])])
@@ -138,11 +145,11 @@ def suite(desk):
     kinds = (desk.work / "kinds.ndjson").read_bytes()
     plain = fun(BYTES, body=c("True"))
     for name, expected in {
-            "Kinds.Account": "-- An inductive type of the model, with 0 parameters\ninductive Kinds.Account : Type\n"
+            "Kinds.Account": "-- An inductive type with 0 parameters\ninductive Kinds.Account : Type\n"
                              "| Kinds.Account.mk : Nat → ByteArray → Kinds.Account",
-            "Kinds.Step": "-- An inductive type of the model, with 0 parameters\ninductive Kinds.Step : Type\n"
+            "Kinds.Step": "-- An inductive type with 0 parameters\ninductive Kinds.Step : Type\n"
                           "| Kinds.Step.stop : Kinds.Step\n| Kinds.Step.call : Kinds.Account → Kinds.Step → Kinds.Step",
-            "Kinds.Even": "-- An inductive type of the model, with 0 parameters\n-- Defined together with Kinds.Odd\n"
+            "Kinds.Even": "-- An inductive type with 0 parameters\n-- Defined together with Kinds.Odd\n"
                           "inductive Kinds.Even : Nat → Prop\n| Kinds.Even.zero : Kinds.Even 0\n"
                           "| Kinds.Even.next : ∀ (n : Nat), Kinds.Odd n → Kinds.Even (n + 1)",
             "Kinds.ofOwner": "def Kinds.ofOwner : Kinds.Account → Nat → Prop :=\n"

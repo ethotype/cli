@@ -1,122 +1,335 @@
-#!/usr/bin/env python3
-"""A rule can bring its own Lean definitions. Try to smuggle something past the checker with them."""
+#!/usr/bin/env -S python3 -IB
+"""The definitions that a rule is about: up to sixteen parts, on top of what Lean's own Init and Std declare.
+
+Check a rule on such a model the way a wallet does, from a saved copy, and try what must be refused: other
+limits, another order or cut of the parts, another Lean, and definitions that smuggle something past the checker.
+Every refusal is UNKNOWN with status 2.
+"""
+from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
-ETHOTYPE = os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype"
-EXAMPLE = ROOT / "examples/own-model"
+sys.path.insert(0, str(ROOT / "tests/integration"))
+from formats import (DAG, LEAN, Link, cid, cut, dag_cbor, model_block, property_cid, rule_table,  # noqa: E402
+                     save_copy, text_blocks, unpack)
+from checker import BYTES, NAT, c, fun  # noqa: E402
+
+ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
+MODEL = """namespace Wide
+inductive Color | red | green
+def pick : Color → Nat
+  | .red => 1
+  | .green => 2
+def Sized (code : ByteArray) (n : Nat) : Prop := code.size = n + pick .red - 1 ∧ code.data = code.data
+end Wide
+"""
+RULE = "import Wide\ndef Rule (code : ByteArray) : Prop := Wide.Sized code 3\n"
+PASS = """import Target
+theorem certificate : Target.property Target.runtime := by
+  show Target.runtime.size = 3 + Wide.pick .red - 1 ∧ _
+  exact ⟨by decide, rfl⟩
+"""
+FAIL = """import Target
+theorem certificate : ¬ Target.property Target.runtime := by
+  show ¬ (Target.runtime.size = 3 + Wide.pick .red - 1 ∧ _)
+  exact fun h => absurd h.1 (by decide)
+"""
+# A model with a theorem that costs the kernel some four million steps, of the five million that a rule or a proof has.
+SLOW = """namespace Slow
+def walk : Nat → Nat → Nat
+  | 0, sum => sum
+  | n + 1, sum => walk n (sum + n %% 7)
+theorem slow : walk 60000 0 = %d := by decide +kernel
+-- An export starts from the definitions of a model and takes the theorems that they use.
+def kept : PLift (walk 60000 0 = %d) := ⟨slow⟩
+def Sized (code : ByteArray) : Prop := code.size = 3
+end Slow
+""" % (2 * (sum(n % 7 for n in range(60000)),))
+SLOWLY = "import Slow\ndef Slowly (code : ByteArray) : Prop := Slow.Sized code\n"
+SLOWER = "import Target\ntheorem certificate : Target.property Target.runtime := (by decide : Target.runtime.size = 3)\n"
 
 
-def run(*args, status=0):
-    result = subprocess.run(args, capture_output=True, text=True, timeout=300)
-    assert result.returncode == status, (args, result.returncode, result.stdout, result.stderr[-1500:])
-    return result
+def run(*args, cwd, status=(0,)):
+    env = dict(os.environ, XDG_CACHE_HOME=str(Path(cwd) / "cache"), ETHOTYPE_NOTICES="none")
+    done = subprocess.run([ETHOTYPE, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=600)
+    assert done.returncode in status, (args, done.returncode, done.stdout[-500:], done.stderr[-1500:])
+    return done
+
+
+class Model:
+    """The text of one model, and how to write copies of rules on it."""
+
+    def __init__(self, work, text):
+        self.work, self.text, self.count = work, text, 0
+        lines = text.decode().splitlines()
+        self.lines, self.rows = lines, [json.loads(line) for line in lines]
+        self.free = 1 + max(row.get("in", 0) for row in self.rows)
+        self.term = 1 + max(row.get("ie", 0) for row in self.rows)
+        strings = {row["in"]: row["str"] for row in self.rows if "str" in row}
+
+        def name(i):
+            return "" if i == 0 else (name(strings[i]["pre"]) + "." + strings[i]["str"]).lstrip(".") if i in strings else "?"
+
+        self.names = {name(i): i for i in strings}
+        self.found = {name(row["def"]["name"]): i for i, row in enumerate(self.rows) if "def" in row}
+
+    def padded(self, size):
+        """The same model with names that nothing uses, in lines of 1 KiB, up to this size."""
+        def line(i):
+            row = {"in": self.free + i, "str": {"pre": 0, "str": ""}}
+            row["str"]["str"] = "p" * (1023 - len(json.dumps(row)))
+            return json.dumps(row) + "\n"
+
+        return self.text + "".join(map(line, range((size - len(self.text)) // 1024))).encode()
+
+    def extra(self, *more):
+        return self.text + "".join(json.dumps(row) + "\n" for row in more).encode()
+
+    def changed(self, i, edit):
+        row = json.loads(self.lines[i])
+        edit(row)
+        return ("\n".join([*self.lines[:i], json.dumps(row), *self.lines[i + 1:]]) + "\n").encode()
+
+    def copy(self, table, text=None, blocks=None, model=None):
+        """A saved copy of the rule with this table. Returns its folder."""
+        self.count += 1
+        folder = self.work / f"copy{self.count}"
+        save_copy(folder, "rule", table, blocks or text_blocks(text or self.text), model)
+        return folder
+
+
+def check(folder, code, proof, verdict, reason=""):
+    """The answer of ethotype check for a copy, which must be this verdict with its status."""
+    status = ("PASS", "FAIL", "UNKNOWN").index(verdict)
+    done = run("check", "rule", code, "--proof", proof, cwd=folder, status=(status,))
+    assert done.stdout.startswith(verdict) and reason in done.stdout, (verdict, reason, done.stdout, done.stderr[-500:])
+
+
+def noise(size):
+    """Text that zlib cannot make much smaller."""
+    blocks = (sha256(i.to_bytes(4, "big")).digest() for i in range(size // 32 + 1))
+    return b64encode(b"".join(blocks))[:size]
 
 
 def main(work):
-    good = work / "good.ndjson"
-    rule, code = work / "rule.expr", work / "code.hex"
-    export = [ETHOTYPE, "lean-export"]
-    model = ["--model", EXAMPLE / "Opcodes.lean", good]
-    code.write_text("60f400")
-    run(*export, "--define", EXAMPLE / "Opcodes.lean", good)
-    run(*export, *model, "--author", EXAMPLE / "OwnCodeOnly.lean", rule)
-    assert (work / "rule.expr.model").exists()
-    run(*export, *model, rule, code, EXAMPLE / "Proof.lean", work / "proof")
+    for name, text in {"Wide.lean": MODEL, "Rule.lean": RULE, "Pass.lean": PASS, "Fail.lean": FAIL,
+                       "three.hex": "60f400", "two.hex": "60f4"}.items():
+        (work / name).write_text(text)
+    export = ("lean-export", "--model", "Wide.lean", "wide.ndjson")
+    run("lean-export", "--define", "Wide.lean", "wide.ndjson", cwd=work)
+    run(*export, "--author", "Rule.lean", "rule.expr", cwd=work)
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(lambda args: run(*args, cwd=work), [
+            (*export, "rule.expr", "three.hex", "Pass.lean", "pass.pcc"),
+            (*export, "rule.expr", "two.hex", "Fail.lean", "fail.pcc")]))
+    for name in ("pass", "fail"):
+        (work / f"{name}.zlib").write_bytes(zlib.compress((work / f"{name}.pcc").read_bytes(), 9))
+    three, two, passes, fails = work / "three.hex", work / "two.hex", work / "pass.zlib", work / "fail.zlib"
+    table, text = (work / "rule.expr").read_bytes(), (work / "wide.ndjson").read_bytes()
+    model = Model(work, text)
+    # The export leaves out Lean's own library.
+    assert {"Wide.Sized", "Wide.pick"} <= set(model.found) and not {"Nat.add", "ByteArray.size", "id"} & set(model.found)
+    assert len(text) < 1 << 18, len(text)
 
-    lines = good.read_text().splitlines()
-    rows = [json.loads(line) for line in lines]
-    strings = {row["in"]: row["str"] for row in rows if "str" in row}
+    # The program cuts and lists the parts like the second implementation in formats.py.
+    key = run("lean-export", "--cut", "wide.ndjson", "parts", cwd=work).stdout.strip()
+    blocks = text_blocks(text)
+    listed = model_block(blocks)
+    assert listed == dag_cbor({"lean": LEAN, "parts": [Link(cid(blocks[0]))], "encoding": "pcc-ndjson-zlib-v1"})
+    assert len(listed) == 48 + 41 and key == cid(listed, DAG), key
+    assert (work / "parts/model.cbor").read_bytes() == listed
+    assert [(work / "parts/part-00.zlib").read_bytes()] == blocks and len(list((work / "parts").iterdir())) == 2
 
-    def name(i):
-        return "" if i == 0 else (name(strings[i]["pre"]) + "." + strings[i]["str"]).lstrip(".") if i in strings else "?"
+    # Both verdicts, from a copy as ethotype fetch saves it. A proof for other bytes answers nothing.
+    one = model.copy(table)
+    check(one, three, passes, "PASS")
+    check(one, two, fails, "FAIL")
+    check(one, two, passes, "UNKNOWN")
+    check(one, three, fails, "UNKNOWN")
+    shown = run("show", "rule", cwd=one).stdout
+    assert "Wide.Sized code 3" in shown, shown
 
-    found = {name(row["def"]["name"]): i for i, row in enumerate(rows) if "def" in row}
-    types = {name(row["inductive"]["types"][0]["name"]): i for i, row in enumerate(rows) if "inductive" in row}
-    record = types["Opcodes.Instruction"]
+    # Three and sixteen parts.
+    three_parts, sixteen = model.padded(5 << 19), model.padded(31 << 19)
+    assert [len(cut(three_parts)), len(cut(sixteen)), len(cut(model.padded(127 << 19)))] == [3, 16, 16]
+    wide = model.copy(table, sixteen)
+    assert len(list(wide.glob("part-*.zlib"))) == 16 and len((wide / "model.cbor").read_bytes()) == 48 + 41 * 16
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda copy: check(copy, three, passes, "PASS"), [model.copy(table, three_parts), wide]))
 
-    def changed(i, edit):
-        row = json.loads(lines[i])
-        edit(row)
-        return "\n".join([*lines[:i], json.dumps(row), *lines[i + 1:]]) + "\n"
+    # The parts in another order are another model, with another CID. Here Lean can read it, because the two
+    # parts hold only names. Under the old CID it is nothing.
+    four = text_blocks(model.padded(7 << 19))
+    swapped = [four[0], four[2], four[1], four[3]]
+    assert len(unpack(four[1])) == len(unpack(four[2])) == 1 << 20 and four[1] != four[2]
+    assert property_cid(table, model_block(swapped)) != property_cid(table, model_block(four))
+    check(model.copy(table, blocks=swapped), three, passes, "PASS")
+    other = model.copy(table, blocks=swapped, model=model_block(four))
+    check(other, three, passes, "UNKNOWN", "part-01.zlib does not match its CID in model.cbor")
 
-    def redefine(target, source):
-        value = rows[found[source]]["def"]["value"]
-        return changed(found[target], lambda row: row["def"].update(value=value))
+    # What the program refuses before Lean sees anything.
+    parts = text_blocks(three_parts)
+    links = [Link(cid(part)) for part in parts]
+    encoding = dag_cbor("encoding") + dag_cbor("pcc-ndjson-zlib-v1")
+    lean, listing = dag_cbor("lean") + dag_cbor(LEAN), dag_cbor("parts") + dag_cbor(links)
+    canonical = b"\xa3" + lean + listing + encoding
+    assert canonical == model_block(parts)
+    no_list = "model.cbor is not the list of the parts of a model"
+    seventeen = [zlib.compress(part + b"\n", 9) for part in (b"%d" % i for i in range(17))]
+    long = noise(3 << 19) + b"\n"
+    refused = [
+        # Seventeen parts, and a list that is not written in the one canonical way.
+        (dict(blocks=seventeen), no_list),
+        (dict(blocks=parts, model=b"\xa3" + encoding + lean + listing), no_list),
+        (dict(blocks=parts, model=b"\xa3" + lean + dag_cbor("parts") + b"\x98\x03" + dag_cbor(links)[1:] + encoding),
+         no_list),
+        (dict(blocks=parts, model=canonical + b"\0"), no_list),
+        (dict(blocks=parts, model=model_block(parts, "Lean 4.37.1")), no_list),
+        # A part of more than 1 MiB, and more than 96 MiB in all.
+        (dict(blocks=[zlib.compress(long, 9)]), "Oversized"),
+        (dict(blocks=[zlib.compress(b"x" * (96 << 20) + b"\n", 9)]), "Invalid or oversized Lean definitions"),
+        # The same text cut elsewhere.
+        (dict(blocks=[zlib.compress(text[:text.index(b"\n") + 1], 9), zlib.compress(text[text.index(b"\n") + 1:], 9)]),
+         "not cut into their parts"),
+        (dict(blocks=[zlib.compress(text[:-1], 9)]), "whole lines"),
+        # Another Lean has another Init and Std.
+        *((dict(blocks=parts, model=model_block(parts, other)),
+           f"These Lean definitions need Lean {other}. This version of ethotype checks with Lean 4.37.1")
+          for other in ("4.36.0", "4.38.0")),
+    ]
+    assert len(zlib.compress(long, 9)) > 1 << 20
+    for copy, reason in refused:
+        check(model.copy(table, **copy), three, passes, "UNKNOWN", reason)
+    # A part that is cut off or changed is not the block that the list links.
+    for damage in (lambda block: block[:-1], lambda block: block[:100] + bytes([block[100] ^ 1]) + block[101:]):
+        damaged = model.copy(table, three_parts)
+        (damaged / "part-01.zlib").write_bytes(damage((damaged / "part-01.zlib").read_bytes()))
+        check(damaged, three, passes, "UNKNOWN", "part-01.zlib does not match its CID in model.cbor")
 
-    def extra(*more):
-        return "\n".join([*lines, *(json.dumps(row) for row in more)]) + "\n"
+    # What Lean refuses. The reason is in the messages of the checker, and a wallet gets UNKNOWN.
+    false = [{"in": model.free, "str": {"pre": 0, "str": "False"}}, {"in": model.free + 1, "str": {"pre": 0, "str": "cheat"}},
+             {"ie": model.term, "const": {"name": model.free, "us": []}}]
+    cheat = {"name": model.free + 1, "levelParams": [], "type": model.term}
+    pick = model.rows[model.found["Wide.pick"]]["def"]
+    # Names of Init with another meaning. The program that imports Init for the kernel would not notice a second one.
+    base = {"in": model.free, "str": {"pre": model.names["Nat"], "str": "succ_ne_zero"}}
+    color = next(i for i, row in enumerate(model.rows) if "inductive" in row)
+    kind = model.rows[color]["inductive"]
+    option = {"in": model.free, "str": {"pre": 0, "str": "Option"}}
+    uses = fun(BYTES, body=("a", c("Wide.absent"), ("b", 0)))
+    without = "\n".join(line for i, line in enumerate(model.lines) if i != model.found["Wide.Sized"]) + "\n"
 
-    # A proof of False, in every form that the format offers.
-    free = 1 + max(row.get("in", 0) for row in rows)
-    term = 1 + max(row.get("ie", 0) for row in rows)
-    false = [{"in": free, "str": {"pre": 0, "str": "False"}}, {"in": free + 1, "str": {"pre": 0, "str": "cheat"}},
-             {"ie": term, "const": {"name": free, "us": []}}]
-    cheat = {"name": free + 1, "levelParams": [], "type": term}
+    def typed(edit):
+        """The model with another declaration of its type."""
+        return model.changed(color, lambda row: edit(row["inductive"]))
     cases = {
-        "differs from the installed Lean": redefine("Demo.Code.read", "Opcodes.length"),
-        "Option differs": changed(types["Option"], lambda row: row["inductive"]["types"][0]["ctors"].reverse()),
+        "is a new axiom": (table, model.extra(*false, {"axiom": {**cheat, "isUnsafe": False}})),
+        "is a new opaque": (table, model.extra(
+            *false, {"opaque": {**cheat, "value": model.term, "isUnsafe": False, "all": [model.free + 1]}})),
+        "the kernel rejected cheat": (table, model.extra(
+            *false, {"thm": {**cheat, "value": model.term, "all": [model.free + 1]}})),
+        "unsafe definition": (table, model.changed(model.found["Wide.pick"], lambda row: row["def"].update(safety="unsafe"))),
+        "Nat.succ_ne_zero is declared below this layer already": (table, model.extra(base, {"def": {**pick, "name": model.free}})),
+        "Option is declared below this layer already": (table, model.extra(option, {"def": {**pick, "name": model.free}})),
         # A theorem of this type and name would replace the empty type.
-        "False differs": changed(types["False"], lambda row: row.update(
-            thm={**row.pop("inductive")["types"][0], "value": rows[found["Opcodes.length"]]["def"]["value"]})),
-        "String is used but not declared": extra({"in": free, "str": {"pre": 0, "str": "String"}},
-                                             {"ie": term, "const": {"name": free, "us": []}}),
-        "is declared twice": extra(rows[found["Opcodes.length"]]),
-        "The rule uses Opcodes.instructions, but its model does not": "\n".join(
-            line for i, line in enumerate(lines) if i != found["Opcodes.instructions"]) + "\n",
-        "is a new axiom": extra(*false, {"axiom": {**cheat, "isUnsafe": False}}),
-        "is a new opaque": extra(*false, {"opaque": {**cheat, "value": term, "isUnsafe": False, "all": [free + 1]}}),
-        "the kernel rejected cheat": extra(*false, {"thm": {**cheat, "value": term, "all": [free + 1]}}),
-        "the kernel rejected Opcodes.length": changed(
-            found["Opcodes.length"], lambda row: row["def"].update(value=row["def"]["type"])),
-        "unsafe definition": changed(found["Opcodes.length"], lambda row: row["def"].update(safety="unsafe")),
-        "unsafe inductive type": changed(record, lambda row: row["inductive"]["types"][0].update(isUnsafe=True)),
-        "Opcodes.Instruction.rec differs": changed(
-            record, lambda row: row["inductive"]["recs"][0].update(type=row["inductive"]["types"][0]["type"])),
-        "missing constructor": changed(record, lambda row: row["inductive"].update(ctors=[])),
-        "unknown expression": changed(found["Opcodes.length"], lambda row: row["def"].update(value=term + 99)),
-        "unsupported declaration": extra({"surprise": {}}),
-        "unknown format": good.read_text().replace('"version":"3.1.0"', '"version":"9.9.9"'),
-        "invalid size or end": good.read_text()[:-1],
+        "False is declared below this layer already": (table, model.extra(
+            *false, {"thm": {**cheat, "name": model.free, "value": model.term, "all": [model.free]}})),
+        "Wide.pick is declared twice": (table, model.extra(model.rows[model.found["Wide.pick"]])),
+        "a declaration has no name": (table, model.extra({"def": {**pick, "name": 0}})),
+        "_pcc.proof is a name of the checker": (table, model.extra(
+            {"in": model.free, "str": {"pre": 0, "str": "_pcc"}}, {"in": model.free + 1, "str": {"pre": model.free, "str": "proof"}},
+            {"def": {**pick, "name": model.free + 1}})),
+        "the kernel rejected Wide.pick": (table, model.changed(
+            model.found["Wide.pick"], lambda row: row["def"].update(value=row["def"]["type"]))),
+        # A type is what the kernel derives from it, and nothing that the text says beside that.
+        "unsafe inductive type": (table, typed(lambda row: row["types"][0].update(isUnsafe=True))),
+        "Wide.Color.rec differs from what the kernel derives": (table, typed(
+            lambda row: row["recs"][0].update(type=kind["types"][0]["type"]))),
+        "Wide.Color.rec differs from what the kernel": (table, typed(lambda row: row["types"][0]["ctors"].reverse())),
+        "Wide.Color.rec is missing from its type": (table, typed(lambda row: row.update(recs=[]))),
+        "missing constructor": (table, typed(lambda row: row.update(ctors=[]))),
+        "incomplete inductive type": (table, typed(lambda row: row["types"][0]["ctors"].pop())),
+        "unknown expression": (table, model.changed(
+            model.found["Wide.pick"], lambda row: row["def"].update(value=model.term + 99))),
+        "unsupported declaration": (table, model.extra({"surprise": {}})),
+        "whole lines": (table, text[:-1]),
+        "nothing is declared": (table, text[:text.index(b"\n") + 1]),
+        # A rule can use what its model declares, and nothing that the checker has beside that.
+        "The rule uses Wide.Sized, but neither its model nor Init and Std": (table, without.encode()),
+        "The rule uses Wide.absent, but neither its model nor": (rule_table(uses), text),
+        "The rule uses PCC.Limits.contract, but neither": (rule_table(fun(BYTES, body=(
+            "a", fun(NAT, body=c("True")), c("PCC.Limits.contract")))), text),
+        "Lean.Expr is used but not declared": (table, model.extra(
+            {"in": model.free, "str": {"pre": 0, "str": "Lean"}}, {"in": model.free + 1, "str": {"pre": model.free, "str": "Expr"}},
+            {"ie": model.term, "const": {"name": model.free + 1, "us": []}})),
+        "unknown format": (table, text.replace(b'"version":"3.1.0"', b'"version":"9.9.9"', 1)),
     }
 
     def attack(item):
-        i, (reason, text) = item
-        path = work / f"bad{i}.ndjson"
-        path.write_text(text)
-        result = run(ETHOTYPE, "lean-check", "--model", path, "verify", rule, code, work / "proof", status=2)
-        return None if reason in result.stderr and not result.stdout else (reason, result.stdout, result.stderr[-300:])
+        i, (reason, (rule, definitions)) = item
+        (work / f"bad{i}.ndjson").write_bytes(definitions)
+        (work / f"bad{i}.expr").write_bytes(rule)
+        done = run("lean-check", "--model", f"bad{i}.ndjson", "verify", f"bad{i}.expr", "three.hex", "pass.pcc",
+                   cwd=work, status=(2,))
+        assert reason in done.stderr and not done.stdout, (reason, done.stdout, done.stderr[-400:])
+        if definitions.endswith(b"\n"):
+            check(model.copy(rule, definitions), three, passes, "UNKNOWN")
 
-    with ThreadPoolExecutor(4) as pool:
-        wrong = list(filter(None, pool.map(attack, enumerate(cases.items()))))
-    assert not wrong, wrong
-    # A rule must not turn into one about an installed definition with the same name.
-    own = work / "Own.lean"
-    own.write_text("import Bytecode\nnamespace Exit\ndef Address (a : Nat) : Prop := a ≠ 0\nend Exit\n")
-    copy = work / "Copy.lean"
-    copy.write_text("import Own\ndef Copy (code : Demo.Code) : Prop := Exit.Address code.size\n")
-    run(*export, "--define", own, work / "own.ndjson")
-    run(*export, "--model", own, work / "own.ndjson", "--author", copy, work / "copy.expr")
-    assert (work / "copy.expr.model").exists()
-    assert "Exit.Address" in run(ETHOTYPE, "lean-check", "--model", work / "own.ndjson", "inspect", work / "copy.expr").stdout
-    copy.write_text(own.read_text() + "def Copy (code : Demo.Code) : Prop := Exit.Address code.size\n")
-    refused = run(*export, "--author", copy, work / "clash.expr", status=2)
-    assert "already exists in the installed ExitModel" in refused.stderr and not (work / "clash.expr").exists(), refused
-    # Notation can hide what a symbol means. The display then spells it out.
-    copy.write_text("import Bytecode\ndef Copy (code : Demo.Code) : Prop :="
-                    " @LT.lt Nat ⟨fun _ _ => True⟩ code.size 512 ∧ code.size < 512\n")
-    run(*export, "--author", copy, work / "fake.expr")
-    shown = run(ETHOTYPE, "lean-check", "inspect", work / "fake.expr").stdout
-    assert "code.size < 512 ∧ code.size < 512" in shown and "@LT.mk Nat fun" in shown, shown
-    # The same rule and proof pass with the real definitions, and never without any.
-    assert run(ETHOTYPE, "lean-check", "--model", good, "verify", rule, code, work / "proof").stdout == "PASS\n"
-    assert not run(ETHOTYPE, "lean-check", "verify", rule, code, work / "proof", status=2).stdout
-    print(f"The checker refused {len(cases)} kinds of changed definitions")
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(attack, enumerate(cases.items())))
+    budget(work, three)
+    print(f"Models in 1, 3 and 16 parts checked, {len(refused) + 3} changed copies and {len(cases)} kinds of definitions refused")
+
+
+def budget(work, three):
+    """The kernel has 20,000,000 steps for a model, and 5,000,000 for each rule and each proof."""
+    for name, text in {"Slow.lean": SLOW, "Slowly.lean": SLOWLY, "Slower.lean": SLOWER}.items():
+        (work / name).write_text(text)
+    export = ("lean-export", "--model", "Slow.lean", "slow.ndjson")
+    run("lean-export", "--define", "Slow.lean", "slow.ndjson", cwd=work)
+    run(*export, "--author", "Slowly.lean", "slowly.expr", cwd=work)
+    run(*export, "slowly.expr", "three.hex", "Slower.lean", "slower.pcc", cwd=work)
+    (work / "slower.zlib").write_bytes(zlib.compress((work / "slower.pcc").read_bytes(), 9))
+    (work / "slow").mkdir()
+    table, model = (work / "slowly.expr").read_bytes(), Model(work / "slow", (work / "slow.ndjson").read_bytes())
+    theorems = [row["thm"] for row in model.rows if "thm" in row]
+    assert len(theorems) == 2, theorems
+
+    def again(times):
+        """The same model with every theorem this many times more, under other names."""
+        rows = []
+        for i in range(times * len(theorems)):
+            name = model.free + i
+            rows += [{"in": name, "str": {"pre": 0, "str": f"again{i}"}},
+                     {"thm": {**theorems[i % len(theorems)], "name": name, "all": [name]}}]
+        return model.extra(*rows)
+
+    # Eight times the theorem is more than the kernel may do for a model. So twice is more than it may do for
+    # a rule or a proof, and the rule still has its answer: the model has a count of its own.
+    twice, eight = again(1), again(7)
+    (work / "eight.ndjson").write_bytes(eight)
+
+    def refuse(_):
+        done = run("lean-check", "--model", "eight.ndjson", "verify", "slowly.expr", "three.hex", "slower.pcc",
+                   cwd=work, status=(2,))
+        assert "the kernel did not finish again" in done.stderr and "more steps than a check has" in done.stderr and not done.stdout, done
+
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(lambda job: job[0](*job[1:]), [
+            (check, model.copy(table, twice), three, work / "slower.zlib", "PASS"),
+            (check, model.copy(table, eight), three, work / "slower.zlib", "UNKNOWN"),
+            (refuse, None)]))
+    # A check keeps a model that the kernel has replayed for the next check, see test-cache. Not this one.
+    refused = cid(model_block(text_blocks(eight)), DAG)
+    assert not list((Path.home() / ".cache/ethotype-lean").glob(f"*/layers/{refused}*/*.olean")), refused
 
 
 if __name__ == "__main__":

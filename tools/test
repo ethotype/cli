@@ -29,7 +29,6 @@ def suites(flows):
         yield path.stem, [sys.executable, "-B", "-m", "unittest", f"tests.{path.stem}"], ROOT
     for path in sorted((ROOT / "tests/lean").glob("test*")):
         yield f"lean/{path.name}", [path], ROOT
-    yield "contracts/Exit.lean", [ETHOTYPE, "env", "lean", "Exit.lean"], ROOT / "tests/contracts"
     if shutil.which("forge", path=PATH):
         yield "contracts/forge", ["forge", "test", "--offline"], ROOT / "tests/contracts"
         yield "strict-exit/forge", ["forge", "test", "--offline"], ROOT / "examples/strict-exit"

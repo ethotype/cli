@@ -1,11 +1,11 @@
 #!/usr/bin/env -S python3 -IB
 """A one-way proof: where its test of the inputs is true, the rule holds. Nothing is said about other inputs.
 
-Its answer is PASS or UNKNOWN, and never FAIL. Compare the statement that the checker writes with one that Lean
-elaborates and with one that tests/integration/formats.py writes row by row. Then try what must stay UNKNOWN:
-the converse, a test with swapped inputs, the sign of the other kind of proof in the first line, a rule without
-inputs, a linked proof, a premise and a prepared program. Several proofs in one folder, a catalog, and the
-example in docs/authoring.md.
+Its answer is PASS or UNKNOWN, and never FAIL. What the author's tool makes of proofs with inputs, what a wallet
+answers from one proof, from several in one folder and from a catalog, and the example in docs/authoring.md.
+
+And the statement that the checker writes, for each claim, against the term that Lean makes of the same text. The
+suite test-graph has the statements once more, as formats.py writes them, and all proofs that must be refused.
 """
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
@@ -19,7 +19,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
-from formats import Table, cid, claim, proof_head, property_cid, save_copy  # noqa: E402
+from formats import DAG, cid, model_block, proof_head, property_cid, save_copy  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
 TWO = bytes.fromhex("0102")
@@ -27,8 +27,8 @@ TWO = bytes.fromhex("0102")
 OPEN = "covers only some inputs, and not these. So nothing is known about the rule here."
 SOURCES = {
     # The inputs of this rule cannot change places.
-    "Room": "import Bytecode\ndef Room (code : Demo.Code) (used cap : Nat) : Prop := used + code.size ≤ cap\n",
-    "Small": "import Bytecode\ndef Small (code : Demo.Code) : Prop := code.size = 2\n",
+    "Room": "def Room (code : ByteArray) (used cap : Nat) : Prop := used + code.size ≤ cap\n",
+    "Small": "def Small (code : ByteArray) : Prop := code.size = 2\n",
 }
 ROWS = "theorem certificate (used cap : Nat) :\n    "
 RULE, TEST = "Target.property Target.runtime used cap", "evaluate used cap = true"
@@ -51,46 +51,56 @@ PROOFS = {
                "theorem certificate (cap used : Nat) :\n"
                f"    {TEST} → {RULE} := by\n  intro h\n  have ⟨h, k⟩ := of_decide_eq_true h\n"
                "  show used + 2 ≤ cap\n  omega\n",
-    # A linked proof with both directions.
+    # Proofs from a premise about the same contract, one of each kind.
     "Link": "import Target\ndef evaluate (used cap : Nat) : Bool := decide (used + 2 ≤ cap)\n"
             f"theorem certificate (small : Target.p0 Target.runtime) (used cap : Nat) :\n    {RULE} ↔ {TEST} := by\n"
             "  have small : Target.runtime.size = 2 := small\n"
             "  show used + Target.runtime.size ≤ cap ↔ _\n  simp [evaluate, small]\n",
-    # And one with the direction of a one-way proof alone, which nobody accepts.
     "OpenLink": "import Target\ndef evaluate (used cap : Nat) : Bool := decide (used + 2 ≤ cap)\n"
                 f"theorem certificate (small : Target.p0 Target.runtime) (used cap : Nat) :\n    {TEST} → {RULE} := by\n"
                 "  have small : Target.runtime.size = 2 := small\n  intro h\n"
                 "  show used + Target.runtime.size ≤ cap\n  simp [evaluate] at h\n  omega\n",
 }
-# The checker's statements against the terms that Lean makes of the same text. No two of the three inputs can
-# change places, and the rule can be an open term. Terms are compared without the names of bound variables.
-GOALS = """import PccCodec
-open Lean
-opaque Rule : Nat → Nat → Nat → Prop
+# The checker's statements against the terms that Lean makes of the same text. No two contracts and no two numbers
+# can change places. Terms are compared without the names of bound variables.
+GOALS = """import Predicate
+open Lean PCC
+opaque Contract : ByteArray
+opaque Alone : ByteArray → Prop
+opaque Pair : ByteArray → ByteArray → Prop
+opaque Trio : ByteArray → ByteArray → ByteArray → Prop
+opaque Three : ByteArray → Nat → Nat → Nat → Prop
+opaque Mixed : ByteArray → ByteArray → ByteArray → Nat → Nat → Prop
 opaque Test : Nat → Nat → Nat → Bool
-opaque Alone : Nat → Prop
-opaque Ask : Nat → Bool
-def oneWay : Prop := ∀ a b c : Nat, Test a b c = true → Rule a b c
-def both : Prop := ∀ a b c : Nat, Rule a b c ↔ Test a b c = true
-def shuffled : Prop := ∀ a b c : Nat, Test a b c = true → Rule b a c
-def single : Prop := ∀ a : Nat, Ask a = true → Alone a
-def openRule : (Nat → Nat → Nat → Prop) → Prop := fun rule => ∀ a b c : Nat, Test a b c = true → rule a b c
-def openPart : Nat → Prop := fun n => ∀ b c : Nat, Test 0 b c = true → Rule n b c
+opaque Two : Nat → Nat → Bool
+def pass : Prop := Alone Contract
+def fail : Prop := ¬ Alone Contract
+def both : Prop := ∀ a b c : Nat, Three Contract a b c ↔ Test a b c = true
+def oneWay : Prop := ∀ a b c : Nat, Test a b c = true → Three Contract a b c
+def shuffled : Prop := ∀ a b c : Nat, Test a b c = true → Three Contract b a c
+def passFrom : Prop := ∀ c d : ByteArray, Pair d Contract → Alone c → Trio Contract c d
+def failFrom : Prop := ∀ c d : ByteArray, Pair d Contract → Alone c → ¬ Trio Contract c d
+def bothFrom : Prop := ∀ c d : ByteArray, Pair d Contract → Alone c → ∀ a b : Nat, Mixed Contract c d a b ↔ Two a b = true
+def oneWayFrom : Prop := ∀ c d : ByteArray, Pair d Contract → Alone c → ∀ a b : Nat, Two a b = true → Mixed Contract c d a b
+def oneWaySwapped : Prop := ∀ c d : ByteArray, Pair c Contract → Alone d → ∀ a b : Nat, Two a b = true → Mixed Contract c d a b
 #eval show CoreM Unit from do
-  let value := fun (name : Name) => return (← getConstInfo name).value!
-  let (rule, test) := (mkConst `Rule, mkConst `Test)
-  let same := fun (name : Name) (goal : Expr) => do
-    unless (← value name) == goal do throwError "{name}: {goal}"
-  same `oneWay (PCC.oneWayGoal rule test 3)
-  same `both (PCC.evaluationGoal rule test 3)
-  same `single (PCC.oneWayGoal (mkConst `Alone) (mkConst `Ask) 1)
-  let lambda := fun (type body : Expr) => mkLambda .anonymous .default type body
-  let nat := mkConst `Nat
-  let predicate := (List.range 3).foldl (fun t _ => mkForall .anonymous .default nat t) (mkSort .zero)
-  same `openRule (lambda predicate (PCC.oneWayGoal (mkBVar 0) test 3))
-  let zero := mkApp3 (mkConst `OfNat.ofNat [.zero]) nat (mkRawNatLit 0) (mkApp (mkConst `instOfNatNat) (mkRawNatLit 0))
-  same `openPart (lambda nat (PCC.oneWayGoal (mkApp rule (mkBVar 0)) (mkApp test zero) 2))
-  if (← value `shuffled) == PCC.oneWayGoal rule test 3 then throwError "the order of the inputs is lost"
+  let facts : List Premise := [⟨mkConst `Pair, [2, 0]⟩, ⟨mkConst `Alone, [1]⟩]
+  let made := fun (claim : Claim) (rule : Name) (inputs : Inputs) (test : Option Name) (facts : List Premise) => do
+    return withTest (← statement claim (mkConst rule) (mkConst `Contract) inputs facts) (test.map mkConst)
+  let same := fun (name : Name) (goal : IO Expr) => do
+    let goal ← goal
+    unless (← getConstInfo name).value! == goal do throwError "{name}: {goal}"
+  same `pass (made .pass `Alone ⟨0, 0⟩ none [])
+  same `fail (made .fail `Alone ⟨0, 0⟩ none [])
+  same `both (made .iff `Three ⟨0, 3⟩ (some `Test) [])
+  same `oneWay (made .if `Three ⟨0, 3⟩ (some `Test) [])
+  same `passFrom (made .pass `Trio ⟨2, 0⟩ none facts)
+  same `failFrom (made .fail `Trio ⟨2, 0⟩ none facts)
+  same `bothFrom (made .iff `Mixed ⟨2, 2⟩ (some `Two) facts)
+  same `oneWayFrom (made .if `Mixed ⟨2, 2⟩ (some `Two) facts)
+  for (name, goal) in [(`shuffled, ← made .if `Three ⟨0, 3⟩ (some `Test) []),
+      (`oneWaySwapped, ← made .if `Mixed ⟨2, 2⟩ (some `Two) facts)] do
+    if (← getConstInfo name).value! == goal then throwError "the order of {name} is lost"
   IO.println "same"
 """
 
@@ -117,127 +127,30 @@ def answer(work, proof, values, verdict, reason="", rule="room", code="two"):
     assert (done.returncode, done.stdout) == want and reason in done.stderr, (proof, values, verdict, reason, done)
 
 
-def handmade(work, rule):
-    """Proofs whose rows no tool wrote, from the rows of the proof of both directions. Returns their tables."""
-    both = (work / "both.pcc").read_bytes()
-    oneway = (work / "oneway.pcc").read_bytes()
-
-    def start(source):
-        """The rows of a proof, its evaluator, its last row, and the rule for this contract."""
-        table = Table()
-        test = table.paste(source) + int(source.split(b"\n")[0].split(b" ")[-1])
-        last = len(table.rows) - 1
-        table.paste(rule)
-        term = len(table.rows) - 1
-        code = table.apply(table.add("c", "Demo.Code.mk"), table.add("n", len(TWO)), table.add("r"))
-        return table, test, last, table.apply(term, code)
-
-    def stated(table, statement, term):
-        """The term with this statement written beside it, so that the kernel compares the two."""
-        return table.apply(table.add("l", statement, table.add("b", 0)), term)
-
-    def direction(name):
-        """One direction of the proof of both, for all inputs."""
-        table, test, last, subject = start(both)
-        true = table.apply(table.add("c", "Eq", 1), table.add("c", "Bool"), table.apply(test, *table.inputs(2)),
-                           table.add("c", "Bool.true"))
-        body = table.apply(table.add("c", f"Iff.{name}"), table.apply(subject, *table.inputs(2)), true,
-                           table.apply(last, *table.inputs(2)))
-        for _ in range(2):
-            body = table.add("l", table.add("c", "Nat"), body)
-        return table, test, body, subject
-
-    found = {}
-    # A one-way proof out of the other one, with the statement as formats.py writes it.
-    table, test, term, subject = direction("mpr")
-    found["derived"] = table.proof(TWO, "IF", stated(table, claim(table, "IF", subject, test, 2), term), test)
-    table, test, term, _ = direction("mp")
-    found["converse"] = table.proof(TWO, "IF", term, test)
-    for name, source, sign in (("stated-both", both, "EVAL"), ("stated-oneway", oneway, "IF")):
-        table, test, last, subject = start(source)
-        found[name] = table.proof(TWO, sign, stated(table, claim(table, sign, subject, test, 2), last), test)
-
-    # The proof stays, and the first line names another test: with the inputs in the other order, one that is
-    # always true, and rows that are no test of two inputs.
-    table, test, last, _ = start(oneway)
-    nat = table.add("c", "Nat")
-
-    def inputs(body):
-        return table.add("l", nat, table.add("l", nat, body))
-
-    swapped = inputs(table.apply(test, *reversed(table.inputs(2))))
-    always = inputs(table.add("c", "Bool.true"))
-    single = table.add("l", nat, table.add("c", "Bool.true"))
-    for name, row in (("swapped", swapped), ("always", always), ("single", single), ("no-test", nat), ("late", 60000)):
-        found[name] = table.proof(TWO, "IF", last, row)
-
-    # The axiom that proves anything, for the right statement.
-    table, test, last, subject = start(oneway)
-    term = table.apply(table.add("c", "sorryAx", 0), claim(table, "IF", subject, test, 2), table.add("c", "Bool.false"))
-    found["sorry"] = table.proof(TWO, "IF", term, test)
-
-    def headed(data, *words):
-        return " ".join(words).encode() + b"\n" + data.split(b"\n", 1)[1]
-
-    row = oneway.split(b"\n")[0].split(b" ")[-1].decode()
-    found["both-as-oneway"] = both.replace(b"proof-v2 EVAL ", b"proof-v2 IF ", 1)
-    found["oneway-as-both"] = oneway.replace(b"proof-v2 IF ", b"proof-v2 EVAL ", 1)
-    found["oneway-as-pass"] = oneway.replace(b"proof-v2 IF ", b"proof-v2 PASS ", 1)
-    found["lower"] = oneway.replace(b"proof-v2 IF ", b"proof-v2 if ", 1)
-    found["unnamed"] = headed(oneway, proof_head(TWO, "IF"))
-    found["twice"] = headed(oneway, proof_head(TWO, "IF", row), row)
-    found["elsewhere"] = headed(oneway, proof_head(b"\x01\x03", "IF", row))
-    static = (work / "static.pcc").read_bytes()
-    found["static-if"] = static.replace(b"proof-v2 PASS ", b"proof-v2 IF ", 1)
-    found["static-row"] = headed(static, proof_head(TWO, "IF", "0"))
-    assert headed(oneway, proof_head(TWO, "IF", row)) == oneway, "formats.py writes another first line"
-    for name, data in found.items():
-        (work / f"{name}.pcc").write_bytes(data)
-    return found
+def graph(work, name, top, values):
+    """A proof from the premise that this contract is small, with the proof of that premise."""
+    folder = work / name
+    folder.mkdir()
+    for file, text in {"c0.hex": TWO.hex(), "c0.digest": sha256(TWO).hexdigest(), "graph": "0 -\n0 0\n", "values": values,
+                       "n0.expr": (work / "small.expr").read_text(), "n0.pcc": (work / "static.pcc").read_text(),
+                       "n1.expr": (work / "room.expr").read_text(), "n1.pcc": (work / f"{top}.pcc").read_text()}.items():
+        (folder / file).write_text(text)
+    return folder
 
 
 def linked(work):
-    """No linked proof has a one-way proof in it. One that proves both directions still answers for each row."""
-    digest = sha256(TWO).hexdigest()
+    """The two proofs from a premise. Each row of values has its answer, whatever another row has."""
     small = property_cid((work / "small.expr").read_bytes())
-    link, fact = (work / "link.pcc").read_text(), (work / "static.pcc").read_text()
-    assert link.startswith(f"proof-v2 LINK 2 {digest} ") and link.split("\n")[0].endswith(f" 0:{small}"), link[:300]
+    for name, claim in (("link", "IFF"), ("openlink", "IF")):
+        head = (work / f"{name}.pcc").read_text().split("\n")[0]
+        assert head == proof_head(TWO, claim, int(head.split(" ")[5]), premises=[((0,), small)]), head
+    values = f"98 100\n99 100\n0 2\n0 {2**256}\n"
 
-    def graph(name, *, top=link, leaf=fact, values="98 100\n99 100\n0 2\n"):
-        folder = work / name
-        folder.mkdir()
-        for file, text in {"c0.hex": TWO.hex(), "c0.digest": digest, "n0.pcc": leaf, "n1.pcc": top, "values": values,
-                           "n0.expr": (work / "small.expr").read_text(), "n1.expr": (work / "room.expr").read_text(),
-                           "graph": "0 -\n0 0\n"}.items():
-            (folder / file).write_text(text)
-        return folder
+    def ask(top, answers):
+        done = run("lean-check", "check", graph(work, f"graph-{top}", top, values), cwd=work, status=(0, 1, 2))
+        assert done.stdout.split() == answers and done.returncode == (1 if "FAIL" in answers else 2), (top, done)
 
-    def validated(name, evidence):
-        folder = work / name
-        folder.mkdir()
-        for file, text in {"runtime.hex": TWO.hex(), "digest": digest, "evidence.pcc": evidence,
-                           "predicate.expr": (work / "room.expr").read_text(),
-                           "p0.expr": (work / "small.expr").read_text()}.items():
-            (folder / file).write_text(text)
-        return folder
-
-    def ask(action, folder, status, said):
-        done = run("lean-check", action, folder, cwd=work, status=(status,))
-        assert (done.stdout == said if status == 0 else said in done.stderr and not done.stdout), (folder, done)
-
-    refused = "A one-way proof cannot be a linked proof or a part of one"
-    sign = lambda text, old: text.replace(f"proof-v2 {old} ", "proof-v2 IF ", 1)  # noqa: E731
-    oneway = (work / "oneway.pcc").read_text()
-    return [(ask, "link-validate", validated("valid", link), 0, "CHECKED\n"),
-            (ask, "link-check", graph("rows"), 0, "PASS\nFAIL\nPASS\n"),
-            # One broken value, and there is no answer for any row.
-            (ask, "link-check", graph("broken", values=f"98 100\n99 {2**256}\n0 2\n"), 2, "oversized input"),
-            (ask, "link-validate", validated("signed", sign(link, "LINK")), 2, refused),
-            (ask, "link-validate", validated("whole", oneway), 2, refused),
-            (ask, "link-check", graph("top", top=sign(link, "LINK")), 2, refused),
-            (ask, "link-check", graph("root", top=oneway), 2, refused),
-            (ask, "link-check", graph("leaf", leaf=sign(fact, "PASS")), 2, refused),
-            (ask, "link-check", graph("premise", leaf=oneway), 2, refused)]
+    return [(ask, "link", ["PASS", "FAIL", "PASS", "UNKNOWN"]), (ask, "openlink", ["PASS", "UNCOVERED", "PASS", "UNKNOWN"])]
 
 
 def wallets(work, rule):
@@ -264,7 +177,7 @@ def wallets(work, rule):
         return done
 
     chosen = ("--proof", "a.room.pcc")
-    alone, refused = folder("alone", a="oneway"), folder("refused", a="converse")
+    alone, refused = folder("alone", a="oneway"), folder("refused", a="wrong")
     several = folder("several", a="oneway", b="both", c="oneway")
     open_alone = f"The proof for this contract and rule {OPEN}"
     jobs = [(check, alone, (10, 100), "PASS"), (check, alone, (10, 100), "PASS", "", "--json"),
@@ -309,9 +222,7 @@ def catalog(work):
             if path.name in ("property.cbor", "predicate.expr"):
                 data = path.read_bytes()
                 (blocks / cid(data, 0x71 if path.suffix == ".cbor" else 0x55)).write_bytes(data)
-    for file in ("bytecode/model.zlib",):
-        data = (ROOT / "lean" / file).read_bytes()
-        (blocks / cid(data)).write_bytes(data)
+    (blocks / cid(model_block(), DAG)).write_bytes(model_block())
     (folder / "two.hex").write_text(TWO.hex())
     for name, proof in names.items():
         (folder / f"two.{name}.pcc").write_bytes(zlib.compress((work / f"{proof}.pcc").read_bytes(), 9))
@@ -365,35 +276,34 @@ def main(work):
     tool("--author", "Small.lean", "small.expr")
     (work / "Goals.lean").write_text(GOALS)
     # The tool finds out which kind of proof it is, and says what wallets get from it.
-    names = ["OneWay", "Both", "Stuck", "Static", "Link", "Converse", "Swapped"]
-    jobs = [(lambda name=name: tool("room.expr" if name != "Static" else "small.expr", "two.hex", f"{name}.lean",
-                                    f"{name.lower()}.pcc"),) for name in names[:4]]
-    jobs += [(lambda: tool("--link", "room.expr", "two.hex", "Link.lean", "link.pcc", "0", "small.expr"),)]
-    jobs += [(lambda name=name: tool("room.expr", "two.hex", f"{name}.lean", f"{name.lower()}.pcc", status=2),)
-             for name in names[5:]]
-    jobs += [(lambda: tool("--link", "room.expr", "two.hex", "OpenLink.lean", "open-link.pcc", "0", "small.expr", status=2),)]
-    jobs += [(lambda: run("env", "lean", "Goals.lean", cwd=work),)]
-    *done, link, goals = together(jobs)
+    names = ["OneWay", "Both", "Stuck", "Static", "Link", "OpenLink", "Converse", "Swapped"]
+
+    def made(name):
+        rule, premises = "small" if name == "Static" else "room", ("0", "small.expr") if "Link" in name else ()
+        return tool(f"{rule}.expr", "two.hex", f"{name}.lean", f"{name.lower()}.pcc", *premises,
+                    status=2 if name in ("Converse", "Swapped") else 0)
+
+    *done, goals = together([*((made, name) for name in names), (lambda: run("env", "lean", "Goals.lean", cwd=work),)])
     said = dict(zip(names, done))
     assert goals.stdout == "same\n", goals
-    assert [said[name].stdout for name in names] == [*["CHECKED\n"] * 3, "PASS\n", "CHECKED\n", "", ""], said
+    assert [said[name].stdout.strip() for name in names] == ["IF", "IFF", "IF", "PASS", "IFF", "IF", "", ""], said
     for name, text in (("OneWay", "This is a one-way proof. Wallets get PASS"), ("Stuck", "and never FAIL"),
-                       ("Both", "Wallets get PASS or FAIL from it.")):
+                       ("Both", "Wallets get PASS or FAIL from it."), ("Link", "Wallets get PASS or FAIL from it."),
+                       ("OpenLink", "This is a one-way proof.")):
         assert text in said[name].stderr, said[name].stderr
-    assert "Wallets" not in said["Static"].stderr + said["Link"].stderr, said
-    assert "A linked proof with inputs proves the equivalence and never only one direction" in link.stderr, link.stderr
+    assert "Wallets" not in said["Static"].stderr, said
     arguments = "Target.property Target.runtime x0 x1", "evaluate x0 x1 = true"
     for name in ("Converse", "Swapped"):
         error = said[name].stderr
         assert "{} ↔ {}\n".format(*arguments) in error and "{1} → {0}\n".format(*arguments) in error, error
         assert not (work / f"{name.lower()}.pcc").exists()
-    for name, sign in (("oneway", "IF"), ("both", "EVAL"), ("stuck", "IF"), ("static", "PASS")):
-        assert (work / f"{name}.pcc").read_bytes().startswith(f"{proof_head(TWO, sign)}".encode()), name
+    for name, claim in (("oneway", "IF"), ("both", "IFF"), ("stuck", "IF"), ("static", "PASS")):
+        head = (work / f"{name}.pcc").read_text().split("\n")[0]
+        assert head == proof_head(TWO, claim, None if claim == "PASS" else int(head.split(" ")[5])), head
 
     rule = (work / "room.expr").read_bytes()
-    made = handmade(work, rule)
-    wrong, sign = "kernel rejected proof", "unexpected inputs or proof type"
-    none = "A one-way proof is for a rule with inputs, and this rule has none"
+    # The proof of one direction as one of both.
+    (work / "wrong.pcc").write_bytes((work / "oneway.pcc").read_bytes().replace(b" IF ", b" IFF ", 1))
     covered, larger, broken = ("10", "100"), ("60", "100"), ("99", "100")
     jobs = [
         # One proof with three kinds of values: covered, not covered where the rule holds, and where it does not.
@@ -401,38 +311,23 @@ def main(work):
         (answer, work, "oneway", larger, "UNKNOWN", OPEN), (answer, work, "oneway", broken, "UNKNOWN", OPEN),
         (answer, work, "oneway", ("100", "10"), "UNKNOWN", OPEN),
         (answer, work, "both", larger, "PASS"), (answer, work, "both", broken, "FAIL"),
-        # The statements as the second implementation writes them.
-        (answer, work, "derived", larger, "PASS"), (answer, work, "derived", broken, "UNKNOWN", OPEN),
-        (answer, work, "stated-oneway", covered, "PASS"), (answer, work, "stated-oneway", broken, "UNKNOWN", OPEN),
-        (answer, work, "stated-both", covered, "PASS"), (answer, work, "stated-both", broken, "FAIL"),
         # A test that the kernel cannot reduce, and values that are none.
         (answer, work, "stuck", covered, "UNKNOWN", "evaluator did not reduce to a Boolean"),
         (answer, work, "oneway", ("10",), "UNKNOWN", "missing or extra inputs"),
         (answer, work, "oneway", (*covered, "1"), "UNKNOWN", "missing or extra inputs"),
         (answer, work, "oneway", ("10", str(2**256)), "UNKNOWN", "oversized input"),
         (answer, work, "oneway", ("10", "0x64"), "UNKNOWN", "invalid input"),
-        # Neither kind of proof is one of the other kind, for no values.
-        *((answer, work, name, values, "UNKNOWN", wrong) for name in ("both-as-oneway", "oneway-as-both", "converse")
-          for values in (covered, broken)),
-        *((answer, work, name, covered, "UNKNOWN", reason) for name, reason in (
-            ("swapped", wrong), ("always", wrong), ("single", "kernel rejected evaluator"),
-            ("no-test", "kernel rejected evaluator"), ("late", "invalid evaluator"), ("sorry", "forbidden axiom sorryAx"),
-            ("oneway-as-pass", "expected evaluator proof"), ("lower", "expected evaluator proof"),
-            ("unnamed", "missing evaluator index"), ("twice", "missing evaluator index"),
-            ("elsewhere", "invalid proof header"))),
-        (answer, work, "always", broken, "UNKNOWN", wrong),
+        (answer, work, "wrong", covered, "UNKNOWN", "kernel rejected proof"),
         (answer, work, "oneway", covered, "UNKNOWN", "invalid proof header", "room", "three"),
-        # A rule without inputs has no such proof.
-        (answer, work, "static", (), "PASS", "", "small"), (answer, work, "static-if", (), "UNKNOWN", none, "small"),
-        (answer, work, "static-row", (), "UNKNOWN", none, "small"), (answer, work, "oneway", (), "UNKNOWN", none, "small"),
-        (answer, work, "static", covered, "UNKNOWN", "missing evaluator index"), *linked(work)]
-    assert set(made) - {"derived", "stated-both", "stated-oneway"} <= {job[2] for job in jobs if len(job) > 5}, made.keys()
+        (answer, work, "static", (), "PASS", "", "small"), (answer, work, "static", covered, "UNKNOWN", "", "room"),
+        (answer, work, "oneway", (), "UNKNOWN", "The claim IF is for a rule with values, and this rule has none", "small"),
+        *linked(work)]
     together(jobs)
     # Without values the checker only looks at the proof, and it extracts no program from one.
     done = run("lean-check", "validate", "room.expr", "two.hex", "oneway.pcc", cwd=work)
-    assert done.stdout == "CHECKED\n", done
+    assert done.stdout == "IF\n", done
     done = run("lean-check", "prepare", "room.expr", "two.hex", "oneway.pcc", cwd=work, status=(2,))
-    assert "A one-way proof cannot be prepared" in done.stderr and not done.stdout, done
+    assert "can be prepared" in done.stderr and not done.stdout, done
     count = wallets(work, rule)
     catalog(work)
     documented(work / "documented")

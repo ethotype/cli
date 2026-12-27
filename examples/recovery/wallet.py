@@ -6,7 +6,7 @@ from .guard import evaluate
 from .state import EMPTY_TRIE, data, require, verify
 
 # Chosen by the wallet, before consulting a directory, developer or RPC.
-PROPERTY = "bafyreihavoz4y67c72jgskcnbashkbbek4knoltqgdytqtrxujzfajf6d4"
+PROPERTY = "bafyreicwpwjh3lhtgqlo7ps77gacpmfcrrucnizbdteqipbbyaoapctrju"
 
 
 @dataclass(frozen=True)

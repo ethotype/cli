@@ -8,9 +8,8 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/author" "$work/developer"
 cd "$work/author"
 cat > OneByte.lean <<'LEAN'
-import ExitModel
 def expectedSize (n : Nat) : Prop := n = 1
-def OneByte (code : Demo.Code) : Prop := expectedSize code.size
+def OneByte (code : ByteArray) : Prop := expectedSize code.size
 LEAN
 "$ethotype" lean-export --author OneByte.lean ../developer/property.expr
 cd "$work/developer"

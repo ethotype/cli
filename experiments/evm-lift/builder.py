@@ -10,7 +10,8 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
-PORTABLE = HERE.parents[1] / "lean"
+# The codec of this experiment, which has its own format and its own Lean.
+CODEC = HERE / "Codec"
 
 
 def compiler(work, owner):
@@ -60,7 +61,7 @@ def lift(work, blanc, name, code):
 
 def build(work, owner, lean, images=None):
     shutil.copyfile(HERE / "Model.lean", work / "Model.lean")
-    shutil.copyfile(PORTABLE / "PccCodec.lean", work / "PccCodec.lean")
+    shutil.copyfile(CODEC / "PccCodec.lean", work / "PccCodec.lean")
     (work / "Verifier").mkdir()
     shutil.copyfile(HERE / "Verifier/Replay.lean", work / "Verifier/Replay.lean")
     if images:
@@ -68,7 +69,7 @@ def build(work, owner, lean, images=None):
             shutil.copytree(HERE / folder, work / folder, ignore=shutil.ignore_patterns("*.olean*"))
         for file in ("FirstPayment.lean", "Certificate.lean", "Verifier/Pack.lean"):
             shutil.copyfile(HERE / file, work / file)
-        shutil.copyfile(PORTABLE / "PccPack.lean", work / "PccPack.lean")
+        shutil.copyfile(CODEC / "PccPack.lean", work / "PccPack.lean")
         for name, code in images.items():
             lift(work, owner / ".lake/packages/blanc", name, code)
 

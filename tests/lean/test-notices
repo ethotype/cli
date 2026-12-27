@@ -35,12 +35,12 @@ WITHHELD = "Lean accepted a proof, but its verdict does not count, because a not
 class Lab:
     def __init__(self, work):
         self.copy, self.blocks = work / "right-to-exit", work / "blocks"
-        save_copy(self.copy, "right-to-exit", (EXAMPLE / "RightToExit.expr").read_bytes())
+        save_copy(self.copy, "right-to-exit", (EXAMPLE / "RightToExit.expr").read_bytes(), [(EXAMPLE / "Exit.zlib").read_bytes()])
         self.blocks.mkdir()
         # Nobody is asked for anything: no node, no gateway, and the lists are files.
         self.env = dict(os.environ, XDG_CACHE_HOME=str(work / "cache"), ETHOTYPE_GATEWAYS="none",
                         ETHOTYPE_BLOCKS=str(self.blocks))
-        for name in ("IPFS_PATH", "ETHOTYPE_NOTICES", "PCC_NOTICES"):
+        for name in ("IPFS_PATH", "ETHOTYPE_NOTICES"):
             self.env.pop(name, None)
 
     def run(self, *args, notices, status):

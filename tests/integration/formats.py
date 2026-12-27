@@ -66,6 +66,27 @@ def dag_cbor(value):
     return head(5, len(value)) + b"".join(dag_cbor(key) + dag_cbor(value[key]) for key in keys)
 
 
+def undag(data):
+    """The value behind a block that `dag_cbor` wrote."""
+    def item(at):
+        major, size, at = data[at] >> 5, data[at] & 31, at + 1
+        if size > 23:
+            size, at = int.from_bytes(data[at:at + (1 << size - 24)], "big"), at + (1 << size - 24)
+        if major == 6:
+            link, at = item(at)
+            return Link("b" + b32encode(link[1:]).decode().lower().rstrip("=")), at
+        if major in (2, 3):
+            text = data[at:at + size]
+            return text if major == 2 else text.decode(), at + size
+        found = []
+        for _ in range(size * (major - 3)):
+            value, at = item(at)
+            found.append(value)
+        return (found if major == 4 else dict(zip(found[::2], found[1::2]))), at
+
+    return item(0)[0]
+
+
 # Models and libraries
 
 def cut(text):
@@ -229,9 +250,10 @@ class Table:
         return [self.add("b", i + above) for i in reversed(range(count))]
 
     def proof(self, code, claim, last, test=None, library=None, premises=()):
-        """The table as a proof of this contract. Its proof is the row last, which is written once more at the end."""
+        """The table as a proof of this contract. The last row of a table is the proof, so another row is written again."""
         head = proof_head(code, claim, test, library, premises)
-        return "\n".join([head, *self.rows, self.rows[last]]).encode() + b"\n"
+        again = [] if last == len(self.rows) - 1 else [self.rows[last]]
+        return "\n".join([head, *self.rows, *again]).encode() + b"\n"
 
 
 def shapes(params, types):
@@ -285,22 +307,32 @@ def contract_term(code):
     return "a", ("c", "ByteArray.mk"), ("a", ("c", "List.toArray", 0), uint8, items)
 
 
-def claimed(table, claim, rule, test, count):
-    """Add what a proof with an evaluator proves for all values, and return its row.
+def statement(claim, rule, code, codes=0, values=0, test=None, premises=()):
+    """What a proof proves, as a term. No other text of the tests says it.
 
-    IFF: the rule holds exactly if the test is true. IF: if the test is true, the rule holds. rule is the row of the
-    rule applied to the contracts, and test that of the evaluator. The arrow of the second claim binds a variable
-    too, so the values of the rule are one binder further away there.
+        for all codes c1 … ck:  premise 1 → … → premise m → claim about rule(code, c1, …, ck)
+
+    PASS is the rule and FAIL its negation. IFF and IF are about all values, with an evaluator test: the rule holds
+    exactly if the test is true, or it holds if the test is true. A premise is (contracts, its rule): 0 stands for
+    the contract of the proof and i for ci. All rules and the test are closed terms.
     """
-    nat = table.add("c", "Nat")
-    true = table.apply(table.add("c", "Eq", 1), table.add("c", "Bool"), table.apply(test, *table.inputs(count)),
-                       table.add("c", "Bool.true"))
-    if claim == "IFF":
-        body = table.apply(table.add("c", "Iff"), table.apply(rule, *table.inputs(count)), true)
-    else:
-        body = table.add("p", true, table.apply(rule, *table.inputs(count, above=1)))
-    for _ in range(count):
-        body = table.add("p", nat, body)
+    def about(rule, contracts, inside):
+        """The rule for these contracts, below so many binders that are inside of those of the codes."""
+        named = [contract_term(code) if i == 0 else ("b", inside + codes - i) for i in contracts]
+        return "a", rule, *named
+
+    def valued(term, inside):
+        return ("a", term, *(("b", inside + values - 1 - i) for i in range(values))) if values else term
+
+    facts = [about(term, contracts, i) for i, (contracts, term) in enumerate(premises)]
+    # The arrow of IF binds a variable too, so the rule is one binder further inside there.
+    below = len(facts) + values + (claim == "IF")
+    body = valued(about(rule, range(codes + 1), below), int(claim == "IF"))
+    true = ("a", ("c", "Eq", 1), ("c", "Bool"), valued(test, 0), ("c", "Bool.true")) if test else None
+    body = {"PASS": body, "FAIL": ("a", ("c", "Not"), body), "IFF": ("a", ("c", "Iff"), body, true),
+            "IF": ("p", true, body)}[claim]
+    for type in reversed([("c", "ByteArray")] * codes + facts + [("c", "Nat")] * values):
+        body = "p", type, body
     return body
 
 
@@ -328,12 +360,12 @@ def guard(prop, code, proof, inputs, program):
                       "proof": cid(proof), "inputs": inputs, "program": program}) + b"\n"
 
 
-def save_copy(folder, name, table, blocks=()):
+def save_copy(folder, name, table, blocks=(), model=None):
     """What ethotype fetch writes, so that a test can use a published rule offline. Returns its CID.
 
-    blocks are the parts of the model of the rule.
+    blocks are the parts of the model of the rule, and model is another list of them than the right one.
     """
-    model = model_block(blocks)
+    model = model or model_block(blocks)
     key = property_cid(table, model)
     folder.mkdir()
     for file, data in {

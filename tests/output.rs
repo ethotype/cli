@@ -26,7 +26,7 @@ fn stubborn(prepare: fn() -> io::Result<()>) -> (Output, usize) {
     let script = "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && echo > \"$2\"; shift; done\necho PASS\n";
     fs::write(bin.join("lean"), script).unwrap();
     fs::set_permissions(bin.join("lean"), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(path("rule"), "predicate-v1\nc Demo.Code\nc True\nl 0 1\n").unwrap();
+    fs::write(path("rule"), "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n").unwrap();
     fs::write(path("code"), "00").unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_ethotype"));
     command.args(["lean-check", "verify", "rule", "code", "rule"]).current_dir(folder.path()).env_clear();
@@ -47,7 +47,7 @@ fn a_lean_on_path_is_not_used() {
     let script = "#!/bin/sh\necho 'Lean (version 4.37.1, x86_64-unknown-linux-gnu, Release)'\necho PASS\n";
     fs::write(path("bin/lean"), script).unwrap();
     fs::set_permissions(path("bin/lean"), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(path("rule"), "predicate-v1\nc Demo.Code\nc True\nl 0 1\n").unwrap();
+    fs::write(path("rule"), "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n").unwrap();
     fs::write(path("code"), "00").unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_ethotype"));
     command.args(["lean-check", "verify", "rule", "code", "rule"]).current_dir(folder.path()).env_clear();

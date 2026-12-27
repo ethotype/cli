@@ -4,37 +4,35 @@
 #   full       the owner's approval is enough
 #   exclusive  the owner's approval is required
 #   sole       both
-indexes = [
-  "bafyreid2ca3d4tnlie6iptq5zyxlc2p4ruohvo3hehjkdqwz34odnr4mqq",
-  "bafybeifo44wje3g36midckboudqoqcqr344pfo7xgxolvollwty7fwhukq",
-]
+# The proof index has to be published first, because the CIDs of the rules are new. Then name it here.
+indexes = []
 
-[properties.full-spending-permission]
-cid = "bafyreihcsmda4qwwztfh6e4ef243wasaduicpyioyncr6fcbp5dpgf7d2u"
-summary = "Are both of your keys together enough to make any payment?"
-fail = "A payment that both of your keys approve can be refused, or the rule doesn't know this bytecode."
-details = "If your phone and your laptop approve a payment, it is allowed and nobody can refuse it. Others may be able to pay as well, which exclusive-spending-permission rules out. The rule reads the answer of canWithdraw(bool,bool,bool). Each flag stands for an approval that was authenticated elsewhere. It knows two compiled example contracts. Other bytecode can't pass, even if its policy is the same."
-
-[properties.exclusive-spending-permission]
-cid = "bafyreicrtpvawhzf67rfthlkilhzsz644fsz35ind3nf64myuoykh2awc4"
-summary = "Are both of your keys required for every payment?"
-fail = "Somebody can pay without both of your keys, or the rule doesn't know this bytecode."
-details = "Without your phone and your laptop no payment is allowed, whoever else approves. Whether the two keys are enough is a separate question, see full-spending-permission. The rule reads the answer of canWithdraw(bool,bool,bool). Each flag stands for an approval that was authenticated elsewhere. It knows two compiled example contracts. Other bytecode can't pass, even if its policy is the same."
+# These two rules have no source in this repository, so they are not on the models of today and have no CID yet.
+#
+# [properties.full-spending-permission]
+# summary = "Are both of your keys together enough to make any payment?"
+# fail = "A payment that both of your keys approve can be refused, or the rule doesn't know this bytecode."
+# details = "If your phone and your laptop approve a payment, it is allowed and nobody can refuse it. Others may be able to pay as well, which exclusive-spending-permission rules out. The rule reads the answer of canWithdraw(bool,bool,bool). Each flag stands for an approval that was authenticated elsewhere. It knows two compiled example contracts. Other bytecode can't pass, even if its policy is the same."
+#
+# [properties.exclusive-spending-permission]
+# summary = "Are both of your keys required for every payment?"
+# fail = "Somebody can pay without both of your keys, or the rule doesn't know this bytecode."
+# details = "Without your phone and your laptop no payment is allowed, whoever else approves. Whether the two keys are enough is a separate question, see full-spending-permission. The rule reads the answer of canWithdraw(bool,bool,bool). Each flag stands for an approval that was authenticated elsewhere. It knows two compiled example contracts. Other bytecode can't pass, even if its policy is the same."
 
 [properties.sole-spending-permission]
-cid = "bafyreiddu5gcmptojfjfimwjbwcabpfbj3emgmebdpggorybwvvbzidv64"
+cid = "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
 summary = "Are both of your keys required for every payment, and always enough?"
 fail = "Somebody can pay without both of your keys, or be refused with both, or the rule doesn't know this bytecode."
-details = "The administrator can neither pay without your phone and your laptop nor refuse a payment that both approve. This is full-spending-permission and exclusive-spending-permission together. The rule reads the answer of canWithdraw(bool,bool,bool). Each flag stands for an approval that was authenticated elsewhere. It knows two compiled example contracts. Other bytecode can't pass, even if its policy is the same."
+details = "The administrator can neither pay without your phone and your laptop nor refuse a payment that both approve. The rule reads the answer of canWithdraw(bool,bool,bool). Each flag stands for an approval that was authenticated elsewhere. It knows two compiled example contracts. Other bytecode can't pass, even if its policy is the same."
 
 [properties.sole-exit-permission-48h]
-cid = "bafyreihn6pygvmsokc3ichamy6bw4lxsj5ze6oe7o5v4k6pucovinhfw6q"
+cid = "bafyreifilrapaqri6nptdchanu2igjanrax3tpmpjmrbeaudpgkvpge44y"
 summary = "Can you, and nobody else, switch the implementation within 48 hours, even if the vendor disappears?"
 fail = "You can't always switch within 48 hours, or somebody else can switch too, or the rule doesn't know this bytecode."
 details = "You are the owner. You pick a new implementation, and the contract points to it after one call, or after a second call at most 48 hours later. Calls by anyone else change nothing. The limit covers the delay in the contract. It assumes that chain time advances and that your calls are included with enough gas. The implementation pointer is storage slot 1. What the implementation itself does is not covered. In the rule, 172800#256 is 48 hours in seconds."
 
 [properties.expected-safe-implementation]
-cid = "bafyreibocet3dtdsefd2hef4mnk5gxeqsc6x4e4mydx5c5mgfbmxgy6tcq"
+cid = "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue"
 summary = "Does this Safe on Ethereum mainnet run the implementation that you expect?"
 fail = "This is no unmodified Safe 1.4.1 proxy on mainnet, or it runs another implementation than you expect."
 details = "Checks for the exact SafeProxy 1.4.1 bytecode on chain 1 and compares the implementation in storage slot 0 with the address that you supply. Get that address from a source other than the Safe itself. Owners, modules and the behavior of the implementation are not covered."

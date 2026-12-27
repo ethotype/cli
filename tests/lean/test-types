@@ -245,7 +245,7 @@ def by_hand(work):
     together(
         (tool, "hand", "hand", "PASS"),
         (tool, "void", "void", "kernel rejected proof"),
-        (tool, "void", "hand", "kernel rejected proof"),
+        (tool, "void", "hand", "which is not in the model, in the library that the proof names or in the rule"),
         (check, work / "copy-hand", work / "three.hex", work / "hand.zlib", "PASS"),
         (check, work / "copy-void", work / "three.hex", work / "void.zlib", "UNKNOWN"),
         (check, work / "copy-void", work / "three.hex", work / "hand.zlib", "UNKNOWN"))
@@ -273,7 +273,7 @@ def projects(work):
     fits = "structure Fits (code : ByteArray) (n : Nat) : Prop where\n  sized : code.size = n\n  small : n < 10\n"
     rule = "def Three (code : ByteArray) : Prop := Fits code 3\n"
     sized = "def Mine.sized (code : ByteArray) (n : Nat) : Prop := code.size = n\n"
-    small = fits.replace("structure Fits", "def Fits").replace("Prop where\n  sized : ", "Prop :=\n  ").replace("\n  small :", " ∧")
+    small = fits.replace("structure Fits", "abbrev Fits").replace("Prop where\n  sized : ", "Prop :=\n  ").replace("\n  small :", " ∧")
     bare, own, _ = together(
         (build, "bare-project", "", fits + rule, 1),
         (build, "own-project", sized, "import Mine\n" + fits.replace("code.size = n", "Mine.sized code n") + rule, 1),
@@ -284,8 +284,7 @@ def projects(work):
 
 def documented(folder):
     """Do what docs/authoring.md says about rules with types of their own: write each file that its section shows,
-    under the name in the first line, and run the commands. Then ask like a wallet, with the rule on the model
-    that the tools name for it."""
+    under the name in the first line, and run the commands. Then ask like a wallet."""
     text = (ROOT / "docs/authoring.md").read_text().split("\n## Rules with types of their own\n")[1].split("\n## ")[0]
     folder.mkdir()
     commands = []
@@ -303,17 +302,12 @@ def documented(folder):
     said = run("\n".join(commands), cwd=folder, program=("sh", "-euc"),
                settings={"PATH": f"{folder}/bin:{os.environ['PATH']}"}).stdout
     assert said.endswith("PASS\nPASS\n"), said
-    # docs/ipfs.md shows the beginning of this very table, with some rows left out.
-    quoted = (ROOT / "docs/ipfs.md").read_text().split("\n```\npredicate-v3\n")[1].split("\n```")[0]
-    rows = iter((folder / "three.expr").read_text().split("\n"))
-    assert all(line in rows for line in quoted.split("\n") if line != "…"), quoted
-    # An empty file beside the table says that the rule links the author's model. Without that it has another root.
-    model = Layer((folder / "model.ndjson").read_bytes())
-    library = Layer((folder / "lemmas.ndjson").read_bytes(), model)
+    # The rule and the library need no definitions but those of Init and Std.
+    library = Layer((folder / "lemmas.ndjson").read_bytes(), Layer(b""))
     table, proof = (folder / "three.expr").read_bytes(), folder / "proof.zlib"
     proof.write_bytes(zlib.compress((folder / "proof.pcc").read_bytes(), 9))
-    copy, linked = folder / "copy", (folder / "three.expr.model").exists()
-    save_copy(copy, "rule", table, *([model.blocks] if linked else []))
+    copy = folder / "copy"
+    save_copy(copy, "rule", table)
     store = folder / "blocks"
     store.mkdir()
     for name, data in library.files().items():

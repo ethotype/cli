@@ -5,7 +5,7 @@ from pathlib import Path
 
 from chain import rpc
 from flow import PUBLISHER, expect_proof, cli, received, runtime_digest, scenario, size
-from formats import DAG, model_cid, valid
+from formats import DAG, cid, model_block, valid
 from local import announce, discover
 
 
@@ -32,7 +32,7 @@ def run_flow():
 
         def publish(bound):
             (project / "Small.lean").write_text(
-                f"import Bytecode\ndef Small (code : Demo.Code) : Prop := code.size < {bound}\n")
+                f"def Small (code : ByteArray) : Prop := code.size < {bound}\n")
             reviewed = cli(offline, PUBLISHER, "build")
             local = json.loads(cli(offline, PUBLISHER, "list", "--json"))
             assert not (project / "ipfs-called").exists()
@@ -46,7 +46,7 @@ def run_flow():
             shown = lab.wallet("show", ref)
             print(ref, shown, sep="\n")
             assert entries["small"] in shown
-            assert model_cid("Bytecode") in shown
+            assert cid(model_block(), DAG) in shown
             return ref, entries["small"]
 
         ref, prop = publish(512)
@@ -69,7 +69,7 @@ def run_flow():
         supplied.write_text(rpc(lab.url, "eth_getCode", addr, block))
         direct = dict(lab.client, ETHOTYPE_INDEXES="disabled")
         del direct["ETH_RPC_URL"]
-        explicit = ("check", prop, "--runtime", supplied, "--proof", proof)
+        explicit = ("check", prop, supplied, "--proof", proof)
         result = cli(direct, lab.reader, *explicit)
         expect_proof(result, "PASS", None, proof, digest)
         print("Supplied bytes:", result)

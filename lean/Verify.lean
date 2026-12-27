@@ -350,7 +350,7 @@ private def shortNames (pieces : List Piece) (count : Nat) : List String :=
   let names := ["T", "Type"].map fun letter => (List.range count).map fun i => s!"{letter}{i + 1}"
   (names.find? fun names => names.all fun name => texts.all fun text => (text.splitOn name).length == 1).getD []
 
-/-- Print a rule, and a definition or a type of its model if somebody asks for one. -/
+/-- Print a rule, and a definition or a type that rules on its model can name, if somebody asks for one. -/
 private def inspect (ours : Environment) (stack : Model.Stack) (path : String) (requested : Option Name) : IO Unit := do
   let read ← readRule stack.env path
   let model := stack.own.foldl (·.insert ·.name) ({} : NameSet)
@@ -381,16 +381,16 @@ private def inspect (ours : Environment) (stack : Model.Stack) (path : String) (
     pieces := pieces ++ .said "\n\n-- Unfolding the model definition\n" :: (← render expanded)
   if let some name := requested then
     -- Look the name up. Never parse it as Lean code.
-    let shown ← match (guard (model.contains name) : Option Unit).bind fun _ => env.find? name with
+    let shown ← match (guard (stack.env.find? name).isSome : Option Unit).bind fun _ => env.find? name with
       | some (.defnInfo decl) =>
         pure <| .said s!"def {name} : " :: (← render decl.type) ++ .said " :=\n" :: (← render decl.value)
       | some (.inductInfo decl) => do
         let ctors := decl.ctors.filterMap fun ctor => return (ctor, (← env.find? ctor).type)
         let others := decl.all.filter (· != name)
         let note := if others.isEmpty then "" else s!"-- Defined together with {", ".intercalate (others.map toString)}\n"
-        pure <| .said s!"-- An inductive type of the model, with {decl.numParams} parameters\n{note}inductive " ::
+        pure <| .said s!"-- An inductive type with {decl.numParams} parameters\n{note}inductive " ::
           (← types name decl.type "| " ctors)
-      | _ => throw <| IO.userError "expected a definition or a type of the model"
+      | _ => throw <| IO.userError "expected a definition or a type of the model or of Init and Std"
     pieces := pieces ++ .said "\n\n" :: shown
   let short := shortNames pieces brought.length
   let written := (titles.zip short).foldl (init := pieces) fun pieces ((_, _, name), short) =>

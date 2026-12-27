@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 
-def replay(program, client, codes, row, claims):
+def replay(program, client, codes, row, claims, model=()):
     """claims lists predicate table, proof, contracts and used claims, in the order in which they are checked."""
     env = {"HOME": client["HOME"], "ELAN_HOME": client["ELAN_HOME"], "XDG_DATA_HOME": client["XDG_DATA_HOME"],
            "PATH": os.defpath}
@@ -21,7 +21,7 @@ def replay(program, client, codes, row, claims):
             (work / f"n{i}.pcc").write_bytes(proof)
         (work / "graph").write_text("".join(f"{positions} {used}\n" for _, _, positions, used in claims))
         (work / "values").write_text(" ".join(map(str, row)) + "\n")
-        command = [program, "lean-check", "link-check", work]
+        command = [program, "lean-check", *model, "check", work]
         # Linux can take the network away from Lean and everything that it starts.
         unshare = shutil.which("unshare")
         if unshare and subprocess.run([unshare, "-Urn", "true"], capture_output=True).returncode == 0:

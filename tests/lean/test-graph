@@ -1,0 +1,382 @@
+#!/usr/bin/env -S python3 -IB
+"""Every claim with every kind of premise and library, and graphs of proofs that have to be refused.
+
+A proof says one of four things about its rule, for the contract of the proof and for all codes that the rule reads
+beside it, from premises and with a library or without one. formats.py writes each statement a second time as a
+term. The proofs here carry that term, so that the kernel compares it with the statement that the checker made.
+"""
+from functools import partial
+from itertools import product
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
+from checker import BOOL, BYTES, NAT, c, eq, fun, headed, main, proof, refl, size, sized  # noqa: E402
+from formats import DAG, Text, cid, library_block, model_block, proof_head, property_cid, rule_table, statement, text_blocks  # noqa: E402
+
+# The contract of the proof and the two that its rule may read beside it, each with another size.
+CODES = bytes.fromhex("60f4"), bytes.fromhex("60f400"), bytes.fromhex("60f40000")
+SIZES = list(map(len, CODES))
+VALUES = {"PASS": 0, "FAIL": 0, "IFF": 2, "IF": 2}
+
+
+def b(i):
+    return "b", i
+
+
+def at_least(left, right):
+    return "a", c("Nat.ble"), left, right
+
+
+def true(term):
+    return eq(term, c("Bool.true"), BOOL)
+
+
+def add(left, right):
+    return "a", c("Nat.add"), left, right
+
+
+# For each claim: the rule about the size of a contract, an evaluator, and the lemma that gives the claim for a size m
+# that is n. In the types and proofs of the lemmas n, m and that they are equal are the outermost variables.
+def about(claim, place, codes):
+    """The rule of this claim about the contract at this place, among so many codes beside the first."""
+    values, n = VALUES[claim], SIZES[place]
+    measured = size(b(values + codes - place))
+    body = {"PASS": eq(measured, ("n", n)), "FAIL": eq(measured, ("n", n + 1))}.get(claim, true(at_least(add(measured, b(1)), b(0))))
+    return fun(*[BYTES] * (1 + codes), *[NAT] * values, body=body)
+
+
+def evaluator(claim, n, offset=None):
+    offset = {"IFF": 0, "IF": 2}[claim] if offset is None else offset
+    return fun(NAT, NAT, body=at_least(add(("n", n + offset), b(1)), b(0)))
+
+
+ARGS = NAT, NAT, eq(b(0), b(1))
+LEMMAS = {
+    "PASS": (eq(b(1), b(2)), b(0)),
+    "FAIL": (("a", c("Not"), eq(b(1), ("a", c("Nat.succ"), b(2)))),
+             fun(eq(b(1), ("a", c("Nat.succ"), b(2))), body=(
+                 "a", c("Nat.succ_ne_self"), b(3), ("a", c("Eq.trans", 1), NAT, ("a", c("Nat.succ"), b(3)), b(2), b(3),
+                                                   ("a", c("Eq.symm", 1), NAT, b(2), ("a", c("Nat.succ"), b(3)), b(0)), b(1))))),
+    "IFF": (fun(NAT, NAT, bind="p", body=("a", c("Iff"), true(at_least(add(b(3), b(1)), b(0))), true(at_least(add(b(4), b(1)), b(0))))),
+            fun(NAT, NAT, body=(
+                "a", c("Eq.ndrec", 0, 1), NAT, b(4),
+                fun(NAT, body=("a", c("Iff"), true(at_least(add(b(0), b(2)), b(1))), true(at_least(add(b(5), b(2)), b(1))))),
+                ("a", c("Iff.refl"), true(at_least(add(b(4), b(1)), b(0)))), b(3),
+                ("a", c("Eq.symm", 1), NAT, b(3), b(4), b(2))))),
+}
+
+
+def two_more(n):
+    return "a", c("Nat.succ"), ("a", c("Nat.succ"), n)
+
+
+# (n + 2 + a ≤ b) = true gives (m + a ≤ b) = true. By m = n it is about n alone, and n ≤ n + 2.
+LEMMAS["IF"] = (
+    fun(NAT, NAT, true(at_least(add(two_more(b(4)), b(1)), b(0))), bind="p", body=true(at_least(add(b(4), b(2)), b(1)))),
+    fun(NAT, NAT, true(at_least(add(two_more(b(4)), b(1)), b(0))), body=(
+        "a", c("Eq.ndrec", 0, 1), NAT, b(5), fun(NAT, body=true(at_least(add(b(0), b(3)), b(2)))),
+        ("a", c("Nat.ble_eq_true_of_le"), add(b(5), b(2)), b(1), (
+            "a", c("Nat.le_trans"), add(b(5), b(2)), add(two_more(b(5)), b(2)), b(1),
+            ("a", c("Nat.add_le_add_right"), b(5), two_more(b(5)),
+             ("a", c("Nat.le_succ_of_le"), b(5), ("a", c("Nat.succ"), b(5)), ("a", c("Nat.le_succ"), b(5))), b(2)),
+            ("a", c("Nat.le_of_ble_eq_true"), add(two_more(b(5)), b(2)), b(1), b(0)))),
+        b(4), ("a", c("Eq.symm", 1), NAT, b(4), b(5), b(3)))))
+
+# Two libraries. The upper one has each lemma from the lower one, under another name.
+LOW, TOP = Text(), Text()
+for claim, (type, value) in LEMMAS.items():
+    LOW.prove(f"Low.{claim}", fun(*ARGS, bind="p", body=type), fun(*ARGS, body=value))
+    TOP.prove(f"Top.{claim}", fun(*ARGS, bind="p", body=type), c(f"Low.{claim}"))
+TEXTS = LOW.data(), TOP.data()
+CHAIN = [cid(model_block(), DAG)]
+for text in TEXTS:
+    CHAIN.append(cid(library_block(CHAIN[-1], text_blocks(text)), DAG))
+LIBRARY = {None: None, "Low": CHAIN[1], "Top": CHAIN[2]}
+NEEDED = {None: (), "Low": TEXTS[:1], "Top": TEXTS}
+
+# The codes beside the contract, the one that the rule is about, and the contracts of each premise. A premise says
+# how large the last one of its contracts is. Nothing else could say that about a code that is not known.
+SHAPES = [(0, 0, ()), (0, 0, ((0,),)), (1, 0, ()), (1, 1, ((1,),)), (1, 1, ((0,), (1,))), (2, 1, ((1,),)),
+          (2, 2, ((0, 1), (2,))), (2, 1, ((0, 2, 1),))]
+
+
+def fact(contracts):
+    """The rule of a premise about these contracts."""
+    return fun(*[BYTES] * len(contracts), body=eq(size(b(0)), ("n", SIZES[contracts[-1]])))
+
+
+def table(term, codes, claim="PASS"):
+    return rule_table(term, [f"code:{i}" for i in range(codes)] + ["wallet:a", "wallet:b"][:VALUES[claim]])
+
+
+def certificate(claim, shape, library=None, test=None, rule=None, stated=True):
+    """A proof for this contract, by the lemma of the library or written out."""
+    codes, place, facts = shape
+    rule = rule or about(claim, place, codes)
+    test = (test or evaluator(claim, SIZES[place])) if VALUES[claim] else None
+    premises = [(contracts, fact(contracts)) for contracts in facts]
+    # The premise about the contract that the rule is about. For the contract of the proof the kernel can count.
+    known = next((i for i, contracts in enumerate(facts) if contracts[-1] == place), None)
+    given = refl(("n", SIZES[0])) if known is None else b(len(facts) - 1 - known)
+    subject = ("r",) if place == 0 else b(len(facts) + codes - place)
+    lemma = c(f"{library}.{claim}") if library else fun(*ARGS, body=LEMMAS[claim][1])
+    term = "a", lemma, ("n", SIZES[place]), size(subject), given
+    # The type of a premise in the proof is its rule for the contracts, as in the statement.
+    types = statement("PASS", rule, CODES[0], codes, 0, None, premises)
+    binders = []
+    for _ in range(codes + len(facts)):
+        _, type, types = types
+        binders.append(type)
+    term = fun(*binders, body=term)
+    if stated:
+        term = "a", fun(statement(claim, rule, CODES[0], codes, VALUES[claim], test, premises), body=b(0)), term
+    return term, test, [(contracts, property_cid(table(term, len(contracts) - 1))) for contracts, term in premises]
+
+
+def written(claim, shape, library=None, **more):
+    term, test, premises = certificate(claim, shape, library, **more)
+    return proof(term, CODES[0], claim, test, LIBRARY[library], premises)
+
+
+def leaves(facts, library=None):
+    """The proofs of the premises, as the nodes of a graph. A premise with codes of its own is proved for all codes, or
+    with a premise in turn."""
+    nodes, places = [], []
+    for contracts in facts:
+        code, last = CODES[contracts[0]], CODES[contracts[-1]]
+        lemma = c(f"{library}.PASS") if library else fun(*ARGS, body=b(0))
+        known = "a", lemma, ("n", len(last)), size(("r",)), refl(("n", len(last)))
+        if len(contracts) > 1:
+            # The size of the last contract is a premise of the premise.
+            nodes.append((table(sized(len(last)), 0), proof(known, last, library=LIBRARY[library]), contracts[-1:], ()))
+            more = len(contracts) - 1
+            below = [((more,), property_cid(table(sized(len(last)), 0)))]
+            data = proof(fun(*[BYTES] * more, ("a", sized(len(last)), b(0)), body=b(0)), code, premises=below)
+            nodes.append((table(fact(contracts), more), data, contracts, (len(nodes) - 1,)))
+        else:
+            nodes.append((table(fact(contracts), 0), proof(known, last, library=LIBRARY[library]), contracts, ()))
+        places.append(len(nodes) - 1)
+    return nodes, places
+
+
+def suite(desk):
+    cases = []
+    # 1. All combinations. The rows show that IF has no FAIL and says nothing about values that it does not cover.
+    for shape, claim, library in product(SHAPES, VALUES, LIBRARY):
+        codes, place, facts = shape
+        n = SIZES[place]
+        rows = [(0, n), (1, n), (0, n + 2), (5, n + 7), (2**256 - 1, 0)] if VALUES[claim] else [()]
+        answers = {"PASS": ["PASS"], "FAIL": ["FAIL"], "IFF": ["PASS", "FAIL", "PASS", "PASS", "FAIL"],
+                   "IF": ["UNCOVERED", "UNCOVERED", "PASS", "PASS", "UNCOVERED"]}[claim]
+        for below in {None, library and "Low"} if facts else {None}:
+            nodes, places = leaves(facts, below)
+            nodes.append((table(about(claim, place, codes), codes, claim), written(claim, shape, library), range(codes + 1), places))
+            cases.append((f"{claim} {shape} with {library} on {below}", answers, partial(
+                desk.graph, CODES[:codes + 1], nodes, rows, libraries=NEEDED[library])))
+    whole = len(cases)
+
+    # 2. The same proofs under every other claim, and with a rule or an evaluator that they are not about.
+    for shape, claim, other in product(SHAPES, VALUES, VALUES):
+        if claim == other or VALUES[claim] != VALUES[other]:
+            continue
+        codes, place, facts = shape
+        nodes, places = leaves(facts)
+        term, test, premises = certificate(claim, shape, stated=False)
+        nodes.append((table(about(claim, place, codes), codes, claim), proof(term, CODES[0], other, test, None, premises),
+                      range(codes + 1), places))
+        cases.append((f"{claim} as {other} {shape}", "kernel rejected proof", partial(desk.graph, CODES[:codes + 1], nodes)))
+    for claim, shape in product(("IFF", "IF"), (SHAPES[0], SHAPES[4])):
+        codes, place, facts = shape
+        nodes, places = leaves(facts)
+        rule = table(about(claim, place, codes), codes, claim)
+        swapped = fun(NAT, NAT, body=at_least(add(("n", SIZES[place]), b(0)), b(1)))
+        for name, test, reason in (
+                ("inputs in the other order", swapped, "kernel rejected proof"),
+                ("a test that is always true", fun(NAT, NAT, body=c("Bool.true")), "kernel rejected proof"),
+                ("the test of another size", evaluator(claim, SIZES[place], 1 if claim == "IFF" else -1), "kernel rejected proof"),
+                ("a test of one input", fun(NAT, body=c("Bool.true")), "kernel rejected evaluator"),
+                ("a number as a test", ("n", 1), "kernel rejected evaluator"),
+                ("a test that is a proposition", fun(NAT, NAT, body=c("True")), "kernel rejected evaluator"),
+                ("a test with a free variable", b(0), "kernel rejected evaluator")):
+            term, _, premises = certificate(claim, shape, stated=False)
+            node = rule, proof(term, CODES[0], claim, test, None, premises), range(codes + 1), places
+            cases.append((f"{claim} with {name}", reason, partial(desk.graph, CODES[:codes + 1], [*nodes, node], [(0, 0)])))
+        # A true theorem that is the other direction: where the rule holds, the test is true.
+        always, (term, _, premises) = fun(NAT, NAT, body=c("Bool.true")), certificate(claim, shape, stated=False)
+        binders, inner = [], term
+        while inner[0] == "l":
+            _, type, inner = inner
+            binders.append(type)
+        holds = "a", about(claim, place, codes), ("r",), *(b(len(facts) + codes + 1 - i) for i in range(codes)), b(1), b(0)
+        back = fun(*binders[:codes + len(facts)], NAT, NAT, holds, body=refl(c("Bool.true"), BOOL))
+        node = rule, proof(back, CODES[0], claim, always, None, premises), range(codes + 1), places
+        cases.append((f"{claim} by its other direction", "kernel rejected proof", partial(desk.graph, CODES[:codes + 1], [*nodes, node], [(0, 0)])))
+        data = written(claim, shape)
+        words = data.split(b"\n")[0].decode().split(" ")
+        for row in (60000, "x", "-1", "01", ""):
+            line = " ".join([*words[:5], str(row), *words[6:]])
+            cases.append((f"{claim} with the row {row!r} as its evaluator", "invalid evaluator" if row != "" else "",
+                          partial(desk.graph, CODES[:codes + 1], [*nodes, (rule, headed(data, line), range(codes + 1), places)], [(0, 0)])))
+
+    # An axiom that proves the statement, for each claim.
+    for claim in VALUES:
+        rule = about(claim, 0, 0)
+        term, test, _ = certificate(claim, SHAPES[0])
+        said = statement(claim, rule, CODES[0], 0, VALUES[claim], test)
+        data = proof(("a", c("sorryAx", 0), said, c("Bool.false")), CODES[0], claim, test)
+        cases.append((f"{claim} by sorryAx", "forbidden axiom sorryAx",
+                      partial(desk.graph, CODES[:1], [(table(rule, 0, claim), data, (0,), ())], [(0, 0)[:VALUES[claim]]])))
+
+    # 3. A graph of two premises, and everything that can be wrong with it.
+    shape = codes, place, facts = SHAPES[4]
+    nodes, places = leaves(facts)
+    root = table(about("PASS", place, codes), codes), written("PASS", shape), range(codes + 1), places
+    whole_graph = [*nodes, root]
+
+    def refused(name, reason, nodes=whole_graph, codes=CODES[:2], **more):
+        cases.append((name, reason, partial(desk.graph, codes, nodes, **more)))
+
+    refused("the graph itself", ["PASS"])
+    wrong = "premise subject mismatch"
+    refused("premises in the other order", wrong, [*nodes, (*root[:3], (1, 0))])
+    refused("the same premise twice", wrong, [*nodes, (*root[:3], (0, 0))][1:])
+    refused("a premise that was proved for another contract", "invalid proof header", [nodes[0], (*nodes[1][:2], (0,), ()), root])
+    single, below = leaves(((1,),))
+    moved = written("PASS", SHAPES[5]).replace(b" 1:", b" 2:", 1)
+    refused("a premise about another contract than its proof", wrong,
+            [*single, (table(about("PASS", 1, 2), 2), moved, (0, 1, 2), below)], CODES)
+    refused("a premise that is missing", "wrong number of premises", [nodes[0], (*root[:3], (0,))])
+    refused("a premise too many", "wrong number of premises", [*nodes, (*root[:3], (0, 1, 1))])
+    # The program compares the CID of a premise with its rule. For the checker the rule itself is in the statement.
+    other = table(sized(9), 0), proof(refl(("n", 9)), CODES[1]), (1,), ()
+    refused("a premise with a false proof", "kernel rejected proof", [nodes[0], other, root])
+    trivial = table(fun(BYTES, body=c("True")), 0), proof(c("True.intro"), CODES[1]), (1,), ()
+    refused("another rule as the premise", "kernel rejected proof", [nodes[0], trivial, root])
+    # A premise is a fact. So its own proof says without conditions that its rule holds.
+    fact_needed = "a premise needs a proof with the claim PASS"
+    denied = table(sized(4), 0), proof(("a", fun(*ARGS, body=LEMMAS["FAIL"][1]), ("n", 3), size(("r",)), refl(("n", 3))),
+                                                   CODES[1], "FAIL"), (1,), ()
+    refused("a premise that is refuted", fact_needed, [nodes[0], denied, root])
+    for claim in ("IFF", "IF"):
+        open_rule = table(about(claim, 0, 0), 0, claim), written(claim, SHAPES[0]), (0,), ()
+        refused(f"a premise with the claim {claim}", fact_needed, [open_rule, nodes[1], root])
+    # Two contracts of one premise that change places.
+    pair = codes_, place_, facts_ = SHAPES[7]
+    turned, below = leaves(facts_)
+    turned.append((table(about("PASS", place_, codes_), codes_), written("PASS", pair), range(3), below))
+    refused("a premise about three contracts", ["PASS"], turned, CODES)
+    turned = [*turned[:1], (*turned[1][:2], (0, 1, 2), (0,)), turned[2]]
+    refused("its contracts in another order", wrong, turned, CODES)
+
+    # The table of a graph.
+    for name, text, reason in (
+            ("nothing", "", ""), ("no end", "0 -\n1 -\n0,1 0,1", ""), ("an empty row", "0 -\n\n1 -\n0,1 0,1\n", ""),
+            ("itself as a premise", "0 -\n1 -\n0,1 0,2\n", "out-of-range index"),
+            ("a later proof as a premise", "0 -\n1 2\n0,1 0,1\n", "out-of-range index"),
+            ("a proof that nothing uses", "0 -\n1 -\n0,1 0\n", "unreachable graph node"),
+            ("a contract that is not there", "0 -\n2 -\n0,1 0,1\n", ""), ("no contract", "0 -\n- -\n0,1 0,1\n", ""),
+            ("contracts of the last proof in another order", "0 -\n1 -\n1,0 0,1\n", "expected all subjects at the root"),
+            ("a contract twice", "0 -\n1 -\n0,0 0,1\n", "repeated index"), ("a leading zero", "0 -\n01 -\n0,1 0,1\n", "invalid index"),
+            ("two spaces", "0 -\n1  -\n0,1 0,1\n", "invalid graph row"), ("three words", "0 -\n1 - -\n0,1 0,1\n", "invalid graph row"),
+            ("nine premises", "0 -\n1 -\n0,1 0,1,0,1,0,1,0,1,0\n", ""),
+            ("too many proofs", "0 -\n" * 33, "too many graph nodes")):
+        refused(f"a graph with {name}", reason, graph=text)
+    refused("a contract too many for the rule", "wrong number of subject codes", [*nodes, (*root[:2], (0, 1, 2), places)], CODES)
+    refused("a contract too few for a rule", "wrong number of subject codes", [(root[0], root[1], (0,), ())], CODES[:1])
+    refused("the proof of another contract", "invalid proof header", codes=(CODES[0], CODES[2]))
+    deep = [(table(sized(3), 0), proof(refl(("n", 3)), CODES[1]), (0,), ())]
+    again = proof(fun(("a", sized(3), ("r",)), body=b(0)), CODES[1], premises=[((0,), property_cid(table(sized(3), 0)))])
+    chain = deep + [(deep[0][0], again, (0,), (i,)) for i in range(31)]
+    refused("32 proofs in one line", ["PASS"], chain, CODES[1:2])
+    refused("33 proofs in one line", "too many graph nodes", [*chain, (deep[0][0], again, (0,), (31,))], CODES[1:2])
+    eight = [((0,), property_cid(table(sized(3), 0)))] * 8
+    many = fun(*[("a", sized(3), ("r",))] * 8, body=b(3))
+    refused("eight premises", ["PASS"], [*deep, (deep[0][0], proof(many, CODES[1], premises=eight), (0,), (0,) * 8)], CODES[1:2])
+    nine = proof(fun(*[("a", sized(3), ("r",))] * 9, body=b(3)), CODES[1], premises=eight + eight[:1])
+    refused("nine premises", "", [*deep, (deep[0][0], nine, (0,), (0,) * 9)], CODES[1:2])
+
+    # The contracts of a premise in the first line of a proof.
+    key = property_cid(table(sized(3), 0))
+    for words in ("2", "1,1", "01", "", "-", "1,", "0,1,2"):
+        head = proof_head(CODES[0], "PASS", premises=[((0,), property_cid(nodes[0][0]))]) + f" {words}:{key}"
+        refused(f"a premise about {words!r}", "", [*nodes, (root[0], headed(root[1], head), *root[2:])])
+    head = proof_head(CODES[0], "PASS", premises=[((0,), property_cid(nodes[0][0])), ((0, 1), key)])
+    refused("a premise about a contract too many", wrong, [*nodes, (root[0], headed(root[1], head), *root[2:])])
+
+    # An author checks a proof without the proofs of its premises. Then the claim has no conditions but these.
+    def alone(claim, shape, data=None, facts=None):
+        codes, place, premises = shape
+        rules = [table(fact(contracts), len(contracts) - 1) for contracts in premises] if facts is None else facts
+        done = desk.tool(["validate", *map(desk.file, [table(about(claim, place, codes), codes, claim), CODES[0].hex(),
+                                                       data or written(claim, shape), *rules])])
+        assert (done.returncode == 0) == (done.stdout != ""), done
+        return [done.stdout.strip()] if done.returncode == 0 else done.stderr
+
+    for shape_, claim in product(SHAPES, VALUES):
+        cases.append((f"{claim} {shape_} without its premises", [claim], partial(alone, claim, shape_)))
+    three, four = table(sized(3), 0), table(sized(4), 0)
+    for name, reason, data, rules in (
+            ("a premise with other codes", "premise code count mismatch", headed(root[1], head), None),
+            ("no rule of its premises", "", None, []), ("a rule too many", "", None, [table(sized(2), 0), three, three]),
+            ("another rule for a premise", "kernel rejected proof", None, [table(sized(2), 0), four]),
+            ("a premise with values", "premises cannot have scalar inputs", None, [table(sized(2), 0), table(about("IFF", 0, 0), 0, "IFF")])):
+        cases.append((f"a proof alone with {name}", reason, partial(alone, "PASS", shape, data, rules)))
+
+    # 4. Libraries of a graph. A proof has what the library that it names has, and nothing of another one.
+    upper = table(about("PASS", 1, 1), 1), written("PASS", SHAPES[3], "Top"), (0, 1), (0,)
+    plain = leaves(((1,),))[0]
+    refused("a proof with the upper library", ["PASS"], [*plain, upper], libraries=TEXTS)
+    borrowed = headed(written("PASS", SHAPES[0], "Low"), proof_head(CODES[0], "PASS"))
+    for name, data, own in (("no library", borrowed, None), ("the lower library", headed(
+            written("PASS", SHAPES[0], "Top"), proof_head(CODES[0], "PASS", library=LIBRARY["Low"])), "Low")):
+        lemma = {"no library": "Low.PASS", "the lower library": "Top.PASS"}[name]
+        reason = f"The proof uses {lemma}, which is not in the model, in the library that the proof names or in the rule"
+        rule = table(about("PASS", 0, 0), 0)
+        # Another proof of the graph names the upper library, so it is loaded.
+        link = (table(about("PASS", 1, 1), 1), written("PASS", (1, 1, ((0,), (1,))), "Top"), (0, 1), (0, 1))
+        refused(f"a lemma of a library by a proof that names {name}", reason, [(rule, data, (0,), ()), *plain, link], libraries=TEXTS)
+    refused("a library that no proof names", "No proof names the", [*nodes, root], libraries=TEXTS[:1])
+    refused("an upper library that no proof names", "No proof names the",
+            [*plain, (upper[0], written("PASS", SHAPES[3], "Low"), *upper[2:])], libraries=TEXTS)
+    missing = "which this check does not have"
+    refused("a library that is not there", "", [*plain, upper], libraries=TEXTS[:1])
+    refused("no library where one is named", missing, [*plain, upper])
+    # The statements are fixed before a library is read. So no rule can use what only a library declares.
+    lifted = table(fun(BYTES, body=("a", fun(LEMMA, body=c("True")), c("Low.PASS"))), 0)
+    refused("a rule with a name of a library", "The rule uses Low.PASS, but neither its model nor Init and Std of its Lean declare it",
+            [(lifted, proof(c("True.intro"), CODES[0], library=LIBRARY["Low"]), (0,), ())], CODES[:1], libraries=TEXTS[:1])
+
+    # 5. Many rows of values. What one row has as its answer changes no other row.
+    both = [(table(about("IFF", 0, 0), 0, "IFF"), written("IFF", SHAPES[0]), (0,), ())]
+    some = [(both[0][0], written("IF", SHAPES[0]), (0,), ())]
+
+    def rows(name, answers, node, rows, **more):
+        refused(name, answers, node, CODES[:1], rows=rows, **more)
+
+    rows("100 rows", ["PASS", "FAIL"] * 50, both, [(i, i + 2 - i % 2) for i in range(100)])
+    rows("101 rows", "too many input sets", both, [(0, 2)] * 101)
+    broken = {"too large": f"0 {2**256}", "too long": f"0 {'1' * 79}", "a leading zero": "0 02", "a sign": "0 -1", "hex": "0 0x2",
+              "one value": "2", "three values": "0 2 2", "no value": "", "two spaces": "0  2", "a word": "0 two"}
+    rows("broken rows between others", ["PASS", *["UNKNOWN"] * len(broken), "FAIL"], both, [()] * (len(broken) + 2),
+         values="\n".join(["0 2", *broken.values(), "0 1"]) + "\n")
+    rows("broken rows of a one-way proof", ["PASS", "UNKNOWN", "UNCOVERED"], some, [()] * 3, values="0 4\n0 x\n0 3\n")
+    rows("the largest value", ["PASS", "FAIL"], both, [(0, 2**256 - 1), (2**256 - 1, 2**256 - 1)])
+    rows("no row", "", both, [()], values="")
+    # An evaluator that is a loop. The kernel gives up on the row that takes too long, and on no other one.
+    loop = fun(NAT, NAT, body=("a", c("Nat.rec", 1), fun(NAT, body=BOOL), c("Bool.true"), fun(NAT, BOOL, body=("a", c("Bool.not"), ("a", c("Bool.not"), b(0)))), b(1)))
+    always = table(fun(BYTES, NAT, NAT, body=c("True")), 0, "IF")
+    test = "a", loop, b(1), b(0)
+    data = proof(fun(NAT, NAT, true(test), body=c("True.intro")), CODES[0], "IF", loop)
+    rows("a row that the kernel does not finish", ["PASS", "UNKNOWN", "PASS"], [(always, data, (0,), ())], [(3, 0), (10**9, 0), (0, 0)])
+    # An evaluator that no value makes true or false, because it asks an axiom.
+    stuck = fun(NAT, NAT, body=("a", c("Decidable.decide"), c("True"), ("a", c("Classical.propDecidable"), c("True"))))
+    data = proof(fun(NAT, NAT, true(("a", stuck, b(1), b(0))), body=c("True.intro")), CODES[0], "IF", stuck)
+    rows("an evaluator without an answer", ["UNKNOWN", "UNKNOWN"], [(always, data, (0,), ())], [(0, 0), (1, 1)])
+
+    count = desk.expect(cases)
+    return f"{whole} combinations of claim, premises and library hold, and {count - whole} other graphs had the right answer"
+
+
+LEMMA = fun(*ARGS, bind="p", body=LEMMAS["PASS"][0])
+main(suite)

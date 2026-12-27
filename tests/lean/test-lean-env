@@ -1,5 +1,5 @@
 #!/bin/sh
-# Exercise the read-only inspector and trusted local Lean command without IPFS.
+# Exercise the read-only inspector and the command for trusted local Lean files, without IPFS.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 ethotype=${ETHOTYPE:-$root/target/release/ethotype}
@@ -10,50 +10,58 @@ export LEAN_PATH="$work/ignored"
 # ethotype show reads notices about the model of a rule. No test asks a real domain for them.
 export ETHOTYPE_NOTICES=none
 mkdir ignored
-printf 'invalid' > ignored/Bytecode.olean
-printf 'invalid' > ignored/ExitModel.olean
-cat > Review.lean <<'LEAN'
-import ExitModel
-#print Exit.ExitWithin
-#check Demo.Code.read
-example : (Demo.Code.mk 1 0).size = 1 := rfl
+printf 'invalid' > ignored/Exit.olean
+printf 'invalid' > ignored/Predicate.olean
+# Without a project there is what every Lean has. In a project there is its model too.
+cat > Plain.lean <<'LEAN'
+example : (ByteArray.mk #[0x60, 0xf4]).size = 2 := rfl
+#check ByteArray.size
 LEAN
-"$ethotype" env lean Review.lean > review
+"$ethotype" env lean Plain.lean > review
+grep -q 'ByteArray.size' review
+mkdir project
+cp "$root/examples/wallet-rules/Exit.lean" project/
+printf 'model = "Exit.lean"\n[properties]\nrule = "Rule.lean"\n' > project/ethotype.toml
+cat > project/Review.lean <<'LEAN'
+import Exit
+#print Exit.ExitWithin
+#check Exit.Policy
+LEAN
+(cd project && "$ethotype" env lean Review.lean) > review
 grep -q 'def Exit.ExitWithin' review
-grep -q 'Demo.Code.read' review
-[ ! -e Bytecode.olean ]
-[ ! -e ExitModel.olean ]
-[ ! -e Review.olean ]
-printf 'import Bytecode\n#check UnknownDeclaration\n' > Broken.lean
+grep -q 'Exit.Policy' review
+[ -z "$(find . -name '*.olean' -not -path './ignored/*')" ]
+printf 'import Exit\n#check UnknownDeclaration\n' > project/Broken.lean
 # Lean ends with 1 for an error. Here 1 stands for FAIL, so the command ends with 2.
 status=0
-"$ethotype" env lean Broken.lean > diagnostic 2>&1 || status=$?
+(cd project && "$ethotype" env lean Broken.lean) > diagnostic 2>&1 || status=$?
 [ "$status" = 2 ]
 grep -q 'UnknownDeclaration' diagnostic
 
 # Print definitions of a published rule and of a new one, each in the model of the rule.
-python3 -IB - "$root/tests/integration" "$root/examples/quickstart/RightToExit.expr" <<'PY'
+python3 -IB - "$root/tests/integration" "$root/examples/quickstart" <<'PY'
 from pathlib import Path
 import sys
 sys.path.insert(0, sys.argv[1])
-from formats import save_copy
-save_copy(Path("exit"), "exit", Path(sys.argv[2]).read_bytes())
-save_copy(Path("bytes"), "bytes", b"predicate-v1\nc Demo.Code\nc True\nl 0 1\n")
+from formats import rule_table, save_copy
+example = Path(sys.argv[2])
+save_copy(Path("exit"), "exit", (example / "RightToExit.expr").read_bytes(), [(example / "Exit.zlib").read_bytes()])
+save_copy(Path("bytes"), "bytes", rule_table(("l", ("c", "ByteArray"), ("c", "True"))))
 PY
 export XDG_CACHE_HOME="$work/cache"
 show() (cd "$1" && "$ethotype" show "$1" --print "$2")
 show exit Exit.ExitWithin > shown
 for text in 'Exit.Policy code 172800#256' 'def Exit.ExitWithin' '∀ (s : Exit.State)'; do grep -qF "$text" shown; done
-show bytes Demo.Code.read | grep -q 'def Demo.Code.read'
+show bytes ByteArray.size | grep -q 'def ByteArray.size'
 refuse() {
     if show "$1" "$2" > shown 2> diagnostic; then exit 1; fi
     grep -q "$3" diagnostic
     ! grep -q '^def' shown
 }
-refuse bytes Exit.ExitWithin 'not a definition'
-refuse exit "$(printf 'Exit.Policy\n#eval IO.println 1')" 'Expected a model definition'
-printf 'predicate-v1\nc True\n' > bad.expr
-if "$ethotype" lean-check inspect bad.expr Demo.Code.read > shown; then exit 1; fi
+refuse bytes Exit.ExitWithin 'neither a definition nor a type'
+refuse exit "$(printf 'Exit.Policy\n#eval IO.println 1')" 'Expected the name of a definition'
+printf 'pcc-rule-v1\nc True\n' > bad.expr
+if "$ethotype" lean-check inspect bad.expr ByteArray.size > shown; then exit 1; fi
 [ ! -s shown ]
 
 # `show` repeats a rule in full only if the usual notation leaves out something that changes its meaning.
@@ -69,30 +77,27 @@ odd = "Odd.lean"
 printed = "Printed.lean"
 TOML
 cat > Own.lean <<'LEAN'
-import Bytecode
 namespace Own
 structure Size where
   bytes : Nat
 instance : LT Size := ⟨fun a b => b.bytes < a.bytes⟩
 instance (a b : Size) : Decidable (a < b) := Nat.decLt b.bytes a.bytes
 def holds (p : Prop) (d : Decidable p) : Prop := d.decide = true
--- A rule may only use what its model uses.
-def other (a b : Size) : Decidable (a < b) := decidable_of_iff (a < b) Iff.rfl
 end Own
 LEAN
 cat > Plain.lean <<'LEAN'
 import Own
-def Plain (code : Demo.Code) : Prop :=
-  (if code.size = 1 ∧ ¬ (code.read 0 1 = 2) then code.size + 1 else 0) = 2 ∧ decide (code.size ≤ 4) = true
+def Plain (code : ByteArray) : Prop :=
+  (if code.size = 1 ∧ ¬ (code.data.size = 2) then code.size + 1 else 0) = 2 ∧ decide (code.size ≤ 4) = true
 LEAN
 cat > Odd.lean <<'LEAN'
 import Own
-def Odd (code : Demo.Code) : Prop := Own.Size.mk code.size < Own.Size.mk 4
+def Odd (code : ByteArray) : Prop := Own.Size.mk code.size < Own.Size.mk 4
 LEAN
 # A proof of decidability that the notation prints can show the other < to the reader.
 cat > Printed.lean <<'LEAN'
 import Own
-def Printed (code : Demo.Code) : Prop :=
+def Printed (code : ByteArray) : Prop :=
   Own.holds (4 < code.size) (decidable_of_iff (Own.Size.mk code.size < Own.Size.mk 4) Iff.rfl)
 LEAN
 "$ethotype" show plain > plain 2> diagnostic

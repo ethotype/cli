@@ -10,7 +10,7 @@ import tempfile
 from formats import ROOT, cid, save_copy
 from local import ETHOTYPE
 
-PROPERTY = "bafyreihn6pygvmsokc3ichamy6bw4lxsj5ze6oe7o5v4k6pucovinhfw6q"
+PROPERTY = "bafyreifilrapaqri6nptdchanu2igjanrax3tpmpjmrbeaudpgkvpge44y"
 EXAMPLE = ROOT / "examples/quickstart"
 CASES = (
     ("ImmediateExit", "PASS", "The owner can switch in one call."),
@@ -22,8 +22,9 @@ def run(work):
     print("Can the owner switch implementations within 48 hours without the vendor?")
     print(f"Property {PROPERTY}")
     copy = work / "right-to-exit"
-    if save_copy(copy, "right-to-exit", (EXAMPLE / "RightToExit.expr").read_bytes()) != PROPERTY:
-        sys.exit("The rule in RightToExit.expr has another CID.")
+    rule, model = (EXAMPLE / "RightToExit.expr").read_bytes(), (EXAMPLE / "Exit.zlib").read_bytes()
+    if save_copy(copy, "right-to-exit", rule, [model]) != PROPERTY:
+        sys.exit("The rule in RightToExit.expr on the model in Exit.zlib has another CID.")
     # Do not list this copy in ethotype list later, and ask no domain for notices about the model.
     env = dict(os.environ, XDG_CACHE_HOME=str(work / "cache"), ETHOTYPE_NOTICES="none")
     for name, expected, explanation in CASES:

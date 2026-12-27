@@ -2,8 +2,9 @@
 import os
 
 from chain import rpc
-from e2e import controller_proof, publish_rule
+from e2e import controller_proof, exit_model, publish_rule
 from flow import PUBLISHER, expect_proof, fetch, cli, runtime_digest, scenario
+from formats import ROOT, unpack
 
 
 def run_flow():
@@ -35,12 +36,13 @@ echo "_dnslink.pcc.example.org. TXT \\"dnslink=/ipfs/$TEST_RECORD\\""
         for clause in ("Exit.ExitWithin", "Exit.NoOutsiderWrites", "Exit.PreservesTime"):
             assert clause in shown
         assert fetch(lab.client, lab.reader, ref) == fetch(lab.client, lab.reader, original)
-        assert len(fetch(lab.client, lab.reader, "--definitions", ref)) == 1314456
+        assert fetch(lab.client, lab.reader, "--definitions", ref) == unpack((ROOT / "examples/quickstart/Exit.zlib").read_bytes())
         assert original in lab.wallet("add", ref)
         assert fetch(lab.client, lab.reader, "exit") == fetch(lab.client, lab.reader, ref)
         assert not lab.wallet("outdated")
         assert original in lab.wallet("list")
         runtime = lab.build / "DelayedExit.hex"
+        exit_model(lab.developer["HOME"])
         proof = cli(lab.developer, PUBLISHER, "publish", "proof", ref, runtime,
                     "--lean", controller_proof(lab.build, "DelayedExit"))
         block = rpc(lab.url, "eth_blockNumber")

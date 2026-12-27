@@ -1,6 +1,8 @@
 """Run three isolated Kubo nodes and a local Ethereum chain. No public publication."""
 import argparse
 from pathlib import Path
+import re
+import shutil
 import tempfile
 import zlib
 
@@ -8,6 +10,12 @@ from chain import CONTROLLERS, rpc
 from flow import PUBLISHER, expect_proof, fetch, cli, received, runtime_digest, scenario, size
 from formats import ROOT
 from local import run
+
+
+def exit_model(home, properties=""):
+    """A project on the model of the exit rules, for whoever writes a rule or proves one."""
+    shutil.copy(ROOT / "examples/wallet-rules/Exit.lean", home)
+    (Path(home) / "ethotype.toml").write_text(f'model = "Exit.lean"\n{properties}')
 
 
 def publish_rule(community, hours="48", domain=None):
@@ -19,7 +27,7 @@ def publish_rule(community, hours="48", domain=None):
         author = dict(community, HOME=tmp)
         offline = author.copy()
         del offline["IPFS_PATH"]
-        (Path(tmp) / "ethotype.toml").write_text('[properties]\nexit = "RightToExit.lean"\n')
+        exit_model(tmp, '[properties]\nexit = "RightToExit.lean"\n')
         (Path(tmp) / "RightToExit.lean").write_text(source, encoding="utf-8")
         reviewed = cli(offline, PUBLISHER, "build")
         prop = cli(offline, PUBLISHER, "id", "exit")
@@ -32,13 +40,13 @@ def publish_rule(community, hours="48", domain=None):
 
 def controller_proof(build, name, hours="48"):
     """Specialize the developer's local lemmas for the selected demo contract."""
-    text = (ROOT / "tests/contracts/Exit.lean").read_text(encoding="utf-8").replace("import ExitModel", "import Target")
+    text = (ROOT / "tests/contracts/Controllers.lean").read_text(encoding="utf-8").replace("import Exit\n", "import Target\n")
     # The exporter compiles one standalone source. Embed the freshly built
     # runtimes so the lemmas reduce against the same instructions Anvil runs.
-    for contract in CONTROLLERS:
+    for contract, value in CONTROLLERS.items():
         code = bytes.fromhex((build / f"{contract}.hex").read_text())
-        literal = f"Demo.Code.mk {len(code)} {int.from_bytes(code, 'big')}"
-        text = text.replace(f'runtime% "runtime/{contract}.hex"', literal)
+        text, count = re.subn(rf"(?m)^(def {value} : ByteArray := ).*$", rf"\g<1>⟨#{list(code)}⟩", text)
+        assert count == 1, value
     deadline = f"(BitVec.ofNat 256 {int(hours) * 3600})"
     negative, proof = {
         "ImmediateExit": (False, f"Exit.immediate_pass {deadline}"),
@@ -70,6 +78,7 @@ def exercise(hours):
             raise RuntimeError("expected missing evidence for the known runtime")
 
         published = {}
+        exit_model(lab.developer["HOME"])
         for name in CONTROLLERS:
             source = controller_proof(lab.build, name, hours)
             cid = cli(lab.developer, PUBLISHER, "publish", "proof", prop, lab.build / f"{name}.hex",

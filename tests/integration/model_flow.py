@@ -7,7 +7,7 @@ import zlib
 
 from chain import rpc
 from flow import PUBLISHER, cli, expect_proof, fetch, received, runtime_digest, scenario
-from formats import DAG, ROOT, cid, large_blocks, large_model_block, library_block, property_block, property_cid
+from formats import DAG, ROOT, cid, library_block, model_block, property_cid, text_blocks
 from local import put
 
 EXAMPLE = ROOT / "examples/own-model"
@@ -15,19 +15,21 @@ EXAMPLE = ROOT / "examples/own-model"
 LEMMAS = """import Opcodes
 namespace Lemmas
 
-def clean (i : Opcodes.Instruction) : Bool := i.opcode != 0xf4 && i.opcode != 0xf2
+/-- What Lean computes in one go over the list of all opcodes. -/
+def clean (opcodes : List Nat) : Bool :=
+  opcodes.head? != some 0xef && opcodes.all fun opcode => opcode != 0xf4 && opcode != 0xf2
 
-theorem own (code : Demo.Code) (first : code.read 0 1 ≠ 0xef) (rest : (Opcodes.instructions code).all clean = true) :
-    code.read 0 1 ≠ 0xef ∧ ∀ i ∈ Opcodes.instructions code, i.opcode ≠ 0xf4 ∧ i.opcode ≠ 0xf2 := by
-  refine ⟨first, fun i found => ?_⟩
-  have := List.all_eq_true.mp rest i found
-  simpa [clean] using this
+theorem own (code : ByteArray) (h : clean (Opcodes.instructions code) = true) :
+    (Opcodes.instructions code).head? ≠ some 0xef ∧
+    0xf4 ∉ Opcodes.instructions code ∧ 0xf2 ∉ Opcodes.instructions code := by
+  simp only [clean, Bool.and_eq_true, bne_iff_ne, List.all_eq_true] at h
+  exact ⟨h.1, fun found => (h.2 _ found).1 rfl, fun found => (h.2 _ found).2 rfl⟩
 
 end Lemmas
 """
 NAMED = """import Target
 import Lemmas
-theorem certificate : Target.property Target.runtime := Lemmas.own _ (by decide +kernel) (by decide +kernel)
+theorem certificate : Target.property Target.runtime := Lemmas.own _ (by decide +kernel)
 """
 
 
@@ -96,53 +98,32 @@ def run_flow():
         offline = dict(lab.client, HOME=str(saved), IPFS_PATH=str(saved / "none"), ETHOTYPE_INDEXES="disabled",
                        ELAN_HOME=lab.client.get("ELAN_HOME", os.path.expanduser("~/.elan")))
         del offline["ETH_RPC_URL"]
-        result = cli(offline, lab.reader, "check", "own-code-only", "--runtime", "code.hex", "--proof", "proof.pcc",
+        result = cli(offline, lab.reader, "check", "own-code-only", "code.hex", "--proof", "proof.pcc",
                      status=int(verdict == "FAIL"))
         expect_proof(result, verdict, None, key, runtime_digest(runtime))
         print("Offline", result)
-        in_parts(lab, developer / "Simple.hex")
+        with_library(lab, prop, developer / "Simple.hex")
 
 
-def in_parts(lab, runtime):
-    """The same definitions as a model in several parts, which leaves out Lean's own library.
-
-    No command publishes such a model yet, so its blocks go to the author's node one by one. The wallet has
-    only the CID of the rule and fetches everything else.
+def with_library(lab, prop, runtime):
+    """A proof can name a library of theorems. The developer pins its blocks beside the proof, and the wallet
+    fetches them because the proof names them. No command publishes a library, so the blocks go to the node one by one.
     """
-    folder = lab.work / "parts"
+    folder = lab.work / "library"
     folder.mkdir()
-    for name in ("Opcodes.lean", "OwnCodeOnly.lean", "Proof.lean"):
-        shutil.copy(EXAMPLE / name, folder)
-    author = dict(lab.community, HOME=str(folder))
-    model = ("lean-export", "--large", "Opcodes.lean", "definitions.ndjson")
-    cli(author, PUBLISHER, "lean-export", "--define-large", "Opcodes.lean", "definitions.ndjson", quiet=True)
-    cli(author, PUBLISHER, *model, "--author", "OwnCodeOnly.lean", "rule.expr", quiet=True)
-    cli(author, PUBLISHER, *model, "rule.expr", runtime, "Proof.lean", "proof.pcc", quiet=True)
-    table, blocks = (folder / "rule.expr").read_bytes(), large_blocks((folder / "definitions.ndjson").read_bytes())
-    listed = large_model_block(blocks)
-    for block in (*blocks, table):
-        put(lab.community, block)
-    put(lab.community, listed, "dag-cbor")
-    prop = put(lab.community, property_block(table, listed), "dag-cbor")
-    assert prop == property_cid(table, listed), prop
-    proof = Path(lab.client["HOME"]) / "parts.pcc"
-    proof.write_bytes(zlib.compress((folder / "proof.pcc").read_bytes(), 9))
-    before = received(lab.client)
-    result = lab.wallet("check", prop, "--runtime", runtime, "--proof", proof)
-    expect_proof(result, "PASS", None, cid(proof.read_bytes()), runtime_digest(runtime))
-    assert received(lab.client) > before
-    shown = lab.wallet("show", prop)
-    assert "Opcodes." in shown and prop in shown, shown
-    print(f"In {len(blocks)} part: {result}")
-
-    # A proof can name a library of theorems. The developer pins its blocks beside the proof, and the wallet
-    # fetches them because the proof names them.
+    shutil.copy(EXAMPLE / "Opcodes.lean", folder)
     (folder / "Lemmas.lean").write_text(LEMMAS)
     (folder / "Named.lean").write_text(NAMED)
+    author = dict(lab.developer, HOME=str(folder))
+    (folder / "rule.expr").write_bytes(fetch(lab.developer, PUBLISHER, "--predicate", prop))
+    model = ("lean-export", "--model", "Opcodes.lean", "definitions.ndjson")
+    cli(author, PUBLISHER, "lean-export", "--define", "Opcodes.lean", "definitions.ndjson", quiet=True)
     cli(author, PUBLISHER, *model, "--define-library", "Lemmas.lean", "lemmas.ndjson", "Lemmas.own", quiet=True)
     cli(author, PUBLISHER, *model, "--library", "Lemmas.lean", "lemmas.ndjson", "rule.expr", runtime, "Named.lean",
         "named.pcc", quiet=True)
-    parts = large_blocks((folder / "lemmas.ndjson").read_bytes())
+    listed = model_block(text_blocks((folder / "definitions.ndjson").read_bytes()))
+    assert property_cid((folder / "rule.expr").read_bytes(), listed) == prop
+    parts = text_blocks((folder / "lemmas.ndjson").read_bytes())
     library = library_block(cid(listed, DAG), parts)
     named = (folder / "named.pcc").read_bytes()
     assert named.split(b"\n")[0].split(b" ")[4].decode() == cid(library, DAG) and b"\nc Lemmas.own\n" in named
@@ -151,7 +132,7 @@ def in_parts(lab, runtime):
     put(lab.developer, library, "dag-cbor")
     key = put(lab.developer, zlib.compress(named, 9))
     before = received(lab.client)
-    result = lab.wallet("check", prop, "--runtime", runtime, "--proof", key)
+    result = lab.wallet("check", prop, runtime, "--proof", key)
     expect_proof(result, "PASS", None, key, runtime_digest(runtime))
     assert received(lab.client) >= before + len(library) + sum(map(len, parts))
     print(f"With a library in {len(parts)} part: {result}")

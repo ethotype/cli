@@ -219,6 +219,7 @@ impl Request<'_> {
         need!(runtime.is_file(), "Expected runtime hex in a regular file at {}", runtime.display());
         need!(identity::property_id(rule)? == prop, "Property differs from the selected CID");
         let (paths, scalars) = inputs::split(&inputs::names(rule)?);
+        lean::provable(rule)?;
         need!(paths.is_empty(), "Code inputs require ethotype publish proof with --using INDEX:PROPERTY ...");
         read_runtime(runtime)?;
         let (code, block) = self.compile(label, &scalars, prover)?;

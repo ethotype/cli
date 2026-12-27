@@ -185,7 +185,7 @@ For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. etho
         "Comma-separated list of up to 32 proof index CIDs or IPNS names. \
          Searched before the indexes named by the catalog in use. Without it, Ethotype also searches the \
          indexes of every catalog it has read. No index comes with Ethotype, so a check that knows none \
-         answers UNKNOWN. Include indexes for linked proofs. \
+         answers UNKNOWN. Include the indexes that hold the proofs of premises. \
          A reader can always supply a specific top-level proof with --proof.",
     );
     page.paragraph(
@@ -252,7 +252,7 @@ For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. etho
     );
     page.paragraph(
         "~/.cache/ethotype-lean",
-        "Compiled installed modules, and each model in several parts and each library that the kernel has \
+        "The compiled modules of the checker, and each model and each library that the kernel has \
          checked. Proofs and verdicts are checked on each run. A kept model or library goes when no check \
          has used it for 30 days, and the ones used longest ago go when all take more than 4 GB. Delete the \
          folder to get all of its space back.",

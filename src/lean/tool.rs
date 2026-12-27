@@ -6,6 +6,7 @@ use super::{
     runtime::read_bytes,
 };
 use crate::{
+    composition::Header,
     content::{Codec, valid},
     display,
     error::{Error, Result},
@@ -114,6 +115,11 @@ fn check(mut args: &[String]) -> Result<i32> {
         }
         ["validate", path, code, proof, ref premises @ ..] if premises.len() <= limits::PREMISES => {
             let folder = single([path, code, proof], &[])?;
+            let named = Header::read(&read(proof, limits::PROOF)?, &read_bytes(Path::new(code))?)?.premises.len();
+            need!(
+                premises.len() == named,
+                "This proof has {named} premises. Name the rule of each one, in their order"
+            );
             for (at, premise) in premises.iter().enumerate() {
                 folder.premise(at, &rule(premise)?)?;
             }
@@ -136,7 +142,7 @@ fn check(mut args: &[String]) -> Result<i32> {
     need!(!verify || answer != "UNKNOWN", "This proof has no answer for these values");
     sys::out(&format!("{answer}\n"))?;
     Ok(match words[0] {
-        "verify" | "validate" => i32::from(answer == "FAIL"),
+        "verify" => i32::from(answer == "FAIL"),
         "check" => verifier::status(answer.lines().map(verifier::verdict)),
         _ => 0,
     })

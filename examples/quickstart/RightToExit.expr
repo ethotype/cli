@@ -1,5 +1,5 @@
-predicate-v1
-c Demo.Code
+pcc-rule-v1
+c ByteArray
 c Exit.Policy
 b 0
 a 1 2

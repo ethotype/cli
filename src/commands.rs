@@ -191,7 +191,10 @@ pub static COMMANDS: [Command; 20] = [
                 A domain or catalog CID alone lists its rules. Definitions is the CID of the \
                 model of the rule. A line that starts with Notice is what a publisher says \
                 against this model. See ethotype help check.",
-        args: &[PROPERTY, option("--print", "NAME", "Show this definition or type of the model too")],
+        args: &[
+            PROPERTY,
+            option("--print", "NAME", "Show this definition or type too, of the model or of Init and Std"),
+        ],
         examples: "ethotype show winterlock.app/right-to-exit\n\
                    ethotype show winterlock.app/right-to-exit --print Exit.ExitWithin",
         ..EMPTY
