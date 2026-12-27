@@ -9,11 +9,12 @@ The project needs Lake, and the built packages that its lake-manifest.json names
 run this. It needs 3 GB of memory and some minutes, and the first build of the packages takes much longer.
 
 The build has to end with the CIDs that are written here. Then a wallet with a fresh home, without a network and with
-nothing but the blocks checks all six proofs. A contract with one changed byte, and a library with one changed byte,
+nothing but the blocks checks all six proofs. It gets the contracts from the blocks too, by their hashes. A contract with one changed byte, and a library with one changed byte,
 have to end with UNKNOWN. So does a block that is not the one of its CID. The rule about the signer has to answer FAIL
 for another signer, and the rule about the pool manager UNKNOWN for another manager. ETHOTYPE names another program.
 """
 from contextlib import contextmanager
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -164,6 +165,11 @@ def main(work, project, built):
     codes = {name: bytes.fromhex((project / spec["code"]).read_text().strip().removeprefix("0x"))
              for name, spec in contracts.items()}
     blocks = project / ".ethotype/blocks"
+    # A reader who has found a proof knows the hash of its contract, and that is the CID of the bytes.
+    shared = {proof["contract"]: blocks / cid(codes[proof["contract"]]) for proof in note["proofs"]}
+    codes = {name: block.read_bytes() for name, block in shared.items()}
+    assert all(sha256(codes[proof["contract"]]).hexdigest() == proof["sha256"] for proof in note["proofs"])
+    print(f"{len(list(blocks.iterdir()))} blocks, {len(set(shared.values()))} of them the code of a contract", flush=True)
 
     def ask(wallet, key, expected, code, *values, proof=None):
         """One answer about one of the contracts, or about other bytes."""

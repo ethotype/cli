@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     composition::{self, Header},
-    content::{Codec, valid},
+    content::{Codec, cid, valid},
     error::Result,
     index::Listed,
     limits,
@@ -15,11 +15,24 @@ use crate::{
 };
 use std::{collections::BTreeSet, path::Path};
 
+/// The runtime code of a contract with a proof. An index and a proof name it by its SHA-256, and the CID of its bytes as
+/// a raw block has the same one. So whoever finds a proof can get what it is about, also without an address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Code {
+    pub contract: String,
+    pub key: String,
+    pub size: usize,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Parcel {
-    /// The CIDs of all blocks but the root, each one after those that it links. So nobody can read a catalog before its
-    /// rules.
+    /// The CIDs of all blocks but the root and the code, each one after those that it links. So nobody can read a catalog
+    /// before its rules.
     pub blocks: Vec<String>,
+    /// Two contracts can have the same bytes, and then the same block.
+    pub codes: Vec<Code>,
+    /// Whether a library or a proof goes along. What Lean has checked there can contain the code of a contract.
+    pub evidence: bool,
     /// What the project says in a root.
     pub part: Part,
     pub index: Option<String>,
@@ -41,13 +54,19 @@ fn counted(count: usize, one: &str, many: &str) -> Option<String> {
 impl Parcel {
     /// Everything that the note of a build names, and what that links.
     pub fn new(here: &Path, form: &Form, note: &Note, part: Part, get: Get) -> Result<Self> {
-        let (mut blocks, mut proofs) = (vec![], vec![]);
+        let (mut blocks, mut proofs, mut codes) = (vec![], vec![], Vec::<Code>::new());
         for key in note.rules.values().chain(&note.model).chain(&note.library) {
             property_dag::blocks(get, key, &mut blocks)?;
         }
         for proof in &note.proofs {
             let raw = composition::unpack(&get(&proof.proof, limits::BLOCK)?)?;
-            let header = Header::read(&raw, &proof.property, &code_in(here, form, &proof.contract)?)?;
+            let code = code_in(here, form, &proof.contract)?;
+            let header = Header::read(&raw, &proof.property, &code)?;
+            if !codes.iter().any(|known| known.contract == proof.contract) {
+                let key = cid(&code, Codec::Raw);
+                get(&key, limits::CONTRACT)?;
+                codes.push(Code { contract: proof.contract.clone(), key, size: code.len() });
+            }
             for key in header.premises.iter().map(|(_, rule)| rule).chain(&header.library) {
                 property_dag::blocks(get, key, &mut blocks)?;
             }
@@ -69,9 +88,12 @@ impl Parcel {
             counted(proofs.len(), "proof", "proofs"),
             note.index.as_ref().map(|_| "the index".to_string()),
         ];
+        let evidence = libraries > 0 || !proofs.is_empty();
         blocks.extend(names.into_iter().chain(proofs).chain(note.index.clone()).chain(part.rules.clone()));
         Ok(Self {
             blocks,
+            codes,
+            evidence,
             part,
             index: note.index.clone(),
             proofs: listed(&note.proofs),

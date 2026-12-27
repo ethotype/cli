@@ -380,22 +380,31 @@ pub static COMMANDS: [Command; 16] = [
         name: "publish",
         summary: "Publish a project, a catalog or notices to IPFS",
         usage: &[
-            "[--expect CID] [--domain DOMAIN [--first]]",
+            "[--expect CID] [--without-code]
+                         [--domain DOMAIN [--first]]",
             "catalog [FILE] [--domain DOMAIN [--first]]",
             "notices FILE [--domain DOMAIN [--first]]",
         ],
         about: concat!(
             "With no subcommand, pin all that the last ethotype build has checked: the rules, the model, the \
              libraries, the proofs, an index of the proofs, the catalog of the rules and a root that names both. \
+             The runtime code of each contract with a proof goes along, so that a reader can check the proof without \
+             an address. --without-code leaves it out for contracts that are not released yet, but the libraries and \
+             proofs can contain it all the same. \
              The CID of the root goes to stdout, and whoever has it finds the rules and the proofs. Nothing is \
              compiled. If something has changed since the build or has not passed, nothing is sent. Published data \
-             may be publicly retrievable. ",
+             may be publicly retrievable, and nobody can take it back. ",
             domain!(),
             "To add the proofs to an index with a stable name too, set ETHOTYPE_PUBLISH_INDEX to the name from \
              ethotype init --index. ",
             publisher!()
         ),
-        args: &[DOMAIN, FIRST, option("--expect", "CID", "Require the reviewed root that ethotype build has printed")],
+        args: &[
+            DOMAIN,
+            FIRST,
+            option("--expect", "CID", "Require the reviewed root that ethotype build has printed"),
+            flag("--without-code", "Leave out the runtime code. Libraries and proofs can contain it all the same"),
+        ],
         examples: "ethotype build\nethotype publish --domain example.org\nethotype help publish catalog",
         nested: "kind",
         ..EMPTY

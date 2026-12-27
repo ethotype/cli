@@ -159,6 +159,10 @@ ethotype list "$root"
 
 Replace the example domain with yours or omit `--domain`. `publish` sends what the last build has checked: rules, model, libraries, proofs, an index of the proofs, the catalog and a root that names both. It compiles nothing. If a file has changed since the build, or a proof has not passed, it sends nothing and says so. `--expect` refuses a build other than the one you reviewed.
 
+The runtime code of each contract with a proof goes along. An index and a proof name a contract by its hash alone, so [whoever finds the proof can check it](ipfs.md#get-a-contract-by-its-hash) without an address. Before anything is sent, `publish` prints the name, the size and the CID of each one. The code of a contract without a proof stays with you.
+
+For a contract that is not released yet, `ethotype publish --without-code` leaves the code out. This hides less than its name says. A library and a proof are about the code, so they can contain it all the same, in whole or in part. From the published library of WETH9, for example, one definition gives all 3,124 bytes back. Nothing that is published can be taken back. If nobody may see the code yet, publish nothing about it before the release.
+
 With `--domain`, the new root also keeps what else the domain publishes, such as [notices](notices.md), and the command prints [the one record to set](catalogs.md#name-the-root-in-your-domain). It then prints the CID of this root, which differs from that of the build if the domain has more. The first publication for a domain can need [`--first`](catalogs.md#what-a-command-replaces-and-what-it-keeps).
 
 Anybody can now check the contracts of the project with the root alone.
@@ -169,7 +173,7 @@ ethotype check "$root/size-limit" stop.hex
 
 The root names the index of the proofs. So a new proof gives a new root, although the rules and the catalog keep their CIDs. If the record of your domain should not change with every proof, collect the proofs in [an index with a stable name](ipfs.md#proof-indexes): set `ETHOTYPE_PUBLISH_INDEX` and publish the project without `--domain`. The root for the record then comes from [a list of your rules](catalogs.md#describe-the-rules-and-point-to-the-proofs) with `indexes = ["NAME"]` and `ethotype publish catalog`, and it changes only when the rules do.
 
-Commit the Lean files, the runtime files and `ethotype.toml`. The folders `.ethotype` and `Ethotype` can be built again at any time, and Git ignores them. File names stay local. The published terms reveal the logic of the rules, and a library has the names of its lemmas.
+Commit the Lean files, the runtime files and `ethotype.toml`. The folders `.ethotype` and `Ethotype` can be built again at any time, and Git ignores them. File names stay local. The published terms reveal the logic of the rules, and a library has the names of its lemmas. A library or a proof can also contain the code of a contract, and without `--without-code` the code itself is published.
 
 ## Prove somebody else's rule
 
@@ -184,7 +188,7 @@ ethotype prove size-limit runtime.hex
 
 A project of your own can have such a rule beside others: `ethotype prove example.org/size-limit runtime.hex` adds it. Its entry in `ethotype.toml` names the domain as its `source`, so [`outdated` and `update`](catalogs.md#inspect-and-adopt) work for it, and the [notices](notices.md#where-the-lists-come-from) of the domain count.
 
-`ethotype publish` sends your proof with a root of your own. Whoever wants to check your contract can use that root, or [the index](ipfs.md#proof-indexes) that you share. The author of the rule can name your index in theirs.
+`ethotype publish` sends your proof and the code of your contract with a root of your own. Whoever wants to check your contract can use that root, or [the index](ipfs.md#proof-indexes) that you share. The author of the rule can name your index in theirs.
 
 The wallet builds the statement from the rule that it has chosen and the bytes that it has read from Ethereum. It never compiles a Lean file of yours or of the author of the rule. Evidence that is missing or refused gives UNKNOWN.
 

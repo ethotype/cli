@@ -128,7 +128,7 @@ flowchart LR
     P --> V["Local Lean verifier"]
 ```
 
-**Publish a project.** Run `ethotype build` and `ethotype publish` in [your project](authoring.md#publish-the-build), with `IPFS_PATH` set to any running Kubo node. Ethotype pins the proofs, an index of them, the catalog and a root that names both. Whoever has the CID of the root finds the rules and the proofs. To name a proof directly, pass its CID, which `build` prints, to `ethotype check` with `--proof CID`. No signing key is needed.
+**Publish a project.** Run `ethotype build` and `ethotype publish` in [your project](authoring.md#publish-the-build), with `IPFS_PATH` set to any running Kubo node. Ethotype pins the proofs, the code of their contracts, an index of the proofs, the catalog and a root that names both. Whoever has the CID of the root finds the rules and the proofs. To name a proof directly, pass its CID, which `build` prints, to `ethotype check` with `--proof CID`. No signing key is needed.
 
 **Collect proofs under one name.** The index of a project is a fixed snapshot, so the root has a new CID with each new proof. The catalog keeps its CID. For an index that keeps its name, create a secondary [IPNS name](https://docs.ipfs.tech/concepts/ipns/) once. Keep the printed name for future updates and share it with readers. The Kubo node holds the signing key. Keep that key on a node you control if you need exclusive control of updates.
 
@@ -164,6 +164,26 @@ ethotype list "$root" | while read -r label property; do
     ipfs pin add "$property"
 done
 ```
+
+An index links its proofs but not the contracts, which it names by their hash alone. So pin the code of each contract on its own. Nobody has to share that, so a pin of code that no node has ends after a minute here.
+
+```sh
+ipfs dag get "$index" | grep -o '"[0-9a-f]\{64\}"' | tr -d '"' | sort -u | while read -r sha256; do
+    ipfs pin add --timeout=1m "$(ipfs cid base32 "f01551220$sha256")" || echo "No code for $sha256"
+done
+```
+
+### Get a contract by its hash
+
+An index and a proof name a contract by the SHA-256 of its runtime code. [`ethotype publish`](authoring.md#publish-the-build) also sends these bytes, unless the publisher leaves them out, and their CID has the same hash. So whoever finds a proof can check it without an address and without a chain. `ethotype fetch --raw "$root"` names the indexes of a publisher, and `ipfs dag get "$index"` shows the rules in one, each with the hashes of its contracts. Take a rule and a hash from there.
+
+```sh
+code=$(ipfs cid base32 "f01551220$sha256")
+ethotype fetch --raw "$code" | od -An -v -tx1 | tr -d ' \n' > contract.hex
+ETHOTYPE_INDEXES="$index" ethotype check "$property" contract.hex
+```
+
+`f01551220` and the hash are the CID in base16. The block has the bytes themselves and `check` reads hex, so `od` writes them out. If nobody shares the code, `fetch` fails. The index and the proof are still valid, and whoever has the bytes from a chain can check them.
 
 ## Retrieve the mathematical definitions
 

@@ -1,11 +1,13 @@
-"""Publish a new Lean property, prove it and reject replay against another rule."""
+"""Publish a new Lean property, prove it and reject replay against another rule. Then check a contract that is known by
+nothing but a published root."""
 import json
 from pathlib import Path
+import re
 
 from chain import rpc
-from flow import Project, expect_proof, cli, received, runtime_digest, scenario, size
-from formats import DAG, cid, model_block, valid
-from local import announce, discover
+from flow import PUBLISHER, Project, expect_proof, cli, received, runtime_digest, scenario, size
+from formats import DAG, ROOT, cid, model_block, valid
+from local import announce, discover, run, swarm
 
 
 def run_flow():
@@ -77,5 +79,54 @@ def run_flow():
         print("Replayed against code.size < 1:", refused)
 
 
+def documented(heading):
+    """The commands below a heading of docs/ipfs.md, as a reader copies them."""
+    text = (ROOT / "docs/ipfs.md").read_text().split(f"\n### {heading}\n", 1)[1]
+    return "\n".join(re.findall(r"^```sh\n(.*?)^```$", re.split(r"^##", text, maxsplit=1, flags=re.M)[0], re.M | re.S))
+
+
+def run_code():
+    """A reader with a node of their own gets the CID of a root, and no file, address or chain. Everything else comes
+    from there: the rule, the proof and the bytes of the contract."""
+    with swarm(indexes=False) as (author, reader):
+        project, code = Project(author), bytes.fromhex("6001600201ff")
+        project.settings('[properties]\nsmall = "Small.lean"\n')
+        project.contract("vault", code.hex(), "Vault")
+        project.write(Small="def Small (code : ByteArray) : Prop := code.size < 9\n",
+                      Vault="import Small\nimport Ethotype.Vault\n"
+                            "theorem Vault.small : Small Vault.code := by unfold Small; decide +kernel\n")
+        tools = Path(reader["HOME"]) / "bin"
+        tools.mkdir()
+        (tools / "ethotype").symlink_to(PUBLISHER)
+
+        def shell(commands, **names):
+            env = dict(reader, PATH=f"{tools}:{reader['PATH']}", **names)
+            return run("bash", "-euo", "pipefail", "-c", commands, env=env, cwd=reader["HOME"], timeout=120)
+
+        def has(env, key):
+            return key in run("ipfs", "refs", "local", env=env).split()
+
+        # Without the code, a reader finds out which rule holds for which hash, and no more.
+        root, block = project.publish("--without-code"), cid(code)
+        assert not has(author, block), "The code was sent"
+        assert (project.folder / ".ethotype/blocks" / block).read_bytes() == code
+        index, = json.loads(shell('ethotype fetch --raw "$root"', root=root))["proofs"]
+        (rule, contracts), = json.loads(shell('ipfs dag get "$index"', index=index))["proofs"].items()
+        (digest, proof), = contracts.items()
+
+        # With it, the documented commands lead from there to a verdict.
+        assert project.publish() == root and has(author, block) and not has(reader, block)
+        said = shell(documented("Get a contract by its hash"), index=index, property=rule, sha256=digest)
+        assert rule in shell('ethotype list "$root"', root=root)
+        expect_proof(said, "PASS", None, proof["/"], runtime_digest(project.folder / "vault.hex"))
+        print("From a root alone:", said)
+
+        # A mirror keeps the code as well.
+        shell(documented("Mirror a release"), root=root, index=index)
+        pinned = run("ipfs", "pin", "ls", "--quiet", env=reader).split()
+        assert {root, index, rule, proof["/"], block} <= set(pinned), pinned
+
+
 if __name__ == "__main__":
     run_flow()
+    run_code()

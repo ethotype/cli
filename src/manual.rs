@@ -242,8 +242,8 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
     );
     page.paragraph(
         ".ethotype",
-        "The blocks of the rules, libraries and proofs that ethotype build has made in a project, and a note of what \
-         they are. It can be built again at any time.",
+        "The blocks of the rules, libraries and proofs that ethotype build has made in a project, the runtime code of \
+         each contract with a proof, and a note of what they are. It can be built again at any time.",
     );
     page.paragraph(
         "Ethotype",

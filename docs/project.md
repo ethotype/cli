@@ -39,7 +39,7 @@ You can delete these at any time. Git ignores the first two without any setting.
 | Folder | What it has |
 | --- | --- |
 | `Ethotype/` | A Lean file for each contract and each published rule that one of your files imports, such as `import Ethotype.Token`, and `Table_.lean`, which they need. `build` and `prove` write them again. |
-| `.ethotype/` | In `blocks`, each block of the last builds in a file named by its CID, exactly as `publish` sends it. In `build.json`, what the last build has found. After you delete it, `build` does everything again. It fetches published rules, models and libraries again too, so that needs a network. |
+| `.ethotype/` | In `blocks`, each block of the last builds in a file named by its CID, exactly as `publish` sends it, with the code of each contract that has a proof. In `build.json`, what the last build has found. After you delete it, `build` does everything again. It fetches published rules, models and libraries again too, so that needs a network. |
 | `.lake/` | What Lake has fetched and compiled. |
 
 Ethotype also keeps files of its own outside of projects. Nobody else can read them, and nothing in them is published.

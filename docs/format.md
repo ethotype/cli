@@ -645,6 +645,8 @@ map
 
 `RULE` is the CID of a rule in its 59 characters, and `CONTRACT` is the SHA-256 of a contract in lowercase hex. An index has one proof for each pair of them. Every tool that reads DAG-CBOR can show what is in an index, and the first line of each proof says the same again. So anybody can write an index from proofs alone, and can put two indexes together.
 
+The code of `CONTRACT`, if a publisher shares it, is the raw block with that SHA-256. Its CID is `b` and the base32 of the bytes `01 55 12 20` and the hash, and a reader who has the block can check the proof without a chain. A missing block is no error of the index.
+
 The block has the canonical form of DAG-CBOR. A map with up to 23 entries has the head `a0` to `b7`, one with up to 255 has `b8` and a byte, and a larger one `b9` and two bytes. The keys of a map are in the order of their characters. A `RULE` is `78 3b` and its characters, and a `CONTRACT` `78 40` and its characters. The map of a rule has at least one contract. `proofs` can be empty, as in the first index of a new IPNS name.
 
 An index has at most 8,192 proofs, which also fit into one block if they are all about one rule. If they are about many rules, the size of a block is reached first: with one proof for each, 6,204 rules fit.

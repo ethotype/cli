@@ -15,7 +15,7 @@ use crate::{
     need,
     notices::{self, Effect, Scope, Watch},
     pending,
-    project::{self, Choice, Terms},
+    project::{self, Choice, Code, Terms},
     property_dag,
     resolver::{self, Observed, Proof},
     root::{self, Part, Root},
@@ -754,8 +754,25 @@ fn publish_project(world: &dyn World, args: &Args) -> Result<String> {
     if !parcel.foreign.is_empty() {
         world.progress(&format!("From others, by CID, and sent along: {}.", parcel.foreign.join(", ")));
     }
-    world.progress(&format!("Publishing {}, {} blocks…", parcel.summary, parcel.blocks.len()));
-    for key in &parcel.blocks {
+    let codes = if args.has("--without-code") { &[][..] } else { &parcel.codes[..] };
+    let keys: BTreeSet<_> = codes.iter().map(|code| &code.key).collect();
+    let with = match codes.len() {
+        0 => String::new(),
+        1 => "the code of 1 contract, ".into(),
+        count => format!("the code of {count} contracts, "),
+    };
+    world.progress(&format!("Publishing {with}{}, {} blocks…", parcel.summary, keys.len() + parcel.blocks.len()));
+    for Code { contract, key, size } in codes {
+        world.progress(&format!("Code of {contract}, {size} bytes: {key}"));
+    }
+    if args.has("--without-code") && parcel.evidence {
+        // Lean needs the code to say anything about it, and nobody can tell how much of it a term gives away.
+        world.progress(
+            "The code of your contracts is left out as such. The libraries and proofs that go along can contain it all \
+             the same, in whole or in part. Nothing that is published can be taken back.",
+        );
+    }
+    for key in keys.into_iter().chain(&parcel.blocks) {
         let codec = if valid(key, Codec::Dag) { Codec::Dag } else { Codec::Raw };
         world.put(&world.get(key, limits::BLOCK)?, codec)?;
     }
@@ -1965,7 +1982,9 @@ mod tests {
         blocks.extend([proof.clone(), index.clone(), catalog.clone()]);
         let proofs = vec![Listed { property: blocks[0].clone(), digest: "00".repeat(32), proof }];
         let summary = "2 rules and the catalog".into();
-        let parcel = Parcel { blocks, part, index: Some(index), proofs, summary, foreign: vec![] };
+        let codes = vec![];
+        let parcel =
+            Parcel { blocks, codes, evidence: true, part, index: Some(index), proofs, summary, foreign: vec![] };
         world.parcel = Some(parcel.clone());
         (world, parcel)
     }
@@ -2011,6 +2030,68 @@ mod tests {
         assert_eq!(run(&world, &["publish"]).2, "ERROR Run ethotype build again\n");
         world.terms = None;
         assert!(run(&world, &["publish"]).2.contains("use ethotype publish catalog"));
+        assert_eq!(world.called("put"), 0);
+    }
+
+    /// Whoever finds a proof needs the bytes that it is about, so they go along unless the author says otherwise.
+    #[test]
+    fn the_code_of_a_contract_goes_along_or_not() {
+        let (mut world, parcel) = built(&[("a", term())]);
+        let keys = [b"\x01" as &[u8], b"\x02\x02"].map(|code| world.block(code, Codec::Raw));
+        let code = |contract: &str, at: usize| Code { contract: contract.into(), key: keys[at].clone(), size: at + 1 };
+        let publish = |world: &Fake, options: &[&str]| {
+            world.calls.take();
+            let (status, out, err) = run(world, &[&["publish"], options].concat());
+            assert_eq!((status, out), (0, parcel.part.key().unwrap() + "\n"));
+            let calls = world.calls.take();
+            let sent: Vec<_> = calls.iter().filter_map(|call| call.strip_prefix("put ")).map(String::from).collect();
+            assert_eq!(sent.last(), Some(&parcel.part.key().unwrap()));
+            (sent[..sent.len() - 1].to_vec(), err.lines().map(String::from).collect::<Vec<_>>())
+        };
+        let warned = |lines: &[String]| lines.iter().any(|line| line.contains("can contain it all the same"));
+        // No contract has a proof.
+        let (sent, lines) = publish(&world, &[]);
+        assert_eq!(sent, parcel.blocks);
+        assert_eq!(lines[0], "Publishing 2 rules and the catalog, 4 blocks…");
+        // Two of these three contracts are the same.
+        world.parcel.as_mut().unwrap().codes = vec![code("old", 0), code("token", 1), code("vault", 0)];
+        let (sent, lines) = publish(&world, &[]);
+        let (mut both, plain) = (sent[..2].to_vec(), &sent[2..]);
+        both.sort();
+        let mut expected = keys.to_vec();
+        expected.sort();
+        assert_eq!((both, plain), (expected, &parcel.blocks[..]));
+        assert_eq!(
+            lines[..4],
+            [
+                "Publishing the code of 3 contracts, 2 rules and the catalog, 6 blocks…".to_string(),
+                format!("Code of old, 1 bytes: {}", keys[0]),
+                format!("Code of token, 2 bytes: {}", keys[1]),
+                format!("Code of vault, 1 bytes: {}", keys[0]),
+            ]
+        );
+        assert!(!warned(&lines), "{lines:?}");
+        world.parcel.as_mut().unwrap().codes.truncate(1);
+        assert_eq!(publish(&world, &[]).1[0], "Publishing the code of 1 contract, 2 rules and the catalog, 5 blocks…");
+        // Without them the root is the same, and the user reads what this does not hide.
+        let (sent, lines) = publish(&world, &["--without-code"]);
+        assert_eq!(sent, parcel.blocks);
+        assert_eq!(lines[0], "Publishing 2 rules and the catalog, 4 blocks…");
+        assert!(warned(&lines) && lines[1].ends_with("Nothing that is published can be taken back."), "{lines:?}");
+        assert!(!lines.iter().any(|line| line.contains(&keys[0])), "{lines:?}");
+        // Rules alone say nothing about a contract.
+        let quiet = world.parcel.as_mut().unwrap();
+        (quiet.codes, quiet.evidence) = (vec![], false);
+        assert!(!warned(&publish(&world, &["--without-code"]).1));
+        // The other two commands send no code, so there is nothing to leave out.
+        for args in [
+            &["publish", "catalog", "--without-code"][..],
+            &["publish", "notices", "list.toml", "--without-code"],
+            &["publish", "--without-code", "catalog"],
+        ] {
+            let (status, out, _) = run(&world, args);
+            assert_eq!((status, &out[..]), (64, ""), "{args:?}");
+        }
         assert_eq!(world.called("put"), 0);
     }
 

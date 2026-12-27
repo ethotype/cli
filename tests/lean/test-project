@@ -207,8 +207,20 @@ def published(work, project):
     assert names.asked() == [record("example.org")]
     root = json.loads((folder / note["root"]).read_bytes())
     assert root == {"format": "pcc-root-v1", "proofs": [note["index"]], "rules": root["rules"]}, root
-    assert "Publishing the model, 6 rules, 3 files of names for show, 2 libraries, 9 proofs, the index and the catalog" in said.stderr, said.stderr
+    whole = "the model, 6 rules, 3 files of names for show, 2 libraries, 9 proofs, the index and the catalog"
+    assert f"Publishing the code of 2 contracts, {whole}, {len(sent) - 1} blocks…" in said.stderr, said.stderr
     assert "Compiling" not in said.stderr and "From others" not in said.stderr
+    # The bytes of both contracts, named by the hash that the proofs and the index have. The folder has nothing else.
+    codes = {name: bytes.fromhex(AUTHOR[f"{name}.hex"].strip().removeprefix("0x")) for name in ("token", "empty")}
+    for name, code in codes.items():
+        assert f"Code of {name}, {len(code)} bytes: {cid(code)}\n" in said.stderr, said.stderr
+        assert (folder / cid(code)).read_bytes() == code
+    assert set(sent) - {note["root"]} <= {path.name for path in (project.folder / ".ethotype/blocks").iterdir()}
+    # Whoever leaves them out sends everything else, and reads that this does not hide them.
+    closed, rest = project.publish(work / "closed", "--without-code")
+    assert closed.stdout == said.stdout and set(sent) - set(rest) == {cid(code) for code in codes.values()}
+    assert f"Publishing {whole}, {len(rest) - 1} blocks…" in closed.stderr and "Code of " not in closed.stderr, closed.stderr
+    assert "can contain it all the same" in closed.stderr and "can contain" not in said.stderr, closed.stderr
     # Each block once, after everything that it links.
     assert len(set(sent)) == len(sent) and sent[-3:] == [note["index"], root["rules"], note["root"]]
     assert set(note["properties"].values()) | {proof["proof"] for proof in note["proofs"]} < set(sent)

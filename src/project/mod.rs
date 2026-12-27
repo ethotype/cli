@@ -51,7 +51,7 @@ mod parcel;
 pub mod start;
 mod store;
 
-pub use parcel::Parcel;
+pub use parcel::{Code, Parcel};
 
 const STARTER: &str = "-- Example only. Replace this with the condition your application needs.
 -- The definition must match the filename. If you rename SizeLimit,
@@ -833,6 +833,12 @@ impl<'a> Work<'a> {
         let mut passed = if same { old.passed } else { BTreeSet::new() };
         passed.extend(self.passed.clone());
         passed.retain(|digest| self.steps.iter().any(|step| step.digest == *digest));
+        // The folder has everything that a publication sends, and that is also the code of each contract with a proof.
+        for proof in &proofs {
+            if let Some(code) = self.code(&proof.contract).ok().filter(|code| hex(&sha256(code)) == proof.digest) {
+                self.store.put(&code, Codec::Raw)?;
+            }
+        }
         let library = self.below.libraries.last().map(|library| identity::library_cid(library));
         let index = match &listed(&proofs)[..] {
             [] => None,
@@ -1798,6 +1804,7 @@ mod tests {
         let store = Store::new(here);
         store.create().unwrap();
         terms.values().for_each(|rule| drop(store.rule(rule).unwrap()));
+        store.put(&[0, 1], Codec::Raw).unwrap();
         let header = Header { claim: Claim::Fail, library: None, evaluator: None, premises: vec![] };
         let property = identity::property_id(&terms["plain"]).unwrap();
         let block = models::deflate(format!("{}\n", header.line(&property, &[0, 1])).as_bytes(), 6);
@@ -1930,13 +1937,17 @@ mod tests {
         };
         save(&note);
         let parcel = parcel_in(here, root).unwrap();
+        let code = cid(&[0, 1], Codec::Raw);
+        assert_eq!(parcel.codes, [Code { contract: "token".into(), key: code.clone(), size: 2 }]);
+        assert!(parcel.evidence);
         assert_eq!(parcel.summary, "the model, 2 rules, 1 file of names for show, 1 proof, the index and the catalog");
         assert_eq!((&parcel.part, &parcel.index, &parcel.foreign), (&part, &Some(index.clone()), &vec![]));
         assert_eq!(catalog::decode(&raw).unwrap().names, names);
-        // The project has no other blocks but its own root. The last three rest on the ones before.
+        // The project has no other blocks but the code and its own root. The last three rest on the ones before.
         let mut sent = parcel.blocks.clone();
         assert_eq!(sent[sent.len() - 3..], [proofs[0].proof.clone(), index.clone(), catalog]);
-        sent.push(key);
+        assert!(!sent.contains(&code));
+        sent.extend([code.clone(), key]);
         sent.sort();
         let mut there: Vec<_> = fs::read_dir(here.join(".ethotype/blocks"))
             .unwrap()
@@ -1957,10 +1968,14 @@ mod tests {
         assert_eq!(parcel_in(here, root).unwrap(), parcel);
         save(&Note { passed: BTreeSet::new(), ..note.clone() });
         assert_eq!(parcel_in(here, root).unwrap_err().text, again);
-        // A block that is gone or damaged.
+        // A block that is gone or damaged, and the code that a proof is about is one too.
         save(&note);
-        fs::write(store.path(&proofs[0].proof), "other").unwrap();
-        assert!(parcel_in(here, root).unwrap_err().text.contains("missing"));
+        for (key, data) in [(&code, vec![0, 1]), (&proofs[0].proof, store.get(&proofs[0].proof, 4096).unwrap())] {
+            fs::write(store.path(key), "other").unwrap();
+            assert!(parcel_in(here, root).unwrap_err().text.contains(&format!("{key} is missing")));
+            fs::write(store.path(key), data).unwrap();
+            assert_eq!(parcel_in(here, root).unwrap(), parcel);
+        }
         // A root has room for the index of the project.
         let text = fs::read_to_string(here.join("ethotype.toml")).unwrap();
         let many: Vec<String> = (0..4u8).map(|n| format!("\"{}\"", cid(&[n], Codec::Dag))).collect();
@@ -1977,6 +1992,54 @@ mod tests {
         assert_eq!(part(None).unwrap(), None);
         fs::write(here.join("ethotype.toml"), format!("indexes = []\n{text}")).unwrap();
         assert_eq!(part(None).unwrap(), Some(vec![]));
+    }
+
+    #[test]
+    fn the_code_of_each_contract_with_a_proof_is_sent() {
+        let folder = TempDir::new().unwrap();
+        let here = folder.path();
+        let (terms, proofs) = example(here);
+        let store = Store::new(here);
+        let more = "[contracts.twin]\ncode = \"twin.hex\"\nproofs = [\"Token.lean\"]\n\
+                    [contracts.other]\ncode = \"other.hex\"\nproofs = [\"Token.lean\"]\n\
+                    [contracts.idle]\ncode = \"idle.hex\"\n";
+        let text = fs::read_to_string(here.join("ethotype.toml")).unwrap();
+        fs::write(here.join("ethotype.toml"), text + more).unwrap();
+        for (name, code) in [("twin.hex", "0x0001\n"), ("other.hex", "030405"), ("idle.hex", "06")] {
+            fs::write(here.join(name), code).unwrap();
+        }
+        let form = Form::read(here).unwrap();
+        let about = |contract: &str, bytes: &[u8]| {
+            let header = Header { claim: Claim::Fail, library: None, evaluator: None, premises: vec![] };
+            let block = models::deflate(format!("{}\n", header.line(&proofs[0].property, bytes)).as_bytes(), 6);
+            let (proof, digest) = (store.put(&block, Codec::Raw).unwrap(), hex(&sha256(bytes)));
+            Proved { contract: contract.into(), proof, digest, ..proofs[0].clone() }
+        };
+        let parcel = |proofs: Vec<Proved>| {
+            let note = Note { rules: entries(&terms).unwrap(), proofs, ..Note::default() };
+            Parcel::new(here, &form, &note, Part::default(), &|key, limit| store.get(key, limit))
+        };
+        let code = |contract: &str, bytes: &[u8]| Code {
+            contract: contract.into(),
+            key: cid(bytes, Codec::Raw),
+            size: bytes.len(),
+        };
+        // Without a proof about it no code is sent, whatever ethotype.toml has.
+        let rules = parcel(vec![]).unwrap();
+        assert_eq!((&rules.codes, rules.evidence), (&vec![], false));
+        // Two contracts with the same bytes name one block, and the proof is one too.
+        let (twin, other) = (about("twin", &[0, 1]), about("other", &[3, 4, 5]));
+        let one = parcel(vec![proofs[0].clone(), twin.clone()]).unwrap();
+        assert_eq!((one.codes, one.evidence), (vec![code("token", &[0, 1]), code("twin", &[0, 1])], true));
+        // Several proofs about one contract send its code once.
+        let all = vec![other.clone(), other, proofs[0].clone(), twin];
+        assert!(parcel(all.clone()).unwrap_err().text.contains(&format!("{} is missing", code("", &[3, 4, 5]).key)));
+        store.put(&[3, 4, 5], Codec::Raw).unwrap();
+        let whole = parcel(all).unwrap();
+        let expected = [code("other", &[3, 4, 5]), code("token", &[0, 1]), code("twin", &[0, 1])];
+        assert_eq!(whole.codes, expected);
+        // Nobody finds the code among the blocks that are always sent, so it can be left out.
+        assert!(!expected.iter().any(|code| whole.blocks.contains(&code.key)));
     }
 
     #[test]
