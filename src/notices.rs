@@ -890,7 +890,10 @@ impl Scope<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{content::cid, library, models::Text, sys::TempDir, world::fake::Fake};
+    use crate::{
+        content::cid, domains::SOON, ens::tests::response, ethereum::Times, library, models::Text, sys::TempDir,
+        world::fake::Fake,
+    };
     use std::sync::Arc;
 
     const AMSTERDAM: u64 = 1_800_921_600;
@@ -1660,6 +1663,36 @@ mod tests {
         later(&world, OLD + 1);
         world.silent = vec![ORG.into()];
         assert_eq!(waited(&world).0, "0.005");
+    }
+
+    /// Everything takes longer in a slow network, the first answer of the services as well as the second one. So the
+    /// lookup must not give up before the command does, or it never gets more time.
+    #[test]
+    fn two_slow_services_are_read_at_a_later_try() {
+        // Ten times as fast as for a user.
+        fn fast(time: Duration) -> Duration {
+            time / 10
+        }
+        let times = |times: Times| Times { silent: fast(times.silent), alone: fast(times.alone), all: fast(times.all) };
+        for (seconds, tries) in [(2, 1), (6, 2), (10, 3)] {
+            let (mut world, _folder) = world(&[]);
+            let list = world.block(&list(&[wrong()]).raw(), Codec::Raw);
+            let text = response(format!("ipfs://{}", world.noted(Some(&list))).as_bytes());
+            let rpc = move |_: &str, method: &str, _: Value| {
+                assert_eq!(method, "eth_call");
+                thread::sleep(fast(Duration::from_secs(seconds)));
+                Ok(json!(text))
+            };
+            let rpc = Arc::new(rpc);
+            let lookup = move |name: &str| domains::chain_with(name, None, times(SOON), rpc.clone());
+            world.slowly = Some((Arc::new(lookup), fast(PATIENCE)));
+            for at in 1..=tries {
+                let (lines, err, asked) = shown(&world, None);
+                assert_eq!((lines.len(), asked), (usize::from(at == tries), 1), "{seconds} {at} {err}");
+                assert_eq!(err.contains("No answer within "), at < tries, "{seconds} {at} {err}");
+                later(&world, PAUSE);
+            }
+        }
     }
 
     /// A root without notices is an answer like a list, and so is the proof that there is no root.

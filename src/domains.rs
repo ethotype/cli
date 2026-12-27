@@ -28,8 +28,8 @@ const HEAD_START: Duration = Duration::from_secs(1);
 /// After this time an answer that proves nothing ends a lookup for notices. A check that waits for the list waits a
 /// little longer.
 const ENOUGH: Duration = Duration::from_secs(3);
-/// The same for the services that say what an ENS name has.
-const SOON: Times = Times { silent: HEAD_START, alone: ENOUGH, all: TIMEOUT };
+/// For the services that say what an ENS name has. There the first answer has this time for a second one.
+pub const SOON: Times = Times { silent: HEAD_START, alone: ENOUGH, all: TIMEOUT };
 const CALM: Times = Times { alone: TIMEOUT, ..SOON };
 
 /// Check a domain. Returns the name that has its record: an ENS name itself, and in DNS the one below _dnslink.
@@ -367,7 +367,7 @@ fn chain(host: &str, times: Times) -> Result<Record> {
 /// An empty text or no resolver means that the name has no record. The service of the user is trusted for that, or two
 /// public ones that say the same, as for every answer about ENS. Everything else is a lookup that failed, and no
 /// message repeats what somebody wrote there.
-fn chain_with(host: &str, own: Option<String>, times: Times, rpc: Rpc) -> Result<Record> {
+pub fn chain_with(host: &str, own: Option<String>, times: Times, rpc: Rpc) -> Result<Record> {
     let record = format!("text record {} of {host}", ens::KEY);
     let unread = |why: &dyn Display| invalid!("The {record} could not be read. {why}");
     let (name, call) = (host.to_string(), rpc.clone());

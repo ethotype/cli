@@ -211,8 +211,15 @@ pub mod fake {
     use std::{
         cell::{Cell, RefCell},
         collections::{BTreeMap, VecDeque},
-        sync::mpsc::{self, Sender},
+        sync::{
+            Arc,
+            mpsc::{self, Sender},
+        },
+        thread,
     };
+
+    /// The record of a domain, from any thread.
+    pub type Lookup = Arc<dyn Fn(&str) -> Result<Record> + Send + Sync>;
 
     /// What verify was asked: the property, the codes, the rows and the evidence.
     pub type Asked = (String, Vec<Vec<u8>>, Vec<Vec<U256>>, Vec<Evidence>);
@@ -283,6 +290,8 @@ pub mod fake {
         /// The CID of the list of notices that the root of a domain names, or None if it names none. A lookup for
         /// notices reaches no other domain, so that it can fail beside one for rules.
         pub lists: BTreeMap<String, Option<String>>,
+        /// A lookup that runs beside the command, in place of one in lists, and the time that a command waits for it.
+        pub slowly: Option<(Lookup, Duration)>,
         /// Sources that do not answer in time. Their lookups stay open here.
         pub silent: Vec<String>,
         pub open: RefCell<Vec<Sender<Answer>>>,
@@ -548,6 +557,12 @@ pub mod fake {
                 self.open.borrow_mut().push(send);
                 return receive;
             }
+            if let Some((lookup, _)) = self.slowly.clone() {
+                let (source, blocks, now) = (source.clone(), self.blocks.borrow().clone(), self.clock.get());
+                let get = move |key: &str, _| blocks.get(key).cloned().ok_or_else(|| invalid!("offline"));
+                thread::spawn(move || send.send(notices::read(&source, &*lookup, &get, &|| now)));
+                return receive;
+            }
             let lookup =
                 |domain: &str| self.record(domain, self.lists.get(domain).map(|list| self.noted(list.as_deref())));
             let answer = notices::read(source, &lookup, &|key, limit| self.get(key, limit), &|| self.clock.get());
@@ -556,7 +571,7 @@ pub mod fake {
         }
 
         fn patience(&self) -> Duration {
-            Duration::from_millis(5)
+            self.slowly.as_ref().map_or(Duration::from_millis(5), |(_, patience)| *patience)
         }
 
         fn now(&self) -> u64 {

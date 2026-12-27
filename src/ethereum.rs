@@ -63,14 +63,16 @@ fn first<'a>(urls: &[&'a str], ask: impl Fn(&str, &str, Value) -> Result<Value>)
     )
 }
 
-/// How long a question to two services takes, each time counted from its start.
+/// How long a question to two services takes.
 #[derive(Debug, Clone, Copy)]
 pub struct Times {
     /// After so long without news, others are asked beside the silent ones.
     pub silent: Duration,
-    /// Then one answer alone is as good as none, and the question ends.
+    /// How long the first answer waits for a second one, counted from the moment at which it came. After that it is as
+    /// good as none, and the question ends. A slow network delays both answers and not only the second one, so the time
+    /// before the first one does not count.
     pub alone: Duration,
-    /// Then it ends without any answer.
+    /// Counted from the start, the question ends then in any case.
     pub all: Duration,
 }
 
@@ -87,8 +89,10 @@ pub fn agreed<T: PartialEq + Send + 'static>(
     let (send, receive) = mpsc::channel();
     let (began, mut others) = (Instant::now(), urls.iter().copied());
     let (mut heard, mut open, mut missing) = (None::<(&str, T)>, 0, 2);
+    let mut end = times.all;
     loop {
-        for url in others.by_ref().take(missing) {
+        let over = began.elapsed() >= end;
+        for url in others.by_ref().take(if over { 0 } else { missing }) {
             let (send, ask) = (send.clone(), ask.clone());
             // The thread of a silent service ends with the command.
             let work = move || {
@@ -96,10 +100,11 @@ pub fn agreed<T: PartialEq + Send + 'static>(
             };
             open += usize::from(thread::Builder::new().spawn(work).is_ok());
         }
-        let left = if heard.is_some() { times.alone } else { times.all }.saturating_sub(began.elapsed());
-        if open == 0 || left.is_zero() {
+        if open == 0 {
             break;
         }
+        // Without any time left this still takes the answers that are here already.
+        let left = end.saturating_sub(began.elapsed());
         missing = match receive.recv_timeout(if others.len() > 0 { left.min(times.silent) } else { left }) {
             Ok((url, Ok(said))) => {
                 open -= 1;
@@ -108,7 +113,10 @@ pub fn agreed<T: PartialEq + Send + 'static>(
                     Some((other, _)) => {
                         return Err(invalid!("{} and {} gave different answers for {what}", host(other), host(url)));
                     }
-                    None => heard = Some((url, said)),
+                    None => {
+                        heard = Some((url, said));
+                        end = end.min(began.elapsed() + times.alone);
+                    }
                 }
                 0
             }
@@ -116,6 +124,7 @@ pub fn agreed<T: PartialEq + Send + 'static>(
                 open -= 1;
                 1
             }
+            Err(_) if left.is_zero() => break,
             Err(_) => 2 - usize::from(heard.is_some()),
         };
     }
@@ -552,6 +561,51 @@ mod tests {
         assert_eq!(failed([down(), down(), down(), down()]).0, nobody);
         let (said, time, _) = failed([None, None, None, None]);
         assert!(said == nobody && time >= SHORT * 5, "{said} {time:?}");
+    }
+
+    /// A slow network delays the first answer as much as the second one, and has not failed.
+    #[test]
+    fn a_first_answer_that_is_late_has_time_for_a_second_one() {
+        let ask = |delays: [Duration; 2], times: Times| {
+            let ask = move |url: &str| {
+                thread::sleep(delays[usize::from(url.contains('b'))]);
+                Ok(())
+            };
+            let began = Instant::now();
+            (agreed(&["https://a/", "https://b/"], times, "the record", ask).map_err(|err| err.text), began.elapsed())
+        };
+        let times = Times { silent: SHORT, alone: SHORT, all: SHORT * 20 };
+        assert_eq!(ask([SHORT * 3 / 2, SHORT * 7 / 4], times).0, Ok(()));
+        // The second one does not have more time than that, and never more than the question.
+        let only = Err("Only a gave the record, and two public Ethereum services have to say the same".to_string());
+        let (said, time) = ask([SHORT * 2, SHORT * 12], times);
+        assert!(said == only && (SHORT * 3..SHORT * 10).contains(&time), "{said:?} {time:?}");
+        let (said, time) = ask([SHORT * 2, SHORT * 12], Times { alone: SHORT * 20, all: SHORT * 3, ..times });
+        assert!(said == only && (SHORT * 3..SHORT * 10).contains(&time), "{said:?} {time:?}");
+    }
+
+    /// This thread holds up the program when the third service is about to be asked, as a busy machine can.
+    struct Busy(Arc<AtomicUsize>);
+
+    impl Clone for Busy {
+        fn clone(&self) -> Self {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 2 {
+                thread::sleep(SHORT * 4);
+            }
+            Self(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn answers_that_are_here_count_also_when_the_time_is_over() {
+        let busy = Busy(Arc::default());
+        let ask = move |url: &str| {
+            let _ = &busy;
+            thread::sleep(if url.contains('c') { SHORT * 100 } else { SHORT * 2 });
+            Ok(url.len())
+        };
+        let times = Times { silent: SHORT, alone: SHORT, all: SHORT * 3 };
+        assert_eq!(agreed(&["https://a/", "https://b/", "https://c/"], times, "the record", ask), Ok(10));
     }
 
     #[test]
