@@ -9,7 +9,7 @@ ethotype show winterlock.app/right-to-exit --print Exit.ExitWithin
 The first expression applies `Exit.Policy` with a 172,800-second budget. Its unfolding shows three obligations. The requested definition then shows the quantifiers over states, destinations, calls and times. To review the remaining obligations against the **same property**, copy the property CID from the output and use it in both commands.
 
 ```sh
-property=bafyreifilrapaqri6nptdchanu2igjanrax3tpmpjmrbeaudpgkvpge44y
+property=bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe
 ethotype show "$property" --print Exit.NoOutsiderWrites
 ethotype show "$property" --print Exit.PreservesTime
 ```

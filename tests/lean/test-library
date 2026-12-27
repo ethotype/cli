@@ -495,7 +495,7 @@ def meaning(work, world, table, text, low, top, proofs, **_):
         return source.extra(*more, {"def": {**same, "name": number, "all": [number]}})
 
     cases = {
-        "again": ("Plain.Sized is declared below this layer already", text["plain"]),
+        "again": ("Plain.Owned is declared below this layer already", text["plain"]),
         "model": ("Plain.Sized is declared below this layer already", defined("Plain.Sized")),
         "lean": ("Nat.succ_ne_zero is declared below this layer already", defined("Nat.succ_ne_zero")),
         "ours": ("_pcc.predicate is a name of the checker", defined("_pcc.predicate")),

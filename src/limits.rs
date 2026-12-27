@@ -64,6 +64,11 @@ pub const NODES: usize = limit("nodes") as usize;
 pub const ROWS: usize = limit("rows") as usize;
 /// The depth of a term.
 pub const DEPTH: usize = limit("depth") as usize;
+/// Steps of the kernel: for a rule, a statement and a proof, for a row of values, for a model and for a library.
+pub const STEPS: u64 = limit("steps");
+pub const ROW_STEPS: u64 = limit("rowSteps");
+pub const MODEL_STEPS: u64 = limit("modelSteps");
+pub const LIBRARY_STEPS: u64 = limit("librarySteps");
 /// What the process of a check may use, without and with libraries: seconds of processor time and megabytes.
 pub const SECONDS: u64 = limit("seconds");
 pub const MEMORY: u64 = limit("memory");

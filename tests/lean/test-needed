@@ -11,13 +11,13 @@ cat > "$work/Needed.lean" <<'LEAN'
 import Predicate
 open Lean in
 #eval show IO Unit from do
-  let env ← importModules #[{module := `Predicate}, {module := `Lean.Data.Json}, {module := `Lean.Util.Sorry}, {module := `Lean.PrettyPrinter}] {}
+  let env ← importModules #[{module := `Predicate}, {module := `Lean.Data.Json}, {module := `Lean.Util.Sorry}, {module := `Lean.PrettyPrinter}, {module := `Lean.Meta.Constructions.RecOn}] {}
   for name in env.header.moduleNames do
     if (`Lean).isPrefixOf name then IO.println name
 LEAN
-# Predicate and the three others cover every import of the installed files. A new import may need more.
+# Predicate and the four others cover every import of the installed files. A new import may need more.
 imports=$(sed -n 's/^import \(Lean.*\)/\1/p' lean/*.lean | sort -u | tr '\n' ' ')
-[ "$imports" = "Lean.Data.Json Lean.Elab.BuiltinTerm Lean.Environment Lean.PrettyPrinter Lean.Util.FoldConsts Lean.Util.Sorry " ] ||
+[ "$imports" = "Lean.Data.Json Lean.Elab.BuiltinTerm Lean.Environment Lean.Meta.AppBuilder Lean.Meta.Constructions.RecOn Lean.Meta.Instances Lean.PrettyPrinter Lean.Util.FoldConsts Lean.Util.Sorry " ] ||
     { echo "Unexpected imports: $imports" >&2; exit 1; }
 "$ethotype" env lean "$work/Needed.lean" | LC_ALL=C sort > "$work/needed.txt"
 [ "${1:-}" != --update ] || cp "$work/needed.txt" "$list"

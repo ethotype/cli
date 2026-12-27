@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import tempfile
 import tomllib
 import zlib
@@ -169,7 +170,9 @@ class Corpus:
         rules, proofs = {}, {}
         # One Lean process can take 3 GB, and tools/test runs other suites beside this one.
         with ThreadPoolExecutor(2) as pool:
-            for found in pool.map(self.build, sorted(path.parent.name for path in EXAMPLES.glob("*/ethotype.toml"))):
+            # Lake builds examples/full-model, with a model of the EVM that is not here. tests/full-model has its CIDs.
+            names = [path.parent.name for path in EXAMPLES.glob("*/ethotype.toml")]
+            for found in pool.map(self.build, sorted(name for name in names if name != "full-model")):
                 rules.update(found)
             # Several proofs read the same table at the same time. Write each one once, before any of them.
             for name, table in self.tables.items():
@@ -201,8 +204,10 @@ class Vectors:
 
     def file(self, code):
         path = self.work / f"{code or 'empty'}.hex"
-        path.write_text(code)
-        return path
+        # Other checks may read the same contract at this moment.
+        staged = self.work / f"{path.name}.{threading.get_ident()}"
+        staged.write_text(code)
+        return staged.replace(path)
 
     def wallet(self, check):
         """Ask like a wallet, once for each row of values. The premises are found through an index."""

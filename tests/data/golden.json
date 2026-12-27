@@ -178,12 +178,12 @@
   "catalogs": {
     "johba37.eth": {
       "expected-safe-implementation": "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue",
-      "sole-exit-permission-48h": "bafyreifilrapaqri6nptdchanu2igjanrax3tpmpjmrbeaudpgkvpge44y",
+      "sole-exit-permission-48h": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe",
       "sole-spending-permission": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
     },
     "winterlock.app": {
       "restore-both-keys": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a",
-      "right-to-exit": "bafyreifilrapaqri6nptdchanu2igjanrax3tpmpjmrbeaudpgkvpge44y",
+      "right-to-exit": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe",
       "safe-implementation": "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue"
     }
   },
@@ -2174,12 +2174,12 @@
     "graph/outsider-safe": "bafyreihxz5fffas25xnwmbwiesjgoa54r6tje66w3ru3mgcn7xqvnw5ibm",
     "graph/owner-paid": "bafyreickgvr62phm5spyxjduvxzbo7g56bz5kizcvvgecy3cvkyb6czd2q",
     "lean-account/lean-account": "bafyreid7fc6xy4pv27aourt34ihpo3tvtglxayhuv3wefjb4dqdco4kegu",
-    "own-model/own-code-only": "bafyreihublzbxqnv7wpcbxlmuk3y3smscyd4u672rm65sxsc4zksfhanya",
+    "own-model/own-code-only": "bafyreicz3dar7wycviuhanfupmirztk5yluzagod7v6rteubn4xsdzl6f4",
     "owner-check/owner-check": "bafyreibra6jz43v2srlbs4wmr2y5mesbvtpiplhziad4ghdnknxtihxlcq",
     "recovery/sole-signer": "bafyreicwpwjh3lhtgqlo7ps77gacpmfcrrucnizbdteqipbbyaoapctrju",
     "restore/restore-both-keys": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a",
     "safe/safe-implementation": "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue",
-    "wallet-rules/no-outsider-writes": "bafyreie73556naivnmif6xaerxorsaym3jk5zwbi46q4y7ewqy7ge7vglq",
-    "wallet-rules/right-to-exit": "bafyreifilrapaqri6nptdchanu2igjanrax3tpmpjmrbeaudpgkvpge44y"
+    "wallet-rules/no-outsider-writes": "bafyreigbmyg5p73qzp5akxyt4lej5a6imr7ogyls4lyldfrzhebem56ari",
+    "wallet-rules/right-to-exit": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
   }
 }

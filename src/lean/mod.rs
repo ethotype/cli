@@ -10,11 +10,12 @@ use crate::{
 use std::{
     ffi::OsStr,
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
+pub mod author;
 pub mod check;
 pub mod export;
 mod layers;
@@ -55,7 +56,7 @@ impl Limit {
         Self::seconds(u32::MAX.into())
     }
 
-    fn left(self) -> Duration {
+    pub fn left(self) -> Duration {
         self.end.saturating_duration_since(Instant::now())
     }
 
@@ -84,7 +85,7 @@ impl Log {
         Self::Kept(vec![])
     }
 
-    fn say(&mut self, text: &str) {
+    pub fn say(&mut self, text: &str) {
         match self {
             Self::Live => sys::progress(text),
             Self::Kept(kept) => kept.extend(format!("{text}\n").bytes()),
@@ -92,7 +93,7 @@ impl Log {
     }
 
     /// Pass on what another log has kept, as if it had been said here.
-    fn pass(&mut self, other: &Self) {
+    pub fn pass(&mut self, other: &Self) {
         let Self::Kept(said) = other else { return };
         match self {
             Self::Live => {
@@ -133,20 +134,58 @@ impl Log {
     }
 }
 
-/// Let Lean import the modules in this folder. LEAN_PATH is a list, so a colon would add a folder of somebody else.
-fn imports(command: &mut Command, modules: &Path) -> Result {
-    let colon = modules.as_os_str().as_encoded_bytes().contains(&b':');
-    need!(!colon, "Lean cannot use {}, because the path has a colon", modules.display());
-    command.env("LEAN_PATH", modules);
+/// Let Lean import the modules in these folders. LEAN_PATH is a list, so a colon would add a folder of somebody else.
+fn imports<P: AsRef<Path>>(command: &mut Command, modules: &[P]) -> Result {
+    for folder in modules {
+        let folder = folder.as_ref();
+        let colon = folder.as_os_str().as_encoded_bytes().contains(&b':');
+        need!(!colon, "Lean cannot use {}, because the path has a colon", folder.display());
+    }
+    let path = std::env::join_paths(modules.iter().map(AsRef::as_ref)).map_err(|err| invalid!("{err}"))?;
+    command.env("LEAN_PATH", path);
     Ok(())
 }
 
-/// Lean as authors run it. modules is the folder with the compiled modules that a file can import.
-fn compiler(modules: &Path) -> Result<Command> {
+/// Lean as authors run it. modules are the folders with the compiled modules that a file can import.
+fn compiler<P: AsRef<Path>>(modules: &[P]) -> Result<Command> {
     let mut command = toolchain::command("lean")?;
     imports(&mut command, modules)?;
     command.args(["-j1", "-s", "65536"]);
     Ok(command)
+}
+
+/// Compile a Lean file of a project, by its path below `root`, which also names the module. Returns whether Lean
+/// accepted it.
+pub fn compile(
+    root: &Path,
+    file: &str,
+    out: &Path,
+    folders: &[PathBuf],
+    options: &[&str],
+    log: &mut Log,
+    limit: Limit,
+) -> Result<bool> {
+    let mut command = compiler(folders)?;
+    for option in options {
+        command.arg("-D").arg(option);
+    }
+    command.current_dir(root).arg("-o").arg(out).arg(file);
+    Ok(log.run(&mut command, limit, Limits::default(), false)?.0.success())
+}
+
+/// Run Lake in the project of an author, which can run any program that the project names. Returns whether it
+/// succeeded, and what it wrote if `answer` asks for that.
+pub fn lake(root: &Path, args: &[&str], answer: bool, log: &mut Log, limit: Limit) -> Result<(bool, String)> {
+    let mut command = toolchain::command("lake")?;
+    need!(
+        Path::new(command.get_program()).is_file(),
+        "This project has a lakefile. Lake comes with a full Lean, and Ethotype installs a small one. Get it with \
+         elan toolchain install {}, from https://lean-lang.org/install",
+        String::from_utf8_lossy(lean_source!("lean-toolchain")).trim()
+    );
+    command.current_dir(root).args(args);
+    let (status, output) = log.run(&mut command, limit, Limits::default(), answer)?;
+    Ok((status.success(), String::from_utf8_lossy(&output).into_owned()))
 }
 
 /// The rule as Lean prints it, with a definition or a type of its model.
@@ -217,7 +256,7 @@ pub fn prove(rule: &Rule, code: &[u8], source: &Path, components: &[(usize, Rule
 }
 
 /// Lean prints the whole contract as one number.
-fn shorten(text: &str) -> String {
+pub fn shorten(text: &str) -> String {
     let mut out = String::new();
     for part in text.split_inclusive(|c: char| !c.is_ascii_digit()) {
         let digits = part.trim_end_matches(|c: char| !c.is_ascii_digit());
@@ -241,10 +280,10 @@ pub fn env(source: &Path) -> Result<i32> {
     };
     if let Some(own) = project::model()?.filter(|own| own.canonicalize().ok().as_ref() != Some(&source)) {
         let module = work.path().join(&own).with_extension("olean");
-        let done = run(compiler(work.path())?.arg("-o").arg(module).arg(std::path::absolute(&own)?))?;
+        let done = run(compiler(&[work.path()])?.arg("-o").arg(module).arg(std::path::absolute(&own)?))?;
         need!(done.status.success(), "Lean did not accept {}", own.display());
     }
-    Ok(if run(compiler(work.path())?.arg(source))?.status.success() { 0 } else { 2 })
+    Ok(if run(compiler(&[work.path()])?.arg(source))?.status.success() { 0 } else { 2 })
 }
 
 #[cfg(test)]
@@ -282,9 +321,11 @@ mod tests {
     #[test]
     fn a_colon_adds_no_folder() {
         let mut command = Command::new("lean");
-        assert!(imports(&mut command, Path::new("/tmp/a:b/c")).is_err());
+        assert!(imports(&mut command, &["/tmp/a", "/tmp/a:b/c"]).is_err());
         assert_eq!(command.get_envs().count(), 0);
-        assert!(imports(&mut command, Path::new("/tmp/a b/c")).is_ok());
+        assert!(imports(&mut command, &["/tmp/a b/c", "/tmp/d"]).is_ok());
+        let path = command.get_envs().next().and_then(|(_, value)| value).unwrap();
+        assert_eq!(path, "/tmp/a b/c:/tmp/d");
     }
 
     #[test]

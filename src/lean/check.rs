@@ -21,6 +21,9 @@ use std::{ffi::OsString, fmt::Write, path::Path, sync::Arc};
 pub enum Question<'a> {
     /// Print the rule, or a definition of its model.
     Inspect { rule: &'a Rule, name: Option<&'a str> },
+    /// Load a model and the libraries on it and nothing else. A layer that is replayed says how many steps that took.
+    /// With `again` all of them are replayed, also those that an earlier check has kept.
+    Layers { model: &'a Text, libraries: &'a [Arc<Library>], again: bool },
     /// check, validate or prepare what is in a private folder: rules on this model, contracts, and uncompressed proofs
     /// with the libraries that they name, from the model upwards. lean/Verify.lean says which files it has.
     Folder { action: &'a str, folder: &'a Path, model: &'a Text, libraries: &'a [Arc<Library>] },
@@ -90,51 +93,80 @@ pub fn ask(question: Question, log: &mut Log, limit: Limit) -> Result<String> {
         sys::create_new(&path, data)?;
         Ok(path.into())
     };
+    let again = matches!(question, Question::Layers { again: true, .. });
     let (action, args, model, libraries) = match question {
         Question::Inspect { rule, name } => {
             let args = [file("rule.expr", rule)?].into_iter().chain(name.map(OsString::from)).collect();
             ("inspect", args, &**rule.model(), &[][..])
         }
+        Question::Layers { model, libraries, .. } => ("layers", vec![], model, libraries),
         Question::Folder { action, folder, model, libraries } => (action, vec![folder.into()], model, libraries),
     };
-    need!(libraries.len() <= limits::LIBRARIES, "A proof names at most {} libraries", limits::LIBRARIES);
-    // The model and its libraries are layers. A check keeps those that it replays as modules, and the next check gets
-    // the modules in place of the texts. A layer is known by the CID of its list of links, which follows from its
-    // blocks like the text that Lean gets. So a kept module is of exactly the text that Lean would replay in its
-    // place, on exactly these layers below. The model without parts is no layer, because Lean has it already.
-    let own = (!model.parts().is_empty()).then(|| (identity::model_cid(model), model));
-    let above = identity::stack(model, libraries)?;
-    let above = above.iter().map(|layer| (layer.cid.clone(), &layer.library.text));
-    let chain: Vec<(String, &Text)> = own.into_iter().chain(above).collect();
-    let cids: Vec<String> = chain.iter().map(|(cid, _)| cid.clone()).collect();
     let checker = modules::stage(work.path(), log, limit)?;
-    let staged = layers::stage(checker.as_deref(), &cids, work.path(), log, limit);
+    // Without the folder of the checker, nothing of what earlier checks kept is there.
+    let kept = if again { None } else { checker.as_deref() };
+    let (layers, staged) = below(work.path(), kept, model, libraries, true, log, limit)?;
     // Importing takes longest, so Lean imports everything once, for the compiled checker and for the kernel.
     let program = b"import Verify\nexample := keepImports%\ndef main := PCC.main\n";
     let program = file("Check.lean", program)?;
     let mut command = toolchain::command("lean")?;
-    super::imports(&mut command, work.path())?;
+    super::imports(&mut command, &[work.path()])?;
     command.current_dir(work.path());
     let (memory, limits) = limits(libraries.len(), staged.kept);
-    command.args(["-t0", "-M", &memory.to_string(), "-j1", "-s", "65536", "--run"]).arg(program);
-    for (at, (cid, text)) in chain.iter().enumerate() {
-        // The first layer is the model, unless that one has no parts.
-        let library = at > 0 || model.parts().is_empty();
-        let (word, name) = if library { ("library", Some(cid)) } else { ("model", None) };
-        match &staged.sources[at] {
-            Source::Kept(module) => drop(command.arg(format!("--kept-{word}")).args(name).arg(module)),
-            source => {
-                let path = file(&format!("layer-{at}.ndjson"), &text.unpack()?)?;
-                command.arg(format!("--{word}")).args(name).arg(path).args(source.keep());
-            }
-        }
-    }
+    command.args(["-t0", "-M", &memory.to_string(), "-j1", "-s", "65536", "--run"]).arg(program).args(layers);
     let (status, output) = log.run(command.arg(action).args::<Vec<OsString>, _>(args), limit, limits, true)?;
     need!(status.success(), "Lean did not accept this. It ended with {status}");
     let answer = answer(action, &output).ok_or_else(|| invalid!("Lean gave an unexpected answer"))?;
     // Only now: every layer that Lean replayed has passed, within the limits of one check.
     staged.keep();
     Ok(answer)
+}
+
+/// Put a model and the libraries on it into the folder of a Lean program. Returns the arguments that name them, and what
+/// a check keeps of them once it has its answer. Without `keep`, the program writes no layer: only the checker does.
+///
+/// The model and its libraries are layers. A check keeps those that it replays as modules, and the next check gets
+/// the modules in place of the texts. A layer is known by the CID of its list of links, which follows from its
+/// blocks like the text that Lean gets. So a kept module is of exactly the text that Lean would replay in its
+/// place, on exactly these layers below. The model without parts is no layer, because Lean has it already.
+pub(super) fn below(
+    work: &Path,
+    checker: Option<&Path>,
+    model: &Text,
+    libraries: &[Arc<Library>],
+    keep: bool,
+    log: &mut Log,
+    limit: Limit,
+) -> Result<(Vec<OsString>, layers::Staged)> {
+    need!(libraries.len() <= limits::LIBRARIES, "A proof names at most {} libraries", limits::LIBRARIES);
+    let own = (!model.parts().is_empty()).then(|| (identity::model_cid(model), model));
+    let above = identity::stack(model, libraries)?;
+    let above = above.iter().map(|layer| (layer.cid.clone(), &layer.library.text));
+    let chain: Vec<(String, &Text)> = own.into_iter().chain(above).collect();
+    let cids: Vec<String> = chain.iter().map(|(cid, _)| cid.clone()).collect();
+    let staged = layers::stage(checker, &cids, work, log, limit);
+    let mut args: Vec<OsString> = vec![];
+    for (at, (cid, text)) in chain.iter().enumerate() {
+        // The first layer is the model, unless that one has no parts.
+        let library = at > 0 || model.parts().is_empty();
+        let (word, name) = if library { ("library", Some(cid)) } else { ("model", None) };
+        match &staged.sources[at] {
+            Source::Kept(module) => {
+                args.push(format!("--kept-{word}").into());
+                args.extend(name.map(OsString::from));
+                args.push(module.into());
+            }
+            source => {
+                let path = work.join(format!("layer-{at}.ndjson"));
+                sys::create_new(&path, &text.unpack()?)?;
+                args.push(format!("--{word}").into());
+                args.extend(name.map(OsString::from));
+                args.push(path.into());
+                args.extend(if keep { source.keep() } else { vec![] });
+            }
+        }
+    }
+    Ok((args, staged))
 }
 
 /// What Lean may use in a check: its own limit in MB, and the limits of the process. macOS cannot limit address space,
@@ -160,6 +192,10 @@ fn answer(action: &str, output: &[u8]) -> Option<String> {
         "inspect" => !text.trim().is_empty(),
         "prepare" => text.strip_prefix("PROGRAM ").is_some_and(|program| !program.is_empty()),
         "validate" => matches!(text, "PASS" | "FAIL" | "IFF" | "IF"),
+        // The steps of each layer, from the model upwards.
+        "layers" => text
+            .strip_prefix("LAYERS ")
+            .is_some_and(|steps| steps.split(' ').all(|step| step == "-" || step.parse::<u64>().is_ok())),
         // One line for each row of values.
         "check" => text.split('\n').all(|line| matches!(line, "PASS" | "FAIL" | UNCOVERED | "UNKNOWN")),
         _ => false,
@@ -202,6 +238,8 @@ mod tests {
             ("validate", "FAIL"),
             ("validate", "IFF"),
             ("validate", "IF"),
+            ("layers", "LAYERS 1200"),
+            ("layers", "LAYERS - 7 -"),
             ("check", "PASS"),
             ("check", "FAIL"),
             ("check", "UNCOVERED"),
@@ -228,6 +266,10 @@ mod tests {
             ("validate", "UNCOVERED"),
             ("validate", "UNKNOWN"),
             ("validate", "PASS\nPASS"),
+            ("layers", "LAYERS "),
+            ("layers", "LAYERS 1  2"),
+            ("layers", "LAYERS x"),
+            ("layers", "PASS"),
             ("anything", "PASS"),
         ] {
             assert_eq!(answer(action, format!("{bad}\n").as_bytes()), None, "{action} {bad:?}");

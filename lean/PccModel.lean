@@ -209,9 +209,31 @@ private def step (state : State) (line : String) : Parse State := do
   if let .ok i := nat row "il" then return { state with tables.levels := t.levels.insert i (← t.newLevel row) }
   state.declare row
 
-/-- Add the text of a layer to what it rests on. Returns the names that it declares too, which are exactly those that
-    the kernel added. The budget is for the whole text, on a thread of its own. -/
-def load (below : Kernel.Environment) (path : String) (library : Bool) : IO (Kernel.Environment × NameSet) := alone fun _ => do
+/-- The steps that the kernel has counted on this thread: the least budget with which it accepts one more small
+    theorem. It says nothing about any declaration, and the environment that it asks with is dropped. -/
+def spent (env : Kernel.Environment) : Nat := Id.run do
+  let one := mkRawNatLit 1
+  let type := mkApp3 (mkConst `Eq [.succ .zero]) (mkConst `Nat) one one
+  let value := mkApp2 (mkConst `Eq.refl [.succ .zero]) (mkConst `Nat) one
+  let decl := Declaration.thmDecl { name := `_pcc.spent, levelParams := [], type, value }
+  let mut (low, high) := (0, 2 ^ 40)
+  while high - low > 1 do
+    let middle := (low + high) / 2
+    match env.addDeclCore middle.toUSize Limits.depth.toUSize decl none with
+    | .ok _ => high := middle
+    | .error _ => low := middle
+  return high
+
+/-- What a text comes to on the layers below it. -/
+structure Loaded where
+  env : Kernel.Environment
+  /-- The names that the text declares, which are exactly those that the kernel added. -/
+  declared : NameSet
+  /-- What the kernel spent of the budget of the text. An author sees this. -/
+  steps : Nat
+
+/-- Add the text of a layer to what it rests on. The budget is for the whole text, on a thread of its own. -/
+def load (below : Kernel.Environment) (path : String) (library : Bool) : IO Loaded := alone fun _ => do
   let data ← IO.FS.withFile path .read fun handle => handle.read (Limits.text + 1).toUSize
   let some text := String.fromUTF8? data | throw <| IO.userError "invalid UTF-8 definitions"
   unless data.size ≤ Limits.text && text.endsWith "\n" do throw <| IO.userError "invalid size or end of definitions"
@@ -230,7 +252,7 @@ def load (below : Kernel.Environment) (path : String) (library : Bool) : IO (Ker
     throw <| IO.userError s!"invalid definitions: {n} is used but not declared"
   -- What declares nothing is the base itself, and that has a name already: the model without parts.
   if state.declared.isEmpty then throw <| IO.userError "invalid definitions: nothing is declared"
-  return (state.env, state.declared)
+  return { env := state.env, declared := state.declared, steps := spent state.env }
 
 /-- The modules of the base. The exporter leaves out what they declare, and the checker loads a model on them and on
     nothing else that it has imported. -/
@@ -392,6 +414,8 @@ structure Stack where
   modules : Option (Array Name) := some #[]
   /-- What Lean read, if it imported all of these layers. Only then the next one can be imported too. -/
   read : Option ImportState := none
+  /-- The steps of each layer that this check replayed, see `Loaded.steps`. -/
+  steps : Array (Option Nat) := #[]
 
 /-- What the module of the layer above these modules imports. -/
 private def lowest (modules : Array Name) : Array Import :=
@@ -418,8 +442,8 @@ def Stack.add (ours : Kernel.Environment) (below : Stack) (layer : Layer) : IO S
     let some data := env.header.moduleData.back? | throw <| IO.userError "Lean has imported nothing"
     unless env.header.moduleNames.back? == some name && data.imports == lowest modules do
       throw <| IO.userError s!"The module {name} does not rest on the layers below it"
-    return { env := env.toKernelEnv, own := data.constants, modules := modules.push name, read }
-  let (env, declared) ← load below.env layer.path layer.cid.isSome
+    return { env := env.toKernelEnv, own := data.constants, modules := modules.push name, read, steps := below.steps.push none }
+  let { env, declared, steps } ← load below.env layer.path layer.cid.isSome
   if let some n := differs ours env declared then
     throw <| IO.userError s!"invalid definitions: {n} differs from the installed Lean"
   let own := added below.env env
@@ -428,7 +452,16 @@ def Stack.add (ours : Kernel.Environment) (below : Stack) (layer : Layer) : IO S
       let kept ← keep module (lowest modules) own
       pure (if kept then some (modules.push module.name) else none)
     | _, _ => pure none
-  return { env, own, modules }
+  return { env, own, modules, steps := below.steps.push (some steps) }
+
+/-- What the tools of an author know of the layers. -/
+structure Seen where
+  /-- What a check has with all of them. -/
+  top : Kernel.Environment
+  /-- What it has with fewer: on the base alone, then with the model, then with each library. The last is `top`. -/
+  levels : Array Kernel.Environment
+  /-- The types by their shapes that the libraries declare. -/
+  shapes : Array Brought := #[]
 
 /-- The layers as the tools of an author load them, to see what a rule, a proof or a further library can name.
     `producer` has the author's compiled sources. Each layer must agree with them, or the author would prove
@@ -437,16 +470,29 @@ def Stack.add (ours : Kernel.Environment) (below : Stack) (layer : Layer) : IO S
     A library can declare types by their shapes, which the author's sources have under names of their own.
     `own` gets such types and writes their names into a term of the author, see `differs`. It also gets what the
     checker has once the library is loaded: a type that is there under the author's name is not one of them, even
-    if it has the shape of one. The types by their shapes are returned too, for all the libraries. -/
+    if it has the shape of one.
+
+    A layer that a check has kept is imported here as well. Only the checker writes such a module, because the
+    program of an author has modules in it that could have changed anything. -/
 def Source.stack (source : Source) (base producer : Kernel.Environment)
-    (own : Kernel.Environment → Array Brought → Expr → Expr) : IO (Kernel.Environment × Array Brought) := do
-  (source.model.toList ++ source.libraries).foldlM (init := (base, #[])) fun (below, shapes) layer => do
-    let (env, declared) ← load below layer.path layer.cid.isSome
-    let found := shapes ++ shapesOf env declared
-    if let some n := differs producer env declared (own env found) then
+    (own : Kernel.Environment → Array Brought → Expr → Expr)
+    (read : Name → IO Environment := fun name => importModules #[{ module := name }] {}) : IO Seen := do
+  let mut seen : Seen := { top := base, levels := #[base] }
+  for layer in source.model.toList ++ source.libraries do
+    let (env, declared) ← match layer.module with
+      | some { name, out := none } => do
+        let env ← read name
+        let some data := env.header.moduleData.back? | throw <| IO.userError "Lean has imported nothing"
+        pure (env.toKernelEnv, data.constNames.foldl (·.insert ·) ({} : NameSet))
+      | _ => do
+        let { env, declared, .. } ← load seen.top layer.path layer.cid.isSome
+        pure (env, declared)
+    let shapes := seen.shapes ++ shapesOf env declared
+    if let some n := differs producer env declared (own env shapes) then
       throw <| IO.userError <| match layer.cid with
         | none => s!"The Lean source of the model differs from the definitions that the rule pins. See {n}"
         | some cid => s!"The Lean source of the library differs from the text of the library {cid}. See {n}"
-    return (env, found)
+    seen := { top := env, levels := seen.levels.push env, shapes }
+  return seen
 
 end PCC.Model

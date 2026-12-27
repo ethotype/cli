@@ -1,6 +1,7 @@
 import PccPack
 import Predicate
 import PccModel
+import PccStated
 open Lean PCC PCC.Producer
 
 /- Offline producer. Write the table of a rule or of a proof from the author's compiled files. -/
@@ -37,36 +38,8 @@ private def certificate (env : Environment) (inputs : Inputs) (premises : List P
 private def installed (source : Model.Source) (base producer : Environment) (brought : Array Brought := #[]) :
     IO (Environment × Array Brought) := do
   let own := fun loaded found => renamed (ownTypes producer loaded (brought ++ found)).1
-  let (env, found) ← source.stack base.toKernelEnv producer.toKernelEnv own
-  return (Environment.ofKernelEnv env, found)
-
-/-- Write the table of the definition `name` in the module Question. -/
-private def author (source : Model.Source) (name : Name) (header path : String) : IO Unit := do
-  let inputs ← Inputs.read header
-  let env ← importModules #[{module := `Question}] {}
-  let plain ← Model.base
-  let (base, _) ← installed source plain env
-  let some (.defnInfo info) := env.find? name | throw <| IO.userError s!"expected def {name}"
-  unless info.levelParams.isEmpty && (Kernel.isDefEq env {} info.type inputs.rule).toOption == some true do
-    throw <| IO.userError <| "rule arguments must match the declared inputs: a ByteArray for the contract and for each " ++
-      "code:SLOT, then a Nat for each other input, returning Prop"
-  -- A rule with a structure or an inductive type of its own brings that type. Its table declares it before the
-  -- term, under the name of its shape. What the author called the types, their constructors and their fields goes
-  -- to a file beside the table and is no part of the rule.
-  let (shapes, body) ← closed base env name
-  let mut kernel := base.toKernelEnv
-  for types in shapes.brought do
-    match bring kernel types with
-    | .ok (next, _) => kernel := next
-    | .error reason => throw <| IO.userError s!"The checker would refuse a type of this rule: {reason}"
-  let rows ← IO.ofExcept <| (table shapes.brought body).mapError IO.userError
-  IO.FS.writeFile path ("\n".intercalate (header :: rows.toList) ++ "\n")
-  unless shapes.brought.isEmpty do IO.FS.writeFile (path ++ ".names") ((Json.arr shapes.display).compress ++ "\n")
-  -- A rule that needs nothing from the author's model is a rule on the empty one.
-  let terms := body :: shapes.brought.toList.flatMap fun row =>
-    row.types.flatMap fun type => type.type :: type.ctors.map (·.type)
-  let foreign := fun (e : Expr) => (reference? e).any fun n => (shapeType? n).isNone && !plain.contains n
-  if terms.any fun e => (e.find? foreign).isSome then IO.println "MODEL"
+  let seen ← source.stack base.toKernelEnv producer.toKernelEnv own
+  return (Environment.ofKernelEnv seen.top, seen.shapes)
 
 /-- Write the table of the theorem in the module Proof. `refs` are the premises as the first line names them. -/
 private def proof (source : Model.Source) (digest path : String) (refs : List String) : IO Unit := do
@@ -108,9 +81,6 @@ def main (args : List String) : IO Unit := do
   initSearchPath (← findSysroot)
   let (source, args) ← Model.Source.take args
   match args with
-  | ["author", name, header, path] =>
-    -- A library belongs to a proof. A rule uses its model and nothing else.
-    unless source.libraries.isEmpty do throw <| IO.userError "A rule is written without a library"
-    author source name.toName header path
+  | ["author", name, header, path] => Stated.rule source `Question name.toName header path
   | "proof" :: digest :: path :: refs => proof source digest path refs
   | _ => throw <| IO.userError "expected author or proof"

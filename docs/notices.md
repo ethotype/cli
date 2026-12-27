@@ -14,8 +14,8 @@ So a publisher can say this in a list of notices. A check reads the lists and an
 ```console
 $ ethotype show right-to-exit
 …
-Property     bafyreifilrapaqri6nptdchanu2igjanrax3tpmpjmrbeaudpgkvpge44y
-Definitions  bafyreih67t7vrlodcmr5ahezqavrtmfj6alrgeyett7ag3nw37bikagtiu
+Property     bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe
+Definitions  bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba
 Notice       winterlock.app: The model is known to be wrong. SSTORE refunds are wrong.
 ```
 
@@ -23,13 +23,13 @@ A check first works as always: it finds a proof and Lean checks it. Only if Lean
 
 ```console
 $ ethotype check right-to-exit runtime.hex
-UNKNOWN source=runtime Lean accepted a proof, but its verdict does not count, because a notice speaks against the model of this rule. winterlock.app: The model is known to be wrong. SSTORE refunds are wrong. To let the verdict count anyway, add --accept-model bafyreih67t7vrlodcmr5ahezqavrtmfj6alrgeyett7ag3nw37bikagtiu
+UNKNOWN source=runtime Lean accepted a proof, but its verdict does not count, because a notice speaks against the model of this rule. winterlock.app: The model is known to be wrong. SSTORE refunds are wrong. To let the verdict count anyway, add --accept-model bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba
 ```
 
 The answer does not say whether Lean found PASS or FAIL. With `--json` the result has the same reason and these fields:
 
 ```json
-{"model":"bafyreih67t…","notices":[{"applies":true,"kind":"wrong","reason":"SSTORE refunds are wrong.","source":"winterlock.app"}],"reason":"Lean accepted a proof, but …","verdict":"UNKNOWN"}
+{"model":"bafyreihdtu…","notices":[{"applies":true,"kind":"wrong","reason":"SSTORE refunds are wrong.","source":"winterlock.app"}],"reason":"Lean accepted a proof, but …","verdict":"UNKNOWN"}
 ```
 
 | Field | Meaning |
@@ -69,9 +69,9 @@ A notice of a kind that this version does not know, or with fields that it canno
 Read the notice. If you still want the verdict, name the model with its exact CID:
 
 ```console
-$ ethotype check right-to-exit runtime.hex --accept-model bafyreih67t7vrlodcmr5ahezqavrtmfj6alrgeyett7ag3nw37bikagtiu
+$ ethotype check right-to-exit runtime.hex --accept-model bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba
 Notice from winterlock.app: The model is known to be wrong. SSTORE refunds are wrong. You accept the model with --accept-model, so the verdict stands.
-PASS source=runtime proof=bafkreiaczgmuw… runtime_sha256=eabc7a70… accepted_model=bafyreih67t7vrlodcmr5ahezqavrtmfj6alrgeyett7ag3nw37bikagtiu
+PASS source=runtime proof=bafkreiaczgmuw… runtime_sha256=eabc7a70… accepted_model=bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba
 ```
 
 The line of a verdict that stands against a notice ends with `accepted_model=`, so a script can tell it from a verdict that nobody questions. The option accepts one model. Repeat it for a catalog with rules on several models. A CID of another model changes nothing, and a value that is no model CID is a wrong command line. There is no way to accept all models at once.
@@ -144,14 +144,14 @@ Write the notices in a TOML file, one table for each.
 
 ```toml
 [[notices]]
-model = "bafyreih67t7vrlodcmr5ahezqavrtmfj6alrgeyett7ag3nw37bikagtiu"
+model = "bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba"
 kind = "covers"
 chain = 1
 until = 1800921600
 reason = "Amsterdam changes the EVM."
 
 [[notices]]
-model = "bafyreih67t7vrlodcmr5ahezqavrtmfj6alrgeyett7ag3nw37bikagtiu"
+model = "bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba"
 kind = "wrong"
 reason = "SSTORE refunds are wrong."
 ```
@@ -160,8 +160,8 @@ reason = "SSTORE refunds are wrong."
 
 ```console
 $ ethotype publish notices notices.toml --domain example.org
-bafyreih67t…  The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.
-bafyreih67t…  The model is known to be wrong. SSTORE refunds are wrong.
+bafyreihdtu…  The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.
+bafyreihdtu…  The model is known to be wrong. SSTORE refunds are wrong.
 list of notices bafkreigbyqlfb4pqxslcgounihphe5amc2rtbu6ksyhpoellqyinyahkoa (241 bytes)
 _dnslink.notices.pcc.example.org. IN TXT "dnslink=/ipfs/bafkreigbyqlfb4pqxslcgounihphe5amc2rtbu6ksyhpoellqyinyahkoa"
 bafkreigbyqlfb4pqxslcgounihphe5amc2rtbu6ksyhpoellqyinyahkoa

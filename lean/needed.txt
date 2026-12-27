@@ -130,6 +130,9 @@ Lean.Meta.Coe
 Lean.Meta.CoeAttr
 Lean.Meta.CollectFVars
 Lean.Meta.CollectMVars
+Lean.Meta.CompletionName
+Lean.Meta.Constructions.CasesOn
+Lean.Meta.Constructions.RecOn
 Lean.Meta.CtorRecognizer
 Lean.Meta.DecLevel
 Lean.Meta.Diagnostics

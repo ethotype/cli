@@ -26,7 +26,7 @@ fail = "Somebody can pay without both of your keys, or be refused with both, or 
 details = "The administrator can neither pay without your phone and your laptop nor refuse a payment that both approve. The rule reads the answer of canWithdraw(bool,bool,bool). Each flag stands for an approval that was authenticated elsewhere. It knows two compiled example contracts. Other bytecode can't pass, even if its policy is the same."
 
 [properties.sole-exit-permission-48h]
-cid = "bafyreifilrapaqri6nptdchanu2igjanrax3tpmpjmrbeaudpgkvpge44y"
+cid = "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
 summary = "Can you, and nobody else, switch the implementation within 48 hours, even if the vendor disappears?"
 fail = "You can't always switch within 48 hours, or somebody else can switch too, or the rule doesn't know this bytecode."
 details = "You are the owner. You pick a new implementation, and the contract points to it after one call, or after a second call at most 48 hours later. Calls by anyone else change nothing. The limit covers the delay in the contract. It assumes that chain time advances and that your calls are included with enough gas. The implementation pointer is storage slot 1. What the implementation itself does is not covered. In the rule, 172800#256 is 48 hours in seconds."

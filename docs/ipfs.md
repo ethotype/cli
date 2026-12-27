@@ -8,7 +8,7 @@ The wallet chooses the rule, reads the deployed runtime from its Ethereum node a
 
 ```sh
 ethotype list winterlock.app    # once, to learn where its proofs are
-property=bafyreifilrapaqri6nptdchanu2igjanrax3tpmpjmrbeaudpgkvpge44y
+property=bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe
 ethotype check "$property" "$address"
 ```
 

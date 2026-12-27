@@ -415,7 +415,13 @@ private def inspect (ours : Environment) (stack : Model.Stack) (path : String) (
     throw <| IO.userError "unsafe or oversized display"
   IO.println text
 
-/-- `[LAYERS] check FOLDER`, `validate FOLDER`, `prepare FOLDER` or `inspect RULE [NAME]`. -/
+/-- Load the layers and nothing else, and print for each one the steps that its replay took, or `-` if it was kept. An
+    author looks at a model or a library alone with this, before any proof on it. -/
+private def survey (ours : Kernel.Environment) (model : Model.Stack) (libraries : List Model.Layer) : IO Unit := do
+  let stack ← libraries.foldlM (Model.Stack.add ours) model
+  IO.println s!"LAYERS {" ".intercalate (stack.steps.toList.map fun steps => (steps.map toString).getD "-")}"
+
+/-- `[LAYERS] check FOLDER`, `validate FOLDER`, `prepare FOLDER`, `inspect RULE [NAME]` or `layers`. -/
 def main (args : List String) : IO Unit := do
   let (source, args) ← Model.Source.take args
   let some env ← imported.get | throw <| IO.userError "missing environment of the checker"
@@ -431,9 +437,10 @@ def main (args : List String) : IO Unit := do
   | ["check", dir] => check ours model source.libraries (file dir)
   | ["validate", dir] => validate ours model source.libraries (file dir) false
   | ["prepare", dir] => validate ours model source.libraries (file dir) true
+  | ["layers"] => survey ours model source.libraries
   | "inspect" :: path :: name =>
     unless source.libraries.isEmpty && name.length ≤ 1 do throw <| IO.userError "A rule is shown without a library"
     inspect env model path (name.head?.map (·.toName))
-  | _ => throw <| IO.userError "expected check, validate, prepare or inspect"
+  | _ => throw <| IO.userError "expected check, validate, prepare, inspect or layers"
 
 end PCC

@@ -19,8 +19,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// In the order in which they import each other.
-const SOURCES: [(&str, &[u8]); 6] = [
+/// Lean modules of this program, in the order in which they import each other.
+type Sources = &'static [(&'static str, &'static [u8])];
+
+/// The checker.
+const SOURCES: Sources = &[
     ("PccLimits", lean_source!("PccLimits.lean")),
     ("PccCodec", lean_source!("PccCodec.lean")),
     ("Predicate", lean_source!("Predicate.lean")),
@@ -29,13 +32,41 @@ const SOURCES: [(&str, &[u8]); 6] = [
     ("Verify", lean_source!("Verify.lean")),
 ];
 
-fn key() -> String {
-    let mut data = b"ethotype-local-modules-v1".to_vec();
+/// What the commands of an author have beside it. They import the author's modules, and the checker never does.
+const TOOLS: Sources = &[
+    ("PccPack", lean_source!("PccPack.lean")),
+    ("PccExport", lean_source!("PccExport.lean")),
+    ("PccText", lean_source!("PccText.lean")),
+    ("PccStated", lean_source!("PccStated.lean")),
+];
+
+/// Whether this is a module of the checker.
+pub fn ours(module: &str) -> bool {
+    SOURCES.iter().any(|(name, _)| *name == module)
+}
+
+/// The name of the folder for these sources, which import those below.
+fn key_of(title: &str, sources: &[Sources]) -> String {
+    let mut data = title.as_bytes().to_vec();
     data.extend(sha256(lean_source!("lean-toolchain")));
-    for (_, source) in SOURCES {
+    for (_, source) in sources.iter().copied().flatten() {
         data.extend(sha256(source));
     }
     hex(&sha256(&data))
+}
+
+/// The key of the checker, with its limits. What it said about the same blocks holds under the same key.
+pub fn checker_key() -> String {
+    key()
+}
+
+fn key() -> String {
+    key_of("ethotype-local-modules-v1", &[SOURCES])
+}
+
+/// The key of the tools. What they made from the same files is the same under the same key.
+pub fn tools_key() -> String {
+    key_of("ethotype-author-tools-v1", &[SOURCES, TOOLS])
 }
 
 fn olean(folder: &Path, name: &str) -> PathBuf {
@@ -45,15 +76,21 @@ fn olean(folder: &Path, name: &str) -> PathBuf {
 /// Lean names a module after its path below the working directory. So the path of the sources does not matter,
 /// as long as Lean runs in their folder.
 pub(super) fn compile(source: &Path, out: &Path, log: &mut Log, limit: Limit) -> Result<bool> {
-    compile_with(source, out, &[], log, limit)
+    compile_with(source, out, &[], &[], log, limit)
 }
 
-/// The same with options of Lean for this file, each as `name=value`. Without options this is the command of
-/// `compile`, word for word.
-pub(super) fn compile_with(source: &Path, out: &Path, options: &[&str], log: &mut Log, limit: Limit) -> Result<bool> {
+/// The same with options of Lean for this file, each as `name=value`, and with more folders to import from.
+pub(super) fn compile_with(
+    source: &Path,
+    out: &Path,
+    more: &[&Path],
+    options: &[&str],
+    log: &mut Log,
+    limit: Limit,
+) -> Result<bool> {
     let folder = source.parent().ok_or_else(|| invalid!("Expected a Lean file"))?;
     let name = source.file_stem().unwrap_or_default().to_string_lossy();
-    let mut command = compiler(out)?;
+    let mut command = compiler(&[&[out], more].concat())?;
     for option in options {
         command.arg("-D").arg(option);
     }
@@ -61,12 +98,13 @@ pub(super) fn compile_with(source: &Path, out: &Path, options: &[&str], log: &mu
     Ok(log.run(&mut command, limit, Limits::default(), false)?.0.success())
 }
 
-fn compile_into(out: &Path, log: &mut Log, limit: Limit) -> Result {
-    let sources = TempDir::new()?;
-    for (name, data) in SOURCES {
-        let source = sources.path().join(format!("{name}.lean"));
+fn compile_into(sources: Sources, out: &Path, more: &[&Path], log: &mut Log, limit: Limit) -> Result {
+    let folder = TempDir::new()?;
+    for (name, data) in sources {
+        let source = folder.path().join(format!("{name}.lean"));
         sys::create_new(&source, data)?;
-        need!(compile(&source, out, log, limit)?, "Could not prepare Lean modules. Lean did not compile {name}.lean");
+        let done = compile_with(&source, out, more, &[], log, limit)?;
+        need!(done, "Could not prepare Lean modules. Lean did not compile {name}.lean");
     }
     Ok(())
 }
@@ -140,16 +178,22 @@ pub(super) fn private(folder: &Path) -> bool {
 }
 
 /// Read the modules from the cache. build fills a new folder. An error of kind Os means that the cache is unusable.
-/// Returns the folder of this checker too.
-fn load(cache: &Path, limit: Limit, build: impl FnOnce(&Path) -> Result) -> Result<(PathBuf, Vec<Vec<u8>>)> {
+/// Returns the folder of these modules too.
+fn load(
+    cache: &Path,
+    key: &str,
+    sources: Sources,
+    limit: Limit,
+    build: impl FnOnce(&Path) -> Result,
+) -> Result<(PathBuf, Vec<Vec<u8>>)> {
     let wrong = |text: &str| Error::new(Kind::Os, text);
     let _lock = lock(cache, limit)?;
-    let folder = cache.join(key());
+    let folder = cache.join(key);
     if !folder.exists() {
         // No partial folder becomes visible, even if a compiler process is interrupted.
         let built = TempDir::within(cache, "tmp")?;
         build(built.path())?;
-        let sums = SOURCES
+        let sums = sources
             .iter()
             .map(|(name, _)| Ok(hex(&sha256(&fs::read(olean(built.path(), name))?))))
             .collect::<Result<Vec<_>>>()?;
@@ -164,10 +208,10 @@ fn load(cache: &Path, limit: Limit, build: impl FnOnce(&Path) -> Result) -> Resu
     let sums = folder.join("digests");
     let sums = fs::read_to_string(&sums).map_err(|err| Error::file(&sums, err))?;
     let sums: Vec<&str> = sums.lines().collect();
-    if sums.len() != SOURCES.len() {
+    if sums.len() != sources.len() {
         return Err(wrong("Incomplete Lean module cache"));
     }
-    let modules = SOURCES.iter().zip(sums).map(|((name, _), sum)| {
+    let modules = sources.iter().zip(sums).map(|((name, _), sum)| {
         let path = olean(&folder, name);
         if !sys::regular(&path) {
             return Err(wrong("Invalid module file"));
@@ -181,20 +225,36 @@ fn load(cache: &Path, limit: Limit, build: impl FnOnce(&Path) -> Result) -> Resu
 /// Put the compiled modules into work. Returns the folder of this checker in the cache, if the modules came from
 /// there: a private folder with nothing in it that another Lean or another source of the checker has written.
 pub fn stage(work: &Path, log: &mut Log, limit: Limit) -> Result<Option<PathBuf>> {
-    let Some(cache) = cache(log) else { return compile_into(work, log, limit).map(|()| None) };
-    let loaded = load(&cache, limit, |built| {
-        log.say("Compiling the checker for first use…");
-        compile_into(built, log, limit)
+    stage_set("the checker", SOURCES, &key(), work, log, limit)
+}
+
+/// Put the tools of an author beside the checker, which `stage` has put there.
+pub fn stage_tools(work: &Path, log: &mut Log, limit: Limit) -> Result {
+    stage_set("the tools for authors", TOOLS, &tools_key(), work, log, limit).map(drop)
+}
+
+fn stage_set(
+    title: &str,
+    sources: Sources,
+    key: &str,
+    work: &Path,
+    log: &mut Log,
+    limit: Limit,
+) -> Result<Option<PathBuf>> {
+    let Some(cache) = cache(log) else { return compile_into(sources, work, &[], log, limit).map(|()| None) };
+    let loaded = load(&cache, key, sources, limit, |built| {
+        log.say(&format!("Compiling {title} for first use…"));
+        compile_into(sources, built, &[work], log, limit)
     });
     match loaded {
         Ok((folder, modules)) => {
             let copy = |((name, _), data): (&(&str, &[u8]), Vec<u8>)| sys::create_new(&olean(work, name), &data);
-            SOURCES.iter().zip(modules).try_for_each(copy).map(|()| Some(folder))
+            sources.iter().zip(modules).try_for_each(copy).map(|()| Some(folder))
         }
         // A missing or unreadable cache must never prevent offline use.
         Err(err) if err.kind == Kind::Os => {
             refuse(&err.text, log);
-            compile_into(work, log, limit).map(|()| None)
+            compile_into(sources, work, &[], log, limit).map(|()| None)
         }
         Err(err) => Err(err),
     }
@@ -217,7 +277,7 @@ mod tests {
     fn one_key_for_these_sources() {
         // Worked out apart from this program, with sha256sum. It changes with every change to a Lean source, so
         // that a cache from another version is never used.
-        assert_eq!(key(), "aaf897d39fae18cc6a9cd143637275914fbd2a0c16da13015b8a49581fb63178");
+        assert_eq!(key(), "16c9b2adf29178f06050260e74568a997d0b0cddbd252cef0fad6a43cf4dcd44");
     }
 
     #[test]
@@ -246,13 +306,14 @@ mod tests {
     fn damage_is_never_used() {
         let cache = TempDir::new().unwrap();
         let cache = cache.path();
-        let read = |build: fn(&Path) -> Result| load(cache, Limit::seconds(5), build);
+        let read = |build: fn(&Path) -> Result| load(cache, &key(), SOURCES, Limit::seconds(5), build);
         let never = |_: &Path| -> Result { panic!("built twice") };
         assert!(read(|_| Err(invalid!("does not compile"))).is_err());
         assert_eq!(fs::read_dir(cache).unwrap().count(), 1, "only the lock");
         assert_eq!(read(build).unwrap().1[5], b"Verify");
         let folder = cache.join(key());
-        assert_eq!(read(never).unwrap(), (folder.clone(), SOURCES.map(|(name, _)| name.as_bytes().to_vec()).to_vec()));
+        let names: Vec<_> = SOURCES.iter().map(|(name, _)| name.as_bytes().to_vec()).collect();
+        assert_eq!(read(never).unwrap(), (folder.clone(), names));
         assert_eq!(fs::read_to_string(folder.join("digests")).unwrap().len(), 6 * 65 - 1);
         let module = folder.join("Verify.olean");
         let expect = |text: &str| {
@@ -278,8 +339,8 @@ mod tests {
     fn a_first_run_waits_for_another_one() {
         let cache = TempDir::new().unwrap();
         let held = lock(cache.path(), Limit::seconds(1)).unwrap();
-        assert_eq!(load(cache.path(), Limit::seconds(0), build).unwrap_err().kind, Kind::Timeout);
+        assert_eq!(load(cache.path(), &key(), SOURCES, Limit::seconds(0), build).unwrap_err().kind, Kind::Timeout);
         drop(held);
-        assert!(load(cache.path(), Limit::seconds(0), build).is_ok());
+        assert!(load(cache.path(), &key(), SOURCES, Limit::seconds(0), build).is_ok());
     }
 }

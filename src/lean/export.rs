@@ -3,7 +3,7 @@
 //! Lean files can run code while they are compiled. The unmodified checker reads the result again in a new
 //! process, which never sees the author's modules.
 use super::{
-    Limit, Log,
+    Limit, Log, author,
     check::{self, Folder},
     compiler, modules,
 };
@@ -82,9 +82,9 @@ impl<'a> Workshop<'a> {
 
     fn compile(&mut self, title: &Path, sources: &[PathBuf]) -> Result {
         modules::stage(self.work.path(), self.log, self.limit)?;
+        modules::stage_tools(self.work.path(), self.log, self.limit)?;
         self.log.say(&format!("Compiling {}…", title.file_name().unwrap_or_default().to_string_lossy()));
-        let packer = self.write("PccPack.lean", lean_source!("PccPack.lean"))?;
-        for source in std::iter::once(&packer).chain(sources) {
+        for source in sources {
             if !modules::compile(source, self.work.path(), self.log, self.limit)? {
                 return Err(printed());
             }
@@ -109,7 +109,7 @@ impl<'a> Workshop<'a> {
         if !passed && first.text().contains(MISMATCH) {
             let limit = self.limit.within(MORE.max(4 * started.elapsed()));
             let mut second = Log::quiet();
-            let again = modules::compile_with(proof, self.work.path(), &[UNFOLDED], &mut second, limit);
+            let again = modules::compile_with(proof, self.work.path(), &[], &[UNFOLDED], &mut second, limit);
             if again.is_ok_and(|passed| passed) {
                 self.log.pass(&second);
                 self.log.say(
@@ -127,7 +127,7 @@ impl<'a> Workshop<'a> {
     /// The output of one of our Lean programs with these arguments.
     fn run(&mut self, name: &str, program: &[u8], args: &[OsString]) -> Result<Vec<u8>> {
         let program = self.write(name, program)?;
-        let mut command = compiler(self.work.path())?;
+        let mut command = compiler(&[self.work.path()])?;
         command.current_dir(self.work.path()).arg("--run").arg(program).args(args);
         let (status, output) = self.log.run(&mut command, self.limit, Limits::default(), true)?;
         if status.success() { Ok(output) } else { Err(printed()) }
@@ -159,9 +159,10 @@ impl<'a> Workshop<'a> {
     /// What PccExport.lean writes with these arguments, kind first and what follows the output last.
     fn text(&mut self, mut args: Vec<OsString>, kind: &str, name: &str, roots: &[&str]) -> Result<Vec<u8>> {
         let result = self.path("definitions.ndjson");
-        args.extend([kind.into(), name.into(), result.clone().into()]);
+        args.extend([kind.into(), result.clone().into(), name.into()]);
+        args.extend(roots.first().map(|_| "/".into()));
         args.extend(roots.iter().map(OsString::from));
-        self.run("PccExport.lean", lean_source!("PccExport.lean"), &args)?;
+        self.run("Author.lean", author::PROGRAM, &args)?;
         sys::read_limited(&result, limits::TEXT)?.ok_or_else(|| invalid!("The definitions in {name} exceed 96 MiB"))
     }
 }

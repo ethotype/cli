@@ -9,6 +9,7 @@ use std::{
     io::Read,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
 const MAX_BLOCKS: u64 = 64 << 20;
@@ -48,6 +49,28 @@ pub fn write(root: &Path, filename: &str, data: &[u8]) -> Result {
     let staged = work.path().join("record");
     fs::write(&staged, data)?;
     Ok(fs::rename(staged, root.join(filename))?)
+}
+
+/// Remove the folders below this one that nobody has marked as used for so long.
+pub fn tidy(root: &Path, unused: Duration) {
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        // Never delete anything else, wherever this path leads by now.
+        let ours = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.len() >= 59 && name.bytes().all(|c| c.is_ascii_alphanumeric()));
+        let old = entry.metadata().is_ok_and(|info| {
+            info.is_dir() && info.modified().is_ok_and(|time| time.elapsed().is_ok_and(|age| age > unused))
+        });
+        if ours && old {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Mark a folder as used now.
+pub fn mark(folder: &Path) {
+    let _ = fs::File::open(folder).and_then(|file| file.set_modified(SystemTime::now()));
 }
 
 /// A folder for the user only, unless it exists. Its parents get the usual mode.
@@ -123,7 +146,6 @@ mod tests {
         fs::Permissions,
         os::unix::fs::{PermissionsExt, symlink},
         process::Command,
-        time::{Duration, SystemTime},
     };
 
     fn mode(path: &Path) -> u32 {

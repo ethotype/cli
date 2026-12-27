@@ -21,9 +21,12 @@ structure Table where
 
 abbrev Pack := StateT Table IO
 
-/-- The Lean file that a constant comes from. None if it came as data. -/
-def origin (env : Environment) (n : Name) : Option Name :=
-  (env.getModuleIdxFor? n).bind (env.header.moduleNames[·]?)
+/-- The Lean file that a constant comes from. None if it came as data: as a text, or as a layer that the checker has kept
+    as a module, which holds a text and has the name `Layer_CID`. -/
+def origin (env : Environment) (n : Name) : Option Name := do
+  let module ← env.header.moduleNames[(← env.getModuleIdxFor? n).toNat]?
+  guard !(module.toString.startsWith "Layer_")
+  return module
 
 /-- Whether a table can name this constant, because the checker has the same one. An author's own
     constant must never turn into an installed one that happens to share its name. -/
@@ -36,16 +39,6 @@ def shared (base producer : Environment) (n : Name) : IO Bool := do
     unless origin producer n == some installed do
       throw <| IO.userError s!"{n} already exists in the installed {installed}. Rename your definition"
   return true
-
-/-- What a model file defines, apart from its theorems. Its export starts from these. -/
-def defined (env : Environment) (model : Name) : IO (List ConstantInfo) := do
-  let some i := env.getModuleIdx? model | throw <| IO.userError "missing model"
-  let own := env.header.moduleData[i]!.constants.toList.filter fun info =>
-    -- Notation and tactics of the author have no place in the meaning of a rule.
-    let syntactic := info.type.getUsedConstants.any (`Lean).isPrefixOf
-    (info matches .defnInfo _ | .inductInfo _) && !info.isUnsafe && !info.isPartial && !syntactic
-  if own.isEmpty then throw <| IO.userError s!"{model}.lean defines nothing"
-  return own
 
 /-- The name that a table has for a constant of the author, if it has one: the constant's own name if the
     checker has the same constant, and the name of the shape for a type that a rule brings. None for a

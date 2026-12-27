@@ -124,6 +124,15 @@ pub fn read(get: Get, key: &str) -> Result<Rule> {
     Ok(rule)
 }
 
+/// The model behind its own CID.
+pub fn model_text(get: Get, key: &str) -> Result<Text> {
+    if plain(key) {
+        return Ok(Text::default());
+    }
+    let parts = model(&get(key, MAX_INDEX)?)?;
+    fetch_text(get, &parts.ok_or_else(|| invalid!("{key} is not a model, which is a list of Lean definitions"))?)
+}
+
 /// Pin every block of these models once, and then their lists of links.
 pub fn publish_models(put: &dyn Fn(&[u8], Codec) -> Result<String>, models: &[&Text]) -> Result {
     let mut done = BTreeSet::new();
