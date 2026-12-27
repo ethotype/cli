@@ -61,6 +61,8 @@ const WAIT: u64 = 900;
 /// The modules with the texts of a model and of a library. The names are ours, so that no file has them.
 const MODEL_TEXT: &str = "EthotypeModelText";
 const LIBRARY_TEXT: &str = "EthotypeLibraryText";
+/// The module with a rule of the project on the text of its model.
+const QUESTION: &str = "Question";
 
 /// The private notes about the projects of this user.
 const PROJECTS: &str = "projects";
@@ -903,12 +905,16 @@ impl<'a> Work<'a> {
 
     /// What these modules import and no file of the author has: a published model or library, rules and contracts.
     fn supply(&mut self, modules: &[String]) -> Result {
-        let (_, others) = modules::closure(self.here, &self.lean.roots, modules)?;
-        let ours = others.iter().any(|name| modules::generated(name));
-        if ours || others.contains(MODEL) || others.contains(LIBRARY) {
+        let (files, others) = modules::closure(self.here, &self.lean.roots, modules)?;
+        // A file of that name does not count once ethotype.toml names a published one.
+        let needs = |name: &str, source: &Source| {
+            others.contains(name) || matches!(source, Source::Cid(_)) && files.contains_key(&modules::file(name))
+        };
+        let library = needs(LIBRARY, &self.form.library);
+        if library || needs(MODEL, &self.form.model) || others.iter().any(|name| modules::generated(name)) {
             self.define()?;
         }
-        if others.contains(LIBRARY) {
+        if library {
             self.library()?;
         }
         self.generate(modules)
@@ -1028,6 +1034,9 @@ impl<'a> Work<'a> {
     /// A folder of the cache that these parts name, filled once.
     fn folder(&mut self, parts: &[&str], fill: impl FnOnce(&mut Self, &Path) -> Result) -> Result<PathBuf> {
         let root = cache::directory("texts").filter(|root| cache::prepare(root).is_ok());
+        if let Some(root) = &root {
+            cache::tidy(root, modules::UNUSED);
+        }
         let place = root.as_ref().map(|root| root.join(Memory::key(parts)));
         if let Some(place) = place.as_ref().filter(|place| place.is_dir()) {
             cache::mark(place);
@@ -1237,15 +1246,15 @@ impl<'a> Work<'a> {
         // The text of a model has no programs, so nothing on it can be compiled into one.
         let changed = format!("{} noncomputable section{}", &source[..end], &source[end..]);
         let changed = if end == 0 { format!("noncomputable section {source}") } else { changed };
-        fs::write(work.path().join("Question.lean"), changed)?;
-        let out = work.path().join("Question.olean");
+        let question = modules::file(QUESTION);
+        fs::write(work.path().join(&question), changed)?;
+        let out = work.path().join(format!("{QUESTION}.olean"));
         let mut said = Log::quiet();
         let options = ["relaxedAutoImplicit=false"];
-        let done =
-            lean::compile(work.path(), "Question.lean", &out, &folders, &options, &mut said, Limit::seconds(WAIT))?;
+        let done = lean::compile(work.path(), &question, &out, &folders, &options, &mut said, Limit::seconds(WAIT))?;
         if !done {
             let why = self.bench()?.missing(&model, &module, &name, &more)?;
-            let said = lean::shorten(&said.text()).replace("Question.lean", file);
+            let said = lean::shorten(&said.text()).replace(&question, file);
             let said: String = said.lines().take(12).map(|line| format!("  {line}\n")).collect();
             return Err(invalid!(
                 "Lean accepts {file} with the modules of your project, and not with the model as it is published.\n\
@@ -1255,7 +1264,7 @@ impl<'a> Work<'a> {
             ));
         }
         let rejected = |err: Error| if err.kind == Kind::Invalid { invalid!("Rejected {file}\n{err}") } else { err };
-        let (rule, names) = self.bench()?.rule(&model, "Question", &name, inputs, &folders).map_err(rejected)?;
+        let (rule, names) = self.bench()?.rule(&model, QUESTION, &name, inputs, &folders).map_err(rejected)?;
         need!(inputs::names(&rule)? == inputs, "Unexpected predicate input declarations");
         // Without a model and Lake, the two are the same file on the same modules.
         if self.form.model != Source::None || self.lean.lake() {

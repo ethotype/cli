@@ -3,7 +3,7 @@
 //!
 //! Compiled modules in the folder of a project are never taken for what its sources say. Ethotype keeps its own in
 //! a private cache, and Lake checks the ones that it made.
-use super::form;
+use super::{LIBRARY_TEXT, MODEL_TEXT, QUESTION, form};
 use crate::{
     cache,
     content::{hex, sha256},
@@ -24,8 +24,8 @@ pub const MODEL: &str = "Model";
 pub const LIBRARY: &str = "Library";
 /// The folder of the files that Ethotype writes into a project, and the first part of their modules.
 pub const GENERATED: &str = "Ethotype";
-/// Compiled modules of a project that nobody has used for so long are removed.
-const UNUSED: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+/// Compiled modules of a project that nobody has used for so long are removed, and so are the texts of models.
+pub const UNUSED: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
 
 /// The imports of a Lean file, and where they end.
 pub fn header(text: &str) -> (Vec<String>, usize) {
@@ -111,6 +111,14 @@ pub fn generated(module: &str) -> bool {
     first(module) == GENERATED
 }
 
+/// Whether Ethotype has a module of that name itself. Lean would find only one of the two.
+fn taken(module: &str) -> bool {
+    let first = first(module);
+    lean::modules::ours(first)
+        || ["Pcc", "Layer_"].iter().any(|start| first.starts_with(start))
+        || [MODEL_TEXT, LIBRARY_TEXT, QUESTION].contains(&first)
+}
+
 /// The files that these modules consist of, each with the SHA-256 of its text, and every module that they import from
 /// elsewhere. `roots` are more folders with modules of the project, see [`Lean::roots`]. What Ethotype writes counts as
 /// from elsewhere, because it comes from ethotype.toml and not from its file.
@@ -138,6 +146,7 @@ pub fn closure(
             others.insert(module);
             continue;
         }
+        need!(!taken(&module), "Rename {name}. Ethotype uses that name itself");
         // Lake knows which of several files it takes. A digest has all of them.
         for (folder, path) in found {
             let text = text(folder, &name)?;
@@ -238,10 +247,11 @@ impl Lean {
         self.lake
     }
 
-    /// Supply a module that is in this folder. `stamp` says what it has.
+    /// Supply a module that is in this folder. `stamp` says what it has. An earlier build can have compiled a file of
+    /// that name, so this folder comes first.
     pub fn give(&mut self, module: &str, folder: &Path, stamp: &str) {
         if !self.folders.iter().any(|known| known == folder) {
-            self.folders.push(folder.into());
+            self.folders.insert(0, folder.into());
         }
         self.given.insert(module.into(), stamp.into());
     }
@@ -299,10 +309,11 @@ impl Lean {
             "{user} {module}, which is neither a file of this project nor a part of Lean. A project that uses packages, \
              such as Mathlib, needs a lakefile.toml, and then Ethotype builds it with Lake"
         );
-        let first = first(module);
+        // Lean looks for all of them where it finds the first part of the name.
         need!(
-            !first.starts_with("Pcc") && !first.starts_with("Layer_") && !["Predicate", "Verify"].contains(&first),
-            "Rename {name}. Ethotype uses that name itself"
+            !self.given.contains_key(first(module)),
+            "Rename the folder of {name}. {} is the published one that ethotype.toml names",
+            first(module)
         );
         let source = text(&self.here, &name)?;
         let mut parts =
@@ -440,6 +451,27 @@ mod tests {
         fs::write(here.join("Ethotype/Token.lean"), "import B").unwrap();
         let (files, others) = closure(here, &[], &["Ethotype.Token".into()]).unwrap();
         assert!(files.is_empty() && others.into_iter().eq(["Ethotype.Token"]));
+    }
+
+    #[test]
+    fn names_that_ethotype_uses_itself() {
+        let folder = TempDir::new().unwrap();
+        let (here, far) = (folder.path().join("here"), folder.path().join("far"));
+        fs::create_dir(&here).unwrap();
+        fs::create_dir(&far).unwrap();
+        for name in
+            ["Question", "EthotypeModelText", "EthotypeLibraryText", "Predicate", "Verify", "PccMine", "Layer_1"]
+        {
+            // Nobody asks for a file that is not there.
+            assert!(closure(&here, &[], &[name.into()]).is_ok());
+            for folder in [&here, &far] {
+                let path = folder.join(format!("{name}.lean"));
+                fs::write(&path, "").unwrap();
+                let err = closure(&here, std::slice::from_ref(&far), &[name.into()]).unwrap_err().text;
+                assert_eq!(err, format!("Rename {name}.lean. Ethotype uses that name itself"));
+                fs::remove_file(path).unwrap();
+            }
+        }
     }
 
     #[test]

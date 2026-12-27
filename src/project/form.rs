@@ -257,7 +257,7 @@ fn contract(here: &Path, name: &str, spec: &toml::Table) -> Result<Contract> {
 }
 
 /// The modules that such a list names, in the order of their names. An entry that is a folder of the project stands
-/// for every Lean file below it.
+/// for every Lean file below it, and for the file beside it that has its name.
 pub fn modules(here: &Path, items: &[String], key: &str) -> Result<Vec<String>> {
     let mut found = vec![];
     for item in items {
@@ -266,6 +266,8 @@ pub fn modules(here: &Path, items: &[String], key: &str) -> Result<Vec<String>> 
         if inside && folder.is_dir() {
             let before = found.len();
             walk(&folder, item, &mut found)?;
+            let beside = format!("{item}.lean");
+            found.extend(module(&beside).filter(|_| sys::regular(&here.join(&beside))));
             need!(found.len() > before, "{key} lists the folder {item}, which has no Lean file");
         } else {
             need!(named(item), "{key} lists {item}, which is neither a folder of this project nor a module");
@@ -435,6 +437,11 @@ mod tests {
         for bad in ["../x", "a b", "", "a..b", "/etc"] {
             assert!(list(&[bad]).is_err(), "{bad}");
         }
+        // The file beside a folder often imports everything in it, and can have more.
+        fs::write(folder.path().join("kit.lean"), "").unwrap();
+        fs::write(folder.path().join("empty.lean"), "").unwrap();
+        assert_eq!(list(&["kit"]).unwrap(), ["kit", "kit.B", "kit.deep.C"]);
+        assert_eq!(list(&["empty"]).unwrap(), ["empty"]);
         // Another file cannot import a-b.lean by its name.
         fs::write(folder.path().join("kit/a-b.lean"), "").unwrap();
         assert!(list(&["kit"]).unwrap_err().text.contains("kit/a-b.lean"));

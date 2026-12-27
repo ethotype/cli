@@ -109,7 +109,7 @@ A proof holds at most 1 MiB. Every definition and lemma that it uses beyond Lean
 
 ### Share lemmas in a library
 
-Name the modules with lemmas for all contracts at the top of `ethotype.toml`. A folder stands for all Lean files in it.
+Name the modules with lemmas for all contracts at the top of `ethotype.toml`. A folder stands for all Lean files in it and for the file with its name beside it, so `Lemmas` is `Lemmas/…` and `Lemmas.lean`.
 
 ```toml
 library = ["Lemmas", "kit"]
@@ -146,7 +146,7 @@ model = "bafy…"
 library = "bafy…"
 ```
 
-Files then `import Model` and `import Library`. This is how [`ethotype init RULE`](#prove-somebody-elses-rule) sets up a project. A published model has definitions and types only. It has no `simp` attributes, no notation, no default values of fields and none of the equation lemmas that Lean makes for its own `simp`. If you have the source of the model, name its modules instead. That gives the same CID, and your proofs can use everything in them.
+Files then `import Model` and `import Library`. This is how [`ethotype init RULE`](#prove-somebody-elses-rule) sets up a project. Without Lake, files of the project with these two names do not count any more. A published model has definitions and types only. It has no `simp` attributes, no notation, no default values of fields and none of the equation lemmas that Lean makes for its own `simp`. If you have the source of the model, name its modules instead. That gives the same CID, and your proofs can use everything in them.
 
 ## Publish the build
 

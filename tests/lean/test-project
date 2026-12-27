@@ -447,6 +447,9 @@ def packages(work, home):
     copy = Project.__new__(Project)
     copy.folder, copy.env = work / "moved", project.env
     assert "Project changed" in copy.publish(node, status=2)[0].stderr
+    # Names that Ethotype uses itself, wherever they are.
+    kit.write({"deep/Question.lean": "", "deep/Kit.lean": "import Question\n" + (kit.folder / "deep/Kit.lean").read_text()})
+    project.refused("Rename Question.lean. Ethotype uses that name itself")
 
 
 def unasked(work, home):
@@ -647,6 +650,41 @@ def direct(work, home):
     project.run("env", "lean", "Use.lean")
 
 
+def replaced(work, home):
+    """Files called Model.lean and Library.lean give way to the published ones that ethotype.toml names later."""
+    toml = ('model = {}\nlibrary = {}\n[properties]\nshort = "Short.lean"\n[contracts.token]\ncode = "token.hex"\n'
+            'proofs = ["Token.lean"]\n')
+    fact = "import Model\ntheorem Fact.size (n : Nat) (h : n < {0}) : n < Model.limit := h\n"
+    files = {"token.hex": "00", "Short.lean": "import Model\ndef Short (code : ByteArray) : Prop := code.size < Model.limit\n",
+             "Token.lean": "import Short\nimport Library\nimport Ethotype.Token\n"
+                           "theorem Token.short : Short Token.code := Fact.size _ (by decide +kernel)\n",
+             "Use.lean": "import Model\nexample : Model.limit = 7 := rfl\n"}
+    own = toml.format('["Model"]', '["Library"]')
+    first = Project(work / "first", dict(files, **{"ethotype.toml": own, "Model.lean": "def Model.limit : Nat := 7\n",
+                                                   "Library.lean": fact.format(7)}), home)
+    first.run("build")
+    note = first.note()
+    second = Project(work / "second", dict(files, **{"ethotype.toml": own, "Model.lean": "def Model.limit : Nat := 5\n",
+                                                     "Library.lean": fact.format(5)}), home)
+    second.run("build")
+    assert second.note()["properties"] != note["properties"]
+    shutil.copytree(first.folder / ".ethotype/blocks", second.folder / ".ethotype/blocks", dirs_exist_ok=True)
+    # The files are still there, and so is what Ethotype has compiled from them.
+    second.write({"ethotype.toml": toml.format(*(json.dumps(note[layer]) for layer in ("model", "library")))})
+    second.run("env", "lean", "Use.lean")
+    # Texts that nobody has used for a month do not stay in the cache.
+    unused = home / "cache/ethotype/texts" / ("0" * 64)
+    unused.mkdir()
+    os.utime(unused, (0, 0))
+    second.run("build")
+    assert not unused.exists()
+    assert [second.note()[key] for key in ("properties", "model", "library")] == [note[key] for key in ("properties", "model", "library")]
+    assert [proof["claim"] for proof in second.note()["proofs"]] == ["PASS"]
+    # Lean looks for all modules below one name in one place.
+    second.write({"Model/More.lean": "", "Token.lean": "import Model.More\n" + files["Token.lean"]})
+    second.refused("Rename the folder of Model/More.lean. Model is the published one that ethotype.toml names")
+
+
 def sides(work, home):
     """The rule can stand on either side of ↔, also beside a function that returns a Bool."""
     bounded = "Bounded Token.code most"
@@ -718,7 +756,7 @@ def main():
                     pool.submit(prover, work, blocks, note), pool.submit(renamed, work, home),
                     pool.submit(mistakes, work, home), pool.submit(unasked, work, home),
                     pool.submit(meaning, work, home), pool.submit(limits, work, home), pool.submit(lake, work, home, note),
-                    *(pool.submit(part, work, home) for part in (sides, listed, direct, packages))]
+                    *(pool.submit(part, work, home) for part in (sides, listed, direct, replaced, packages))]
             for job in jobs:
                 job.result()
     print("A project, what it publishes, a stranger's proofs of its rules, Lake, and what each of them can get wrong")
