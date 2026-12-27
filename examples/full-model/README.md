@@ -9,7 +9,14 @@ This folder has four rules about what deployed bytecode does when it runs, and s
 | [`manager-only-entry`](#manager-only-entry) | Only the pool manager can make a callback of a Uniswap v4 hook succeed. | WETHHook, for the pool manager of Ethereum mainnet |
 | [`signer-only-payment`](#signer-only-payment) | Every successful call with calldata to an account carries a signature of its signer over the recipient and the amount. | The single-signer account of [`examples/recovery`](../recovery/), for every signer |
 
-**The blocks of these files are not published yet.** Their CIDs are [below](#the-blocks). What is published comes from an older model and in an older format, see [the end](#what-is-published).
+The rules and proofs are published at `winterlock.app`, so you can check a contract without building anything here:
+
+```sh
+ethotype check winterlock.app/quiet-transfer 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2
+ethotype check winterlock.app/exact-transfer 0x6B175474E89094C44Da98b954EedeAC495271d0F
+```
+
+The first is WETH9 and the second is DAI, both on Ethereum mainnet.
 
 ## Build and check
 
@@ -46,7 +53,6 @@ Each answers PASS. `signer-only-payment` reads a storage slot, so it needs an ac
 | `weth9/`, `dai/`, `wethhook/`, `account/`, `irm/` | One folder for each contract. |
 | `lift.py` | Makes the generated files of a contract again and compares them. |
 | `unported/rules/` | Other statements that these rules were weighed against, with proofs of how they relate. They are for the older model and are not compiled. |
-| `published.json`, `catalog.toml` | What is published from the older model. |
 
 In the folder of a contract, here with the names for WETH9:
 
@@ -236,7 +242,7 @@ and `NAME.+` to the `globs` in `lakefile.toml`. `ethotype build` compiles and ch
 
 ## The blocks
 
-**Not published yet.** These CIDs come from the files here, and `tests/full-model` compares the first one. They change with every change of a rule, the model or the format until a release fixes them.
+These CIDs come from the files here, and `tests/full-model` compares the first one. All blocks are on IPFS. [`catalogs/winterlock.app.toml`](../../catalogs/winterlock.app.toml) lists the four rules and the index of the proofs under the name `winterlock.app`.
 
 | What | CID | Text | Compressed | Steps of the kernel |
 | --- | --- | --- | --- | --- |
@@ -254,10 +260,6 @@ and `NAME.+` to the `globs` in `lakefile.toml`. `ethotype build` compiles and ch
 | Library for WETHHook | `bafyreidxxcelghgkmbu5nzucw2vgbt3vjisxln2an25gidjca72fe5566e` | 1.3 MB in 2 blocks | 216 KB | 1,363,840 |
 | Library for the account | `bafyreiff4npmucolay7i7klkxrtge27bz2iyipuhe5l6fgmlxrx4ebymri` | 0.9 MB in 1 block | 147 KB | 308,832 |
 
-Six proofs of 194 to 378 bytes and four files of [names](../../docs/format.md#names) for `ethotype show`, of 3 to 7 KB, come with them. That makes 58 blocks and 11.4 MB. The first check takes a wallet about 50 seconds and 1.1 GB of memory, because the kernel goes through the model and the libraries once. After that a check takes about 4 seconds.
+Six proofs of 194 to 378 bytes and four files of [names](../../docs/format.md#names) for `ethotype show`, of 3 to 7 KB, come with them, and so does the bytecode of the four contracts. That makes 63 blocks and 11.4 MB. The first check takes a wallet about 50 seconds and 1.1 GB of memory, because the kernel goes through the model and the libraries once. After that a check takes about 4 seconds.
 
 The library for all contracts has what a proof about the next contract needs too: `kit/` and Blanc's lemmas for single instructions. So a proof for a further contract adds one library of a few hundred kilobytes and one small table. The certificate of a contract costs the kernel 140 to 240 steps for each byte.
-
-## What is published
-
-The catalog `bafkreic6wbnjd4s6sqeu7u3k32oh24s6yv2kmnd626ilpxm6hdfhs36gym` has the four rules and six proofs of an older model, in formats that no release reads and that this version does not read either. [`published.json`](published.json) lists its CIDs, and [`catalog.toml`](catalog.toml) is its source. Its files, and how to check it, are in this folder at commit `ef762d3`. `ethotype publish` sends the blocks above and will replace it.

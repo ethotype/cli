@@ -16,7 +16,7 @@ From the repository root, run `./tools/examples --help` for the full list. Try t
 
 ## Rules on a full model of the EVM
 
-[Four rules about contracts](../examples/full-model/) are stated and proved in Lean on a complete model of the EVM. A token's `transfer` starts no call, and it moves exactly the amount and changes nothing else, both for WETH9 and for DAI. Only the pool manager can make a callback of a Uniswap v4 hook succeed, for WETHHook. Every successful call with calldata to a single-signer account carries a signature of its signer. The folder is a project for [`ethotype build`](authoring.md#use-lake-and-other-packages), which needs Lake, and its README says how the proofs work and how to write one for another contract. The blocks are not published yet.
+[Four rules about contracts](../examples/full-model/) are stated and proved in Lean on a complete model of the EVM. A token's `transfer` starts no call, and it moves exactly the amount and changes nothing else, both for WETH9 and for DAI. Only the pool manager can make a callback of a Uniswap v4 hook succeed, for WETHHook. Every successful call with calldata to a single-signer account carries a signature of its signer. The folder is a project for [`ethotype build`](authoring.md#use-lake-and-other-packages), which needs Lake, and its README says how the proofs work and how to write one for another contract. The rules and proofs are published at `winterlock.app`.
 
 ## The idea, without the CLI
 
