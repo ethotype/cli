@@ -474,7 +474,7 @@ fn check_all(
         Some(terms) => world.described(terms)?.entries,
         None => catalog::load(world, source, false)?.entries,
     };
-    let sources = if source.is_none() && terms.is_none() { saved_sources(world) } else { BTreeMap::new() };
+    let sources = if source.is_none() { saved_sources(world)? } else { BTreeMap::new() };
     // The domain of this catalog can publish notices, and so can each domain that a choice was saved from.
     let domain = source.and_then(notice_domain);
     let asked: Vec<&str> = domain.into_iter().chain(sources.values().map(String::as_str)).collect();
@@ -534,10 +534,14 @@ fn notice_domain(reference: &str) -> Option<&str> {
     Some(source).filter(|source| is_domain(source) && domains::name(source).is_ok())
 }
 
+/// Whether this can only be the name of a rule in ethotype.toml.
+fn local_name(reference: &str) -> bool {
+    content::slug(reference) && !cid_of_any_kind(reference)
+}
+
 /// A property CID, and the rule itself if this directory has it. Compiles the author's own rules if needed.
 fn resolve(world: &dyn World, reference: &str, browse: bool) -> Result<(String, Option<Rule>)> {
-    if content::slug(reference)
-        && !cid_of_any_kind(reference)
+    if local_name(reference)
         && let Some(mut terms) = local_terms(world, true)?
     {
         let Some(rule) = terms.remove(reference) else {
@@ -553,8 +557,7 @@ fn resolve(world: &dyn World, reference: &str, browse: bool) -> Result<(String, 
 /// The rule that somebody wants to prove in this directory: one that ethotype.toml names, or a published one.
 fn choice(world: &dyn World, reference: &str) -> Result<Choice> {
     let file = world.folder().join(catalog::FILE);
-    let named = |text: &str| content::slug(text) && !cid_of_any_kind(text);
-    if named(reference) && file.exists() && !bundle::saved(world.folder())? {
+    if local_name(reference) && file.exists() && !bundle::saved(world.folder())? {
         let rules = catalog::table(&catalog::read_text(&file)?)?;
         let hint = suggestion(reference, rules.keys().map(String::as_str));
         need!(rules.contains_key(reference), "No property named {reference} in ethotype.toml.{hint} Try ethotype list");
@@ -563,15 +566,21 @@ fn choice(world: &dyn World, reference: &str) -> Result<Choice> {
     let (key, local) = resolve(world, reference, false)?;
     let rule = read_rule(world, &key, local)?;
     let (source, name) = reference.split_once('/').map_or((None, reference), |(source, name)| (Some(source), name));
-    let label = if named(name) { name.into() } else { format!("rule-{}", &key[key.len() - 8..]) };
+    let label = if local_name(name) { name.into() } else { format!("rule-{}", &key[key.len() - 8..]) };
     let source = source.filter(|source| is_domain(source)).map(String::from);
     Ok(Choice::Published { names: names(world, &key), rule, label, source })
 }
 
-/// The domains that the choices in ethotype.toml were saved from, by their names. ethotype add writes them.
-fn saved_sources(world: &dyn World) -> BTreeMap<String, String> {
+/// The domains that the choices in ethotype.toml were saved from, by their names. ethotype add, init and prove write
+/// them. Their notices count, so a file that cannot be read is an error and never no domain.
+fn saved_sources(world: &dyn World) -> Result<BTreeMap<String, String>> {
     let file = world.folder().join(catalog::FILE);
-    if file.is_file() { catalog::local(&file).map(|(_, sources)| sources).unwrap_or_default() } else { BTreeMap::new() }
+    if sys::present(&file) { catalog::sources(&file) } else { Ok(BTreeMap::new()) }
+}
+
+/// The domain that the rule with this name in ethotype.toml was saved from. None for every other way to name a rule.
+fn saved_source(world: &dyn World, reference: &str) -> Result<Option<String>> {
+    Ok(if local_name(reference) { saved_sources(world)?.remove(reference) } else { None })
 }
 
 fn read_rule(world: &dyn World, key: &str, local: Option<Rule>) -> Result<Rule> {
@@ -693,8 +702,8 @@ fn show(world: &dyn World, reference: &str, definition: Option<&str>) -> Result 
         return Ok(());
     }
     let (key, local) = resolve(world, reference, true)?;
-    let sources = if local.is_none() { saved_sources(world) } else { BTreeMap::new() };
-    let domain = sources.get(reference).map(String::as_str).or_else(|| notice_domain(reference));
+    let source = saved_source(world, reference)?;
+    let domain = source.as_deref().or_else(|| notice_domain(reference));
     let domains: Vec<_> = domain.into_iter().collect();
     let rule = read_rule(world, &key, local)?;
     // The lists are read while Lean prints the rule.
@@ -836,8 +845,8 @@ fn check_command(world: &dyn World, args: &Args) -> Result<i32> {
     let target = target_of(&target).map_err(|err| usage(&err.text))?;
     let (prop, local) = resolve(world, &reference, false)?;
     need!(valid(&prop, Codec::Dag), "Expected a property CID. Use --catalog for a catalog CID");
-    let sources = if local.is_none() { saved_sources(world) } else { BTreeMap::new() };
-    let source = sources.get(&reference).map(String::as_str);
+    let source = saved_source(world, &reference)?;
+    let source = source.as_deref();
     let domains: Vec<_> = source.or_else(|| notice_domain(&reference)).into_iter().collect();
     // The lists of notices are read beside the check, which does not wait for them before it has a verdict.
     let watch = Watch::start(world, &domains, accepted)?;
@@ -1399,6 +1408,17 @@ mod tests {
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, _) = run(&world, &["check", "--local", &code]);
         assert!(status == 0 && out.starts_with(&format!("rule PASS source=runtime proof={proof} ")), "{out}");
+        // A project with contracts and rules of its own keeps its choices too.
+        library::start(None);
+        let more = "mine = \"Mine.lean\"\n[contracts.token]\ncode = \"one.hex\"\n";
+        let saved = std::fs::read_to_string(world.folder.path().join(catalog::FILE)).unwrap();
+        world.file(catalog::FILE, format!("{saved}{more}"));
+        world.terms = Some(Terms::from([("rule".into(), term()), ("mine".into(), other())]));
+        world.verdicts.borrow_mut().push_back(Pass);
+        let (status, out, _) = run(&world, &["check", "rule", &code]);
+        assert!(status == 0 && out.starts_with(&format!("PASS source=runtime proof={proof} ")), "{out}");
+        world.file(catalog::FILE, saved);
+        world.terms = None;
         // Lean still decides. A proof that it refuses is no answer.
         library::start(None);
         let (status, out, _) = run(&world, &["check", "rule", &code]);

@@ -276,6 +276,21 @@ pub fn names(entry: &toml::Value) -> Option<String> {
     entry.as_table()?.get("names").map(|key| key.as_str().unwrap_or_default().into())
 }
 
+/// The domain that an entry of a local file was saved from.
+pub fn domain<'a>(label: &str, source: &'a toml::Value) -> Result<&'a str> {
+    let source = source.as_str().ok_or_else(|| invalid!("Expected a domain as the source of {label}"))?;
+    domains::name(source).map_err(|err| invalid!("Expected a domain as the source of {label}. {err}"))?;
+    Ok(source)
+}
+
+/// The domains that the published rules in a local file were saved from, by their names there. A project can have them
+/// beside Lean files and contracts.
+pub fn sources(path: &Path) -> Result<BTreeMap<String, String>> {
+    let rules = table(&read_text(path)?)?;
+    let saved = rules.iter().filter_map(|(label, value)| Some((label, value.get("source")?)));
+    saved.map(|(label, source)| Ok((label.clone(), domain(label, source)?.into()))).collect()
+}
+
 /// Fixed CIDs and the domains they came from.
 type Local = (BTreeMap<String, String>, BTreeMap<String, String>);
 
@@ -288,9 +303,7 @@ pub fn parse(text: &str) -> Result<Local> {
                 return Err(invalid!("Expected cid, and optionally {EXTRA} for {label}"));
             };
             if let Some(source) = fields.remove("source") {
-                let source = source.as_str().ok_or_else(|| invalid!("Expected a domain as the source of {label}"))?;
-                domains::name(source)?;
-                sources.insert(label.clone(), source.into());
+                sources.insert(label.clone(), domain(&label, &source)?.into());
             }
             value = key;
         }

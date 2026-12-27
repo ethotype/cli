@@ -8,6 +8,7 @@ a day, and nobody who answers without a signature can add a notice or take one a
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import time
 
@@ -87,10 +88,10 @@ class Lab:
             time.sleep(0.1)
         return len(left)
 
-    def wallet(self, *args, status=0, **settings):
+    def wallet(self, *args, status=0, cwd=None, **settings):
         """Run the wallet. Returns stdout and stderr."""
         env = dict(self.lab.client, **settings)
-        done = subprocess.run([self.lab.reader, *args], env=env, cwd=env["HOME"], capture_output=True, text=True,
+        done = subprocess.run([self.lab.reader, *args], env=env, cwd=cwd or env["HOME"], capture_output=True, text=True,
                               timeout=180)
         if done.returncode != status:
             raise RuntimeError(f"ethotype {args} returned {done.returncode}, expected {status}: {done.stdout}{done.stderr}")
@@ -219,6 +220,22 @@ def run_flow():
         # The notice is the domain's. A rule that is named by its CID has only the list of the default.
         passes(lab.wallet("check", prop, addr)[0])
         passes(lab.wallet("check", "--catalog", catalog, addr)[0].removeprefix("exit ").removesuffix(f" property={prop}"))
+        # A project keeps the notices of the domain for the rule that it took from there, also with a contract and a
+        # rule of its own.
+        project = Path(lab.lab.client["HOME"]) / "project"
+        project.mkdir()
+        lab.wallet("init", ref, cwd=project)
+        (project / "Mine.lean").write_text("def Mine (code : ByteArray) : Prop := code.size < 512\n")
+        shutil.copy(runtime, project / "token.hex")
+        saved = (project / "ethotype.toml").read_text()
+        assert f'source = "{DOMAIN}"' in saved, saved
+        (project / "ethotype.toml").write_text(f'{saved}mine = "Mine.lean"\n[contracts.token]\ncode = "token.hex"\n')
+        lab.wallet("build", cwd=project)
+        out, _ = lab.wallet("check", "exit", addr, status=2, cwd=project)
+        assert out == f"UNKNOWN block={block} {reason}", out
+        out, _ = lab.wallet("check", "--local", addr, status=2, cwd=project)
+        assert f"exit UNKNOWN block={block} {reason} property={prop}" in out.splitlines(), out
+        assert f"Notice       {about}" in lab.wallet("show", "exit", cwd=project)[0]
         # The setting replaces both sources: no list, or the list by its CID from IPFS without any name.
         lab.asked()
         passes(lab.wallet("check", ref, addr, ETHOTYPE_NOTICES="none")[0])

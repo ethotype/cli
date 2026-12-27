@@ -199,6 +199,7 @@ fn entry(here: &Path, label: &str, value: &toml::Value) -> Result<Entry> {
                 "Expected cid, and optionally {} for {label}",
                 catalog::EXTRA
             );
+            spec.get("source").map(|source| catalog::domain(label, source)).transpose()?;
             let cid = spec["cid"].as_str().filter(|cid| valid(cid, Codec::Dag));
             return Ok(Entry::Cid(cid.ok_or_else(|| invalid!("Invalid property CID for {label}"))?.into()));
         }
@@ -311,6 +312,15 @@ mod tests {
 
     fn parse(here: &Path, text: &str) -> Result<Form> {
         Form::parse(here, text)
+    }
+
+    #[test]
+    fn a_source_is_a_domain() {
+        let (folder, rule) = (folder(), cid(b"rule", Codec::Dag));
+        for (source, good) in [("\"x.org\"", true), ("\"x\"", false), ("5", false)] {
+            let text = format!("[properties]\nfar = {{ cid = \"{rule}\", source = {source} }}\n");
+            assert_eq!(parse(folder.path(), &text).is_ok(), good, "{source}");
+        }
     }
 
     #[test]

@@ -81,7 +81,7 @@ The line of a verdict that stands against a notice ends with `accepted_model=`, 
 | The rule is named as | Lists that count |
 |---|---|
 | `DOMAIN/NAME`, or `DOMAIN` for the whole catalog | The list of that domain and the list of `winterlock.app`. |
-| A name that `ethotype add` saved from a domain | The list of that domain and the list of `winterlock.app`. |
+| A name in `ethotype.toml` that `ethotype add`, `init` or `prove` saved from a domain, so its entry has a `source` | The list of that domain and the list of `winterlock.app`, also in a project with contracts and rules of its own. |
 | A catalog CID, a property CID, a fetched copy, or a rule of your own project | The list of `winterlock.app`. |
 
 `ethotype check --local` gives a rule that the folder saved under several names one answer, so the lists of all domains that it was saved from count for it. One command asks up to 16 domains and `winterlock.app`. If a folder names more, it says which list it has not read, and the next command asks for that one.

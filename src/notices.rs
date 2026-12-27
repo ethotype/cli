@@ -2336,6 +2336,56 @@ mod tests {
             assert!(exit == 2 && out.lines().all(|line| line.contains(" other.org: The model is known")), "{out}");
         }
 
+        /// `ethotype prove` writes a contract into ethotype.toml, and from then on the folder is a project. The
+        /// notices of the domain that a rule was saved from count there as before.
+        #[test]
+        fn a_project_keeps_the_notices_about_its_saved_rules() {
+            let mut world = Fake::new();
+            contract(&mut world, FIRST, b"\x01");
+            let own = Rule::plain("pcc-rule-v1\nc ByteArray\nc False\nl 0 1\n");
+            let (prop, _) = proved(&mut world);
+            let mine = world.publish(&own);
+            world.offer(&mine, b"\x01", &made(b"\x01"));
+            let choice = format!("quiet = {{ cid = \"{prop}\", source = \"{DOMAIN}\", summary = \"?\" }}\n");
+            let more = "mine = \"Mine.lean\"\nbounded = { file = \"Bounded.lean\", inputs = [\"wallet:a\"] }\n\
+                        [contracts.token]\ncode = \"code.hex\"\nproofs = [\"Token.lean\"]\n";
+            world.lists.insert(DOMAIN.into(), Some(listed(&world, &model(), vec![wrong()])));
+            world.lists.insert(DEFAULT.into(), None);
+            world.notices = None;
+            for project in [false, true] {
+                world.file(catalog::FILE, format!("[properties]\n{choice}{}", if project { more } else { "" }));
+                let rules = crate::project::Terms::from([("quiet".into(), term()), ("mine".into(), own.clone())]);
+                world.terms = Some(rules).filter(|_| project);
+                let said = format!("{DOMAIN}: The model is known to be wrong.");
+                let (exit, out, _) = checked(&world, Pass, &["check", "quiet", FIRST]);
+                assert!(exit == 2 && out.starts_with("UNKNOWN") && out.contains(&said), "{project} {out}");
+                let (exit, out, _) = checked(&world, Pass, &["show", "quiet"]);
+                assert!(exit == 0 && out.contains(&format!("Notice       {said}")), "{project} {out}");
+                // Both rules are on one model, and only the choice comes from the domain.
+                world.verdicts.borrow_mut().extend([Pass, Pass]);
+                let (exit, out, _) = run(&world, &["check", "--local", FIRST]);
+                let line = |name: &str| out.lines().find(|line| line.starts_with(name)).unwrap_or_default().to_string();
+                assert!(exit == 2 && line("quiet UNKNOWN").contains(&said), "{project} {out}");
+                assert_eq!(line("mine PASS").is_empty(), !project, "{out}");
+                world.verdicts.take();
+                if project {
+                    let (exit, out, _) = checked(&world, Pass, &["check", "mine", FIRST]);
+                    assert!(exit == 0 && out.starts_with("PASS"), "{out}");
+                    assert!(!run(&world, &["show", "mine"]).1.contains("Notice"));
+                }
+            }
+            // A source that nobody can read is an error, and never no source.
+            for bad in ["5", "\"no domain\""] {
+                let choice = choice.replace(&format!("\"{DOMAIN}\""), bad);
+                world.file(catalog::FILE, format!("[properties]\n{choice}{more}"));
+                for args in [&["check", "quiet", FIRST][..], &["check", "--local", FIRST], &["show", "quiet"]] {
+                    let (exit, out, err) = checked(&world, Pass, args);
+                    let said = out + &err;
+                    assert!(exit == 2 && !said.contains("PASS") && said.contains("source of quiet"), "{said}");
+                }
+            }
+        }
+
         #[test]
         fn a_result_names_the_notices_for_people_and_in_json() {
             let mut world = Fake::new();
