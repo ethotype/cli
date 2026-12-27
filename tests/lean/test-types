@@ -17,6 +17,7 @@ What must never be a PASS is in test-types-refused.
 """
 from hashlib import sha256
 import os
+import re
 from pathlib import Path
 import sys
 import zlib
@@ -102,13 +103,15 @@ def main(work):
     # The type of the model stays one of its names, although a type of the rule has the same shape.
     assert b"\nc Plain.Close\n" in tables["Reach"] and brought["Reach"] == brought["Twins"], brought["Reach"]
     assert len(brought["Chain"]) == 4 and len(brought["Moves"]) == 2 and brought["Moves"] == brought["Into"]
-    # Lean shows such a rule with its types.
+    # Lean shows such a rule with its types, under the names of its author.
     for name in ("Three", "Data", "Walk", "Mutual", "Nested"):
         text = run("show", name.lower(), cwd=rules.folder).stdout
         types = [(params, *type) for params, types in brought[name] for type in types]
-        assert all(f"-- T{i} is the type {type}, which the rule brings, with {params} parameters\nT{i} : " in text
-                   and text.count(type) == 1 for i, (params, type, *_) in enumerate(types, 1)), text
-        assert name != "Three" or "T1.c0 : ∀ (a : ByteArray) (a_1 : Nat)" in text, text
+        for params, type, *_ in types:
+            title = rf"-- (\S+) is the type {re.escape(type)}, which the rule brings, with {params} parameters\n\1 : "
+            assert re.search(title, text) and text.count(type) == 1, (type, text)
+        # This rule is there three times with other names. The first of its entries, `drei`, has given the names.
+        assert name != "Three" or "Passt.beides : ∀ (bytes : ByteArray) (zahl : Nat)" in text, text
 
     # A library declares the types of the rules under the names of their shapes, and no type of that shape under
     # the name of its author. What Lean made for the author's type is a definition like any other.

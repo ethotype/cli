@@ -234,11 +234,22 @@ class Vectors:
             assert answers == ["UNKNOWN"] and reason in said, (name, reason, said[-1500:])
 
     def list(self, item):
-        """An index leads to a proof or does not, a catalog is listed or is not, and a notice counts or does not."""
+        """An index leads to a proof or does not, a catalog is listed or is not, names show a rule or do not fit it,
+        and a notice counts or does not."""
         name, entry = item
         key, good, checks = entry["cid"], entry["good"], self.corpus["checks"]
         last = checks["PASS"]["proofs"][-1]
         code = self.file(checks["PASS"]["contracts"][0])
+        if entry["kind"] == "names":
+            folder = self.work / f"names-{key}"
+            folder.mkdir()
+            (folder / "rule").write_bytes(self.blocks[undag(self.blocks[entry["rule"]])["predicate"]])
+            (folder / "names").write_bytes(self.blocks[key])
+            done = self.run("lean-check", "inspect", folder / "rule", "--names", folder / "names")
+            reason = self.reasons[name]
+            assert (done.returncode == 0) == good and reason in done.stderr, (name, reason, done.stdout, done.stderr)
+            assert not good or "fun (code : ByteArray)" in done.stdout, done.stdout
+            return
         if entry["kind"] == "catalog":
             done = self.run("list", key, "--json")
             assert (done.returncode == 0) == good and (not good or len(json.loads(done.stdout)) == 2), (name, done)
@@ -275,7 +286,7 @@ def documented(blocks):
         first = fence.split("\n")[0]
         if re.fullmatch("[0-9a-f]+", first) and len(first) > 2:
             fence = fence.replace("\n", "")
-        elif not re.match(r"pcc-rule-v1$|pcc-proof-v1 [A-Z]+ \d|\{", first):
+        elif not re.match(r"pcc-(rule|names)-v1$|pcc-proof-v1 [A-Z]+ \d|\{", first):
             continue
         assert fence in known, fence
         shown += 1

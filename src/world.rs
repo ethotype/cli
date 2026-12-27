@@ -144,6 +144,16 @@ pub trait World {
         lean::inspect(rule, name)
     }
 
+    /// The CID of the names for the definitions of a rule, from the last build here or from a catalog.
+    fn names(&self, key: &str) -> Option<String> {
+        project::names(key).or_else(|| library::names(key))
+    }
+
+    /// The rule with these names, or why they are not for it.
+    fn named(&self, rule: &Rule, names: &[u8]) -> Result<std::result::Result<String, String>> {
+        lean::named(rule, names)
+    }
+
     /// Proofs in this directory.
     fn saved(&self, reference: &str, code: &[u8]) -> Vec<(PathBuf, Vec<u8>)> {
         project::proofs(reference, code)
@@ -365,7 +375,7 @@ pub mod fake {
 
         fn described(&self, terms: &Terms) -> Result<Catalog> {
             let entries = terms.iter().map(|(name, rule)| Ok((name.clone(), identity::property_id(rule)?)));
-            Catalog::new(entries.collect::<Result<_>>()?, BTreeMap::new(), vec![])
+            Catalog::new(entries.collect::<Result<_>>()?, BTreeMap::new(), BTreeMap::new(), vec![])
         }
 
         fn domain(&self, domain: &str, _: bool) -> Result<String> {
@@ -517,6 +527,16 @@ pub mod fake {
         fn inspect(&self, rule: &Rule, name: Option<&str>) -> Result<String> {
             self.call(format!("inspect {}", identity::property_id(rule)?));
             Ok(name.unwrap_or("True").into())
+        }
+
+        fn names(&self, key: &str) -> Option<String> {
+            library::names(key)
+        }
+
+        fn named(&self, rule: &Rule, names: &[u8]) -> Result<std::result::Result<String, String>> {
+            self.call(format!("named {}", identity::property_id(rule)?));
+            let text = String::from_utf8_lossy(names).into_owned();
+            Ok(if text.starts_with("pcc-names-v1") { Ok(text) } else { Err("they are something else".into()) })
         }
 
         fn saved(&self, _: &str, _: &[u8]) -> Vec<(PathBuf, Vec<u8>)> {

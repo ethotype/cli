@@ -181,14 +181,18 @@ impl Bench {
         name: &str,
         inputs: &[String],
         more: &[PathBuf],
-    ) -> Result<Rule> {
+    ) -> Result<(Rule, Option<Vec<u8>>)> {
         let header = String::from_utf8_lossy(&inputs::header(inputs)?).into_owned();
-        let out = self.place()?.join("rule.expr");
-        let args = vec!["rule".into(), module.into(), name.into(), header.into(), out.clone().into()];
+        let place = self.place()?;
+        let (out, names) = (place.join("rule.expr"), place.join("rule.names"));
+        let mut args: Vec<OsString> = [module, name, &header].map(Into::into).to_vec();
+        args.insert(0, "rule".into());
+        args.extend([out.clone().into(), names.clone().into()]);
         let below = Below { model: model.clone(), libraries: vec![] };
         let used = self.run(&below, more, args)? == "MODEL\n";
         let table = read(&out, limits::RULE, "The table of this rule")?;
-        Ok(if used { Rule::new(table, model.clone()) } else { Rule::plain(table) })
+        let names = if names.is_file() { Some(read(&names, limits::TEXT, "The names in this rule")?) } else { None };
+        Ok((if used { Rule::new(table, model.clone()) } else { Rule::plain(table) }, names))
     }
 
     /// An error if the project reads the rule in another way than its table.

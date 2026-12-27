@@ -1,6 +1,7 @@
 import PccExport
 import PccPack
 import Predicate
+import PccNames
 import PccModel
 import PccText
 import Lean.Meta.AppBuilder
@@ -14,11 +15,133 @@ import Lean.Meta.AppBuilder
 open Lean Meta PCC.Producer
 namespace PCC.Stated
 
+/- Names for a rule -/
+
+/-- What the names of a rule are taken from. -/
+private structure Origin where
+  env : Environment
+  base : Environment
+  shapes : Shapes
+  /-- Whether a definition or a type of the author can be shown under this name. -/
+  free : Name → Bool
+  /-- What a constant begins with. No variable can have such a name. -/
+  firsts : NameSet
+
+private structure Names where
+  ids : Std.HashMap Export.Exact Nat := {}
+  rows : Array String := #[]
+  encoded : Std.HashMap String Nat := {}
+  /-- The rows of definitions, and the types that have a row or are getting one. -/
+  definitions : NameMap Nat := {}
+  types : NameSet := {}
+
+private abbrev Naming := ReaderT Origin <| StateT Names IO
+
+private def put (row : String) : Naming Nat := do
+  if let some i := (← get).encoded[row]? then return i
+  modifyGet fun s => (s.rows.size, { s with rows := s.rows.push row, encoded := s.encoded.insert row s.rows.size })
+
+/-- The name of a definition or a type, or `-` if it has none that can be shown. -/
+private def Origin.whole (origin : Origin) (n : Name) : String :=
+  let n := privateToUserName n
+  let text := n.toString false
+  if Names.whole? text == some n && origin.free n then text else "-"
+
+mutual
+
+/-- The row of a term of the author. A definition with a name is a row of its own, and one without a name is written
+    out. For the rest see `PCC.Producer.canon`, which writes the term for the rule. -/
+private partial def spell (e : Expr) : Naming Nat := do
+  if let some i := (← get).ids[(⟨e⟩ : Export.Exact)]? then return i
+  let origin ← read
+  let bound := fun (n : Name) =>
+    if (Names.single? (n.toString false)).isSome && !origin.firsts.contains n then n.toString false else "-"
+  let shape := fun (n : Name) => return (← typed n).getD n
+  let i ← match e with
+    | .app (.app (.const ``autoParam _) x) _ | .app (.app (.const ``optParam _) x) _ => spell x
+    | .app f x => put s!"a {← spell f} {← spell x}"
+    | .lam n t b _ => put s!"l {bound n} {← spell t} {← spell b}"
+    | .forallE n t b _ => put s!"p {bound n} {← spell t} {← spell b}"
+    | .letE n t v b _ => put s!"d {bound n} {← spell t} {← spell v} {← spell b}"
+    | .bvar i => put s!"b {i}"
+    | .lit (.natVal n) => put s!"n {n}"
+    | .sort u => put s!"s {u.toNat.getD 0}"
+    | .mdata _ x => spell x
+    | .proj n i x => put s!"j {(← shape n).toString false} {i} {← spell x}"
+    | .const n us => constant n us
+    | _ => throw <| IO.userError s!"unsupported term {e}"
+  modify fun s => { s with ids := s.ids.insert ⟨e⟩ i }
+  return i
+
+private partial def constant (n : Name) (us : List Level) : Naming Nat := do
+  let origin ← read
+  if let some i := (← get).definitions.find? n then return i
+  if !origin.base.contains n && (origin.shapes.shaped.find? n).isNone then
+    if let some value := (origin.env.find? n).bind (·.value? (allowOpaque := true)) then
+      let name := origin.whole n
+      if !us.isEmpty || name == "-" then
+        return ← spell (value.instantiateLevelParams ((origin.env.find? n).map (·.levelParams) |>.getD []) us)
+      let i ← put s!"e {name} {← spell value}"
+      modify fun s => { s with definitions := s.definitions.insert n i }
+      return i
+  put <| " ".intercalate (s!"c {((← typed n).getD n).toString false}" :: us.map fun u => toString (u.toNat.getD 0))
+
+/-- The name of the shape, if this is a type of the rule or a part of one. Its row `t` is there after that. -/
+private partial def typed (n : Name) : Naming (Option Name) := do
+  let origin ← read
+  let some shape := origin.shapes.shaped.find? n | return none
+  let some family := shapeType? shape | return none
+  let some at' := origin.shapes.brought.findIdx? fun row => row.types.any (·.name == family) | return none
+  let (some types, some authors) := (origin.shapes.brought[at']?, origin.shapes.authors[at']?) | return none
+  let first := (types.types.head?.map (·.name)).getD family
+  if (← get).types.contains first then return some shape
+  modify fun s => { s with types := s.types.insert first }
+  let type := fun (n : Name) => ((origin.env.find? n).map (·.type)).getD (mkSort .zero)
+  let mut fields := []
+  for shape in types.types, author in authors do
+    let name := origin.whole author
+    let mut own := [name, ((shape.name.toString false).drop "Rule.t".length).toString, toString (← spell (type author))]
+    let ctors := match origin.env.find? author with
+      | some (.inductInfo info) => info.ctors
+      | _ => []
+    for ctor in ctors do
+      let last := (ctor.replacePrefix author .anonymous).toString false
+      own := own ++ [if name != "-" && (Names.single? last).isSome then last else "-", toString (← spell (type ctor))]
+    fields := fields ++ [" ".intercalate own]
+  discard <| put s!"t {types.params} {" / ".intercalate fields}"
+  return some shape
+
+end
+
+/-- The block of names for a rule. None if there is nothing in it that would make the rule easier to read: no definition, no
+    type, and no variable but the contract under its usual name. -/
+private def names (env base : Environment) (shapes : Shapes) (value : Expr) : IO (Option (Array String)) := do
+  let ours := (← imported.get).getD base
+  -- See `PCC.Names.declare`, which refuses the same.
+  let value? := fun (n : Name) => match env.find? n with
+    | some info => !(info.type matches .forallE .. | .sort _)
+    | none => false
+  let rec within : Name → Bool
+    | .str p _ | .num p _ => value? p || within p
+    | .anonymous => false
+  let free := fun (n : Name) => !base.contains n && !ours.contains n && !within n
+  let firsts := env.constants.fold (init := ({} : NameSet)) fun all n _ => all.insert (privateToUserName n).getRoot
+  let (_, state) ← ((spell value).run { env, base, shapes, free, firsts }).run {}
+  let plain := state.rows.toList.zipIdx.all fun (row, i) => match row.splitOn " " with
+    | ["e", _, _] => false
+    | "t" :: _ :: name :: _ => name == "-"
+    | ["l", name, _, _] => name == "-" || name == "code" && i + 1 == state.rows.size
+    | ["p", name, _, _] | ["d", name, _, _, _] => name == "-"
+    | _ => true
+  return if plain then none else some state.rows
+
 /- Rules -/
 
 /-- Write the table of the definition `name` in a compiled module. The module rests on the text of the model, so
-    the table is the same whatever else the project of its author has. Prints MODEL if the rule needs its model. -/
-def rule (source : Model.Source) (module name : Name) (header path : String) : IO Unit := do
+    the table is the same whatever else the project of its author has. Prints MODEL if the rule needs its model.
+
+    Its names go into a file of their own, if there is anything to name. They are no part of the table. -/
+def rule (source : Model.Source) (module name : Name) (header path named : String) : IO Unit := do
   -- A library belongs to a proof. A rule uses its model and nothing else.
   unless source.libraries.isEmpty do throw <| IO.userError "A rule is written without a library"
   let inputs ← Inputs.read header
@@ -40,6 +163,8 @@ def rule (source : Model.Source) (module name : Name) (header path : String) : I
     | .error reason => throw <| IO.userError s!"The checker would refuse a type of this rule: {reason}"
   let rows ← IO.ofExcept <| (table shapes.brought body).mapError IO.userError
   IO.FS.writeFile path ("\n".intercalate (header :: rows.toList) ++ "\n")
+  if let some rows ← names env base shapes info.value then
+    IO.FS.writeFile named ("\n".intercalate ("pcc-names-v1" :: rows.toList) ++ "\n")
   -- A rule that needs nothing from the author's model is a rule on the empty one.
   let terms := body :: shapes.brought.toList.flatMap fun row =>
     row.types.flatMap fun type => type.type :: type.ctors.map (·.type)
@@ -452,7 +577,7 @@ namespace PCC.Author
 
       text BELOW NAME KIND OUT TEXT…         a module with these texts, on the module BELOW or, for -, on Lean's own
       model … and library …                  see `PCC.Export.main`
-      rule MODULE NAME HEADER OUT            the table of a rule
+      rule MODULE NAME HEADER OUT NAMES      the table of a rule, and its names
       agrees MODULE NAME TABLE               whether the project reads that rule alike
       missing MODULE NAME                    why there is no such table
       proofs SPEC OUT                        proof tables from theorems
@@ -467,7 +592,7 @@ unsafe def main (args : List String) : IO Unit := do
   | "text" :: below :: name :: kind :: out :: texts =>
     Text.write (if below == "-" then none else some below.toName) name.toName (kind == "library") texts out
   | "model" :: _ | "library" :: _ | "--for" :: _ => Export.main args
-  | ["rule", module, name, header, out] => Stated.rule source module.toName name.toName header out
+  | ["rule", module, name, header, out, names] => Stated.rule source module.toName name.toName header out names
   | ["agrees", module, name, path] => Stated.agrees source module.toName name.toName path
   | ["missing", module, name] => Stated.missing source module.toName name.toName
   | ["proofs", spec, out] => Stated.proofs source spec out

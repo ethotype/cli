@@ -27,6 +27,7 @@ const SOURCES: Sources = &[
     ("PccLimits", lean_source!("PccLimits.lean")),
     ("PccCodec", lean_source!("PccCodec.lean")),
     ("Predicate", lean_source!("Predicate.lean")),
+    ("PccNames", lean_source!("PccNames.lean")),
     ("PccModel", lean_source!("PccModel.lean")),
     ("Verify", lean_source!("Verify.lean")),
 ];
@@ -261,7 +262,7 @@ mod tests {
     fn one_key_for_these_sources() {
         // Worked out apart from this program, with sha256sum. It changes with every change to a Lean source, so
         // that a cache from another version is never used.
-        assert_eq!(key(), "bd881ddb5662c788ad0666589c13c38cbf49802a7e11454ddd2259743e5c6966");
+        assert_eq!(key(), "12af9ace6ca7b69947d557b8dedcb6f508c92c6d36392107e499aca632ca0c4c");
     }
 
     #[test]

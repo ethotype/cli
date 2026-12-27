@@ -38,6 +38,13 @@ def field := 255
 /-- The number of a bound variable. -/
 def bound := 16384
 
+/- Names for a rule, which only change how it is shown. Each row makes one term, so the number of rows is also a limit
+   on the work of writing them out. -/
+def namesBytes := 262144
+def namesRows := 4096
+/-- Bytes of one name. -/
+def nameBytes := 128
+
 /- Rules and proofs -/
 /-- Inputs of a rule, contracts and values together. -/
 def inputs := 8

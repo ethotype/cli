@@ -36,7 +36,7 @@ ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/
 PROOFS = {("account", "signer-only-payment"): "IFF", ("dai", "exact-transfer"): "PASS", ("dai", "quiet-transfer"): "PASS",
           ("weth9", "exact-transfer"): "PASS", ("weth9", "quiet-transfer"): "PASS", ("wethhook", "manager-only-entry"): "IF"}
 # Whoever changes a definition, a rule or the exporter gets other ones, and writes them here if that is meant.
-CATALOG = "bafkreick24nishgqd3xviexruf7hfi6hiu4u5pb2g6men77xdoftnu2dta"
+CATALOG = "bafkreihclceqkvergjaukylljv34o5t76enk74uyno3qeb75xiv7nosuhm"
 MANAGER, OTHER = "0x000000000004444c5dc75cB358380D2e3dE08A90", "0x498581fF718922c3f8e6A244956aF099B2652b2b"
 SIGNER, THIEF = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8", "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"
 ACCOUNT, CHANGED = "0x00000000000000000000000000000000000acc01", "0x00000000000000000000000000000000000acc02"

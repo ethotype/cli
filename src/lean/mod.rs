@@ -1,5 +1,6 @@
 //! Everything that runs Lean, and the Lean sources that are part of this program.
 use crate::{
+    content,
     error::{Error, Kind, Result},
     invalid, limits,
     models::Rule,
@@ -169,6 +170,24 @@ pub fn lake(root: &Path, args: &[&str], answer: bool, log: &mut Log, limit: Limi
     Ok((status.success(), String::from_utf8_lossy(&output).into_owned()))
 }
 
+/// The rule as Lean prints it, with these names for its definitions, types and variables. If they are not for this rule,
+/// the answer is why. Whoever published them has chosen them, so nothing else may depend on them.
+pub fn named(rule: &Rule, names: &[u8]) -> Result<std::result::Result<String, String>> {
+    let (mut log, limit) = (Log::quiet(), Limit::seconds(limits::WAIT));
+    let question = check::Question::Inspect { rule, names: Some(names), name: None };
+    match check::ask(question, &mut log, limit) {
+        Ok(text) => Ok(Ok(text.trim().to_string())),
+        Err(err) if err.kind == Kind::Timeout => Ok(Err("Lean needs too long for them".into())),
+        Err(err) if err.kind != Kind::Invalid => Err(err),
+        Err(_) => {
+            let text = log.text();
+            let reason = text.lines().find_map(|line| line.strip_prefix("uncaught exception: names: "));
+            let reason = reason.filter(|reason| reason.len() <= 400 && reason.chars().all(content::printable));
+            Ok(Err(reason.unwrap_or("Lean cannot use them").into()))
+        }
+    }
+}
+
 /// The rule as Lean prints it, with a definition or a type of its model.
 pub fn inspect(rule: &Rule, name: Option<&str>) -> Result<String> {
     if name.is_none() {
@@ -177,7 +196,7 @@ pub fn inspect(rule: &Rule, name: Option<&str>) -> Result<String> {
         need!(name.is_some_and(definition), "Expected the name of a definition, such as Wallet.OnlyTheOwnerPays");
     }
     let (mut log, limit) = (Log::quiet(), Limit::seconds(limits::WAIT));
-    let result = check::ask(check::Question::Inspect { rule, name }, &mut log, limit);
+    let result = check::ask(check::Question::Inspect { rule, names: None, name }, &mut log, limit);
     match (result, name) {
         (Ok(text), _) => Ok(text.trim().to_string()),
         (Err(err), Some(name)) if err.kind == Kind::Timeout => {

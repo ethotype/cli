@@ -240,7 +240,7 @@ and `NAME.+` to the `globs` in `lakefile.toml`. `ethotype build` compiles and ch
 
 | What | CID | Text | Compressed | Steps of the kernel |
 | --- | --- | --- | --- | --- |
-| Catalog | `bafkreick24nishgqd3xviexruf7hfi6hiu4u5pb2g6men77xdoftnu2dta` | | | |
+| Catalog | `bafkreihclceqkvergjaukylljv34o5t76enk74uyno3qeb75xiv7nosuhm` | | | |
 | Index of the proofs | `bafyreidf36ywzyzrbcrlrxjvqq5cxf5v3pzva6xbhifllgemtvxvokocfa` | | | |
 | Rule `quiet-transfer` | `bafyreiep2fzcoz7hr2ljh4kb6kqmuiv4xifvnywt6di6qdihiq6svfvcca` | 2,459 bytes | | |
 | Rule `exact-transfer` | `bafyreid3i7mbv4mq6qp6jdb4ypfswc5ve4w4ssqfbp6bbztng332htkghy` | 5,488 bytes | | |
@@ -253,7 +253,7 @@ and `NAME.+` to the `globs` in `lakefile.toml`. `ethotype build` compiles and ch
 | Library for WETHHook | `bafyreidxxcelghgkmbu5nzucw2vgbt3vjisxln2an25gidjca72fe5566e` | 1.3 MB in 2 blocks | 216 KB | 1,363,840 |
 | Library for the account | `bafyreiff4npmucolay7i7klkxrtge27bz2iyipuhe5l6fgmlxrx4ebymri` | 0.9 MB in 1 block | 147 KB | 308,832 |
 
-With six proofs of 171 to 526 bytes that makes 53 blocks and 11.4 MB. The first check takes a wallet about 50 seconds and 1.1 GB of memory, because the kernel goes through the model and the libraries once. After that a check takes about 4 seconds.
+Six proofs of 171 to 526 bytes and four files of [names](../../docs/format.md#names) for `ethotype show`, of 3 to 7 KB, come with them. That makes 57 blocks and 11.4 MB. The first check takes a wallet about 50 seconds and 1.1 GB of memory, because the kernel goes through the model and the libraries once. After that a check takes about 4 seconds.
 
 The library for all contracts has what a proof about the next contract needs too: `kit/` and Blanc's lemmas for single instructions. So a proof for a further contract adds one library of a few hundred kilobytes and one small table. The certificate of a contract costs the kernel 140 to 240 steps for each byte.
 

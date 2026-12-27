@@ -44,6 +44,8 @@ pub struct Form {
     pub model: Source,
     pub library: Source,
     pub rules: BTreeMap<String, Entry>,
+    /// The CIDs of the names that somebody has published for the definitions in one of these rules.
+    pub names: BTreeMap<String, String>,
     pub contracts: BTreeMap<String, Contract>,
 }
 
@@ -121,8 +123,17 @@ impl Form {
             rules: rules
                 .map(|(label, value)| Ok((label.clone(), entry(here, label, value)?)))
                 .collect::<Result<_>>()?,
+            names: whole["properties"]
+                .as_table()
+                .into_iter()
+                .flatten()
+                .filter_map(|(label, value)| Some((label.clone(), catalog::names(value)?)))
+                .collect(),
             contracts: BTreeMap::new(),
         };
+        if let Some((label, _)) = form.names.iter().find(|(_, names)| !valid(names, Codec::Raw)) {
+            return Err(invalid!("The names of {label} must be a CID from ethotype build"));
+        }
         let wrong = || invalid!("Expected a table [contracts.NAME] with code and proofs for each contract");
         let contracts = whole.get("contracts").map(|value| value.as_table().ok_or_else(wrong)).transpose()?;
         need!(
@@ -184,8 +195,9 @@ fn entry(here: &Path, label: &str, value: &toml::Value) -> Result<Entry> {
     let (name, names) = match value {
         toml::Value::Table(spec) if spec.contains_key("cid") => {
             need!(
-                spec.keys().all(|key| key == "cid" || key == "source" || texts(key)),
-                "Expected cid, and optionally source, summary, fail and details for {label}"
+                spec.keys().all(|key| catalog::published_key(key)),
+                "Expected cid, and optionally {} for {label}",
+                catalog::EXTRA
             );
             let cid = spec["cid"].as_str().filter(|cid| valid(cid, Codec::Dag));
             return Ok(Entry::Cid(cid.ok_or_else(|| invalid!("Invalid property CID for {label}"))?.into()));

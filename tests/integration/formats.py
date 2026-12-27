@@ -213,6 +213,7 @@ REFERENCES = {"a": (0, 1), "l": (0, 1), "p": (0, 1), "d": (0, 1, 2), "j": (2,), 
 
 class Table:
     """The rows of a table. Each row is known by its number."""
+    references = REFERENCES
 
     def __init__(self):
         self.rows = []
@@ -228,7 +229,7 @@ class Table:
             return self.term(("a", ("a", *parts[:-1]), parts[-1]), members)
         if kind == "c" and parts[0] in members:
             kind, parts = "m", [members.index(parts[0])]
-        fields = [self.term(part, members) if i in REFERENCES.get(kind, ()) else part for i, part in enumerate(parts)]
+        fields = [self.term(part, members) if i in self.references.get(kind, ()) else part for i, part in enumerate(parts)]
         row = " ".join(map(str, [kind, *fields]))
         return self.rows.index(row) if row in self.rows else self.add(row)
 
@@ -286,6 +287,42 @@ def rule_table(term, inputs=(), types=()):
         table.add("t", params, " / ".join(words))
     table.term(term)
     return "\n".join([" ".join(["pcc-rule-v1", *inputs]), *table.rows]).encode() + b"\n"
+
+
+# Names
+
+class NamedTable(Table):
+    """The rows of a block of names. These terms have a name in front of what a variable is, or `-`. A definition is
+    ("e", NAME, its term) wherever it is used."""
+    references = dict(REFERENCES, l=(1, 2), p=(1, 2), d=(1, 2, 3), e=(1,))
+
+
+def written_out(term):
+    """The same term without names, and with each definition in its place."""
+    kind, *parts = term
+    if kind == "e":
+        return written_out(parts[1])
+    return kind, *(written_out(part) if isinstance(part, tuple) else part for part in parts[kind in "lpd":])
+
+
+def nameless(types):
+    """Types with names as `shapes` and `rule_table` take them."""
+    return [(params, [(indices, written_out(type), [written_out(ctor) for _, ctor in ctors]) for _, indices, type, ctors in group])
+            for params, group in types]
+
+
+def names_block(term, types=()):
+    """The names for the rule `rule_table(written_out(term), types=nameless(types))`. A type is (NAME, the number of its
+    indices, its type, [(NAME, the type of the constructor), …])."""
+    table = NamedTable()
+    for (params, group), (_, plain) in zip(types, nameless(types)):
+        shape, rows = shapes(params, plain), []
+        for name, (own, _, type, ctors) in zip(shape, group):
+            words = [own, name.removeprefix("Rule.t"), table.term(named(type, shape))]
+            rows.append(" ".join(map(str, sum(([ctor, table.term(named(term, shape))] for ctor, term in ctors), words))))
+        table.add("t", params, " / ".join(rows))
+    table.term(term)
+    return "\n".join(["pcc-names-v1", *table.rows]).encode() + b"\n"
 
 
 # Proofs

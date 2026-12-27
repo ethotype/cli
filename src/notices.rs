@@ -1823,7 +1823,7 @@ mod tests {
 
         fn catalog(entries: &[(&str, &str)]) -> Catalog {
             let entries = entries.iter().map(|(name, key)| (name.to_string(), key.to_string())).collect();
-            Catalog { entries, notes: BTreeMap::new(), indexes: vec![] }
+            Catalog { entries, ..Catalog::default() }
         }
 
         /// A published list with these notices about the model. Returns its CID.

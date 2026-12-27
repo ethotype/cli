@@ -217,6 +217,8 @@ structure Shapes where
   shaped : NameMap Name := {}
   /-- The rows `t` of the rule, each after the types that it uses. -/
   brought : Array PCC.Brought := #[]
+  /-- For each of them the types of the author, by the names that he gave them. -/
+  authors : Array (List Name) := #[]
   /-- Definitions of the author, written out. -/
   bodies : NameMap Expr := {}
 
@@ -303,10 +305,11 @@ partial def canonical (base producer : Environment) (n : Name) : Shape Name := d
   for i in [1:first.numNested + 1] do
     shaped := shaped.insert (.str first.name s!"rec_{i}") (.str (names.headD first.name) s!"rec_{i}")
   -- Two types of the author with one shape are one type of the rule, which brings it once.
-  let mut brought := (← get).brought
+  let mut (brought, authors) := ((← get).brought, (← get).authors)
   unless brought.any (·.types.head?.map (·.name) == names.head?) do
     brought := brought.push { params := first.numParams, types := rows.toList }
-  modify fun s => { s with shaped, brought }
+    authors := authors.push members
+  modify fun s => { s with shaped, brought, authors }
   let some name := shaped.find? n | throw <| IO.userError s!"{n} is no part of the type {first.name} that a rule can name"
   return name
 

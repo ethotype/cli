@@ -18,7 +18,7 @@ use std::{fmt::Write, path::Path};
 /// ethotype --version. The digest covers every file that decides about a verdict.
 pub fn version() -> String {
     let pin = lean_source!("lean-toolchain");
-    let files: [&[u8]; 14] = [
+    let files: [&[u8]; 15] = [
         include_bytes!("verifier.rs"),
         include_bytes!("lean/check.rs"),
         include_bytes!("models.rs"),
@@ -30,6 +30,7 @@ pub fn version() -> String {
         include_bytes!("lean/layers.rs"),
         lean_source!("PccLimits.lean"),
         lean_source!("Verify.lean"),
+        lean_source!("PccNames.lean"),
         lean_source!("PccCodec.lean"),
         lean_source!("PccModel.lean"),
         lean_source!("Predicate.lean"),
@@ -398,7 +399,7 @@ mod tests {
     fn lists() {
         let entries = BTreeMap::from([("a".to_string(), "bafyx".to_string()), ("long".into(), "bafyy".into())]);
         let notes = BTreeMap::from([("a".to_string(), note(&[("summary", "Is it?")]).1)]);
-        let known = Catalog { entries, notes, indexes: vec![] };
+        let known = Catalog { entries, notes, ..Catalog::default() };
         assert_eq!(listing(&known, Some("a.b"), false), "a.b/a     bafyx\na.b/long  bafyy");
         assert_eq!(listing(&known, Some("a.b"), true), "a.b/a     bafyx\n  Is it?\na.b/long  bafyy");
         assert!(

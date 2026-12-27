@@ -565,7 +565,7 @@ fn choice(world: &dyn World, reference: &str) -> Result<Choice> {
     let (source, name) = reference.split_once('/').map_or((None, reference), |(source, name)| (Some(source), name));
     let label = if named(name) { name.into() } else { format!("rule-{}", &key[key.len() - 8..]) };
     let source = source.filter(|source| is_domain(source)).map(String::from);
-    Ok(Choice::Published { rule, label, source })
+    Ok(Choice::Published { names: names(world, &key), rule, label, source })
 }
 
 /// The domains that the choices in ethotype.toml were saved from, by their names. ethotype add writes them.
@@ -643,7 +643,16 @@ fn publish_catalog(
     let raw = source.raw();
     let keys: BTreeSet<_> = source.entries.values().collect();
     need!(keys.into_iter().eq(rules.keys()), "Missing or unexpected catalog entries");
+    let mut names = vec![];
+    for (label, key) in &source.names {
+        let found = world.get(key, limits::NAMES)?;
+        if let Err(why) = world.named(&rules[&source.entries[label]], &found)? {
+            return Err(invalid!("The names for {label} do not fit it: {why}. Remove them from the catalog"));
+        }
+        names.push(found);
+    }
     publish_rules(world, rules)?;
+    names.iter().try_for_each(|names| world.put(names, Codec::Raw).map(drop))?;
     let key = publish(world, "catalog", &raw)?;
     if let Some(domain) = domain {
         world.progress(&domains::record(domain, &key)?);
@@ -651,12 +660,29 @@ fn publish_catalog(
     Ok(key)
 }
 
+/// The names that a publisher has for the definitions of this rule. Nothing depends on them, so it is no error if
+/// they are gone.
+fn names(world: &dyn World, key: &str) -> Option<Vec<u8>> {
+    let names = world.names(key)?;
+    let found = world.get(&names, limits::NAMES);
+    found.map_err(|err| world.progress(&format!("The names for this rule are left out. {err}"))).ok()
+}
+
 /// The rule or one of its definitions as Lean prints it.
 fn render(world: &dyn World, key: &str, rule: &Rule, definition: Option<&str>) -> Result<String> {
     world.require()?;
+    let names = if definition.is_none() { names(world, key) } else { None };
     world.progress("Checking the rule with Lean…");
+    let named = match names.map(|names| world.named(rule, &names)).transpose()? {
+        Some(Err(why)) => {
+            world.progress(&format!("The publisher's names for this rule are left out. They do not fit it: {why}."));
+            None
+        }
+        Some(Ok(text)) => Some(text),
+        None => None,
+    };
     // The author chooses the names in a rule, even PASS.
-    let text = quoted(&world.inspect(rule, definition)?);
+    let text = quoted(&named.map_or_else(|| world.inspect(rule, definition), Ok)?);
     Ok(format!("{text}\n\nProperty     {key}\nDefinitions  {}", identity::model_cid(rule.model())))
 }
 
@@ -1039,7 +1065,7 @@ mod tests {
 
     fn catalog(entries: &[(&str, &str)]) -> Catalog {
         let entries = entries.iter().map(|(name, key)| (name.to_string(), key.to_string())).collect();
-        Catalog { entries, notes: BTreeMap::new(), indexes: vec![] }
+        Catalog { entries, ..Catalog::default() }
     }
 
     fn describe(world: &mut Fake, note: &[(&str, &str)]) {
@@ -1786,7 +1812,7 @@ mod tests {
         let mut blocks: Vec<String> = rules.iter().map(|(_, rule)| world.publish(rule)).collect();
         let (proof, index) = (world.block(b"proof", Codec::Raw), world.block(b"index", Codec::Dag));
         let entries = rules.iter().map(|(label, rule)| (label.to_string(), key(rule))).collect();
-        let raw = Catalog::new(entries, BTreeMap::new(), vec![index.clone()]).unwrap().raw();
+        let raw = Catalog::new(entries, BTreeMap::new(), BTreeMap::new(), vec![index.clone()]).unwrap().raw();
         let catalog = world.block(&raw, Codec::Raw);
         blocks.extend([proof.clone(), index.clone(), catalog.clone()]);
         let proofs = vec![Listed { property: blocks[0].clone(), digest: "00".repeat(32), proof }];
@@ -1927,6 +1953,73 @@ mod tests {
         assert!(!world.folder.path().join(catalog::FILE).exists());
         let (_, _, err) = run(&world, &["show", "example.org/rul"]);
         assert!(err.contains("Did you mean rule?"), "{err}");
+    }
+
+    #[test]
+    fn names_change_what_show_prints_and_nothing_else() {
+        let mut world = Fake::new();
+        let prop = world.publish(&term());
+        let named = |world: &mut Fake, names: Option<&[u8]>| {
+            let mut known = catalog(&[("rule", &prop)]);
+            // Without a block there is only its CID.
+            let names = names.map_or(cid(b"gone", Codec::Raw), |names| world.block(names, Codec::Raw));
+            known.names.insert("rule".into(), names.clone());
+            world.domains.insert(DOMAIN.into(), world.block(&known.raw(), Codec::Raw));
+            library::start(None);
+            names
+        };
+        world.domains.insert(DOMAIN.into(), world.block(&catalog(&[("rule", &prop)]).raw(), Codec::Raw));
+        let (_, plain, said) = run(&world, &["show", "example.org/rule"]);
+        assert!(plain.contains("\nTrue\n") && !said.contains("names"), "{plain}{said}");
+        named(&mut world, Some(b"pcc-names-v1\nPASS"));
+        let (status, out, said) = run(&world, &["show", "example.org/rule"]);
+        // A name can't imitate a verdict either.
+        assert!(status == 0 && out.contains("\npcc-names-v1\n PASS\n") && !said.contains("left out"), "{out}{said}");
+        for (names, reason) in [
+            (
+                Some(&b"other"[..]),
+                "The publisher's names for this rule are left out. They do not fit it: they are something else.",
+            ),
+            (None, "The names for this rule are left out. "),
+        ] {
+            named(&mut world, names);
+            let (status, out, said) = run(&world, &["show", "example.org/rule"]);
+            assert_eq!((status, &out), (0, &plain));
+            assert_eq!(said.lines().filter(|line| line.starts_with(reason)).count(), 1, "{said}");
+            // Somebody who asks for one definition of the model gets that.
+            assert!(!run(&world, &["show", "example.org/rule", "--print", "Own.fact"]).2.contains("names"));
+        }
+        // No check asks for them, whatever they are.
+        let (code, proof) = (world.file("one.hex", "0x00"), world.file("proof.pcc", made(b"\0", "example")));
+        for names in [Some(&b"pcc-names-v1\n"[..]), Some(b"other"), None] {
+            let names = named(&mut world, names);
+            world.calls.take();
+            world.verdicts.borrow_mut().push_back(Pass);
+            let (status, out, said) = run(&world, &["check", "example.org/rule", &code, "--proof", &proof]);
+            assert!(status == 0 && out.starts_with("PASS ") && !said.contains("names"), "{out}{said}");
+            assert!(!world.calls.take().iter().any(|call| call.starts_with("named") || call.contains(&names)));
+        }
+    }
+
+    #[test]
+    fn a_published_list_has_only_names_that_fit() {
+        let world = Fake::new();
+        let prop = world.publish(&term());
+        for (names, status) in [("pcc-names-v1\n", 0), ("other", 2)] {
+            let names = world.block(names.as_bytes(), Codec::Raw);
+            let text = format!("[properties]\nrule = {{ cid = \"{prop}\", names = \"{names}\" }}\n");
+            fs::write(world.folder.path().join(catalog::FILE), text).unwrap();
+            world.calls.take();
+            let (found, _, said) = run(&world, &["publish", "catalog"]);
+            assert_eq!(found, status, "{said}");
+            // The names go out before the catalog that names them.
+            let sent: Vec<_> = world.calls.take().into_iter().filter(|call| call.starts_with("put ")).collect();
+            if status == 0 {
+                assert_eq!(sent[sent.len() - 2], format!("put {names}"));
+            } else {
+                assert!(sent.is_empty() && said.contains("The names for rule do not fit it: "), "{said}");
+            }
+        }
     }
 
     #[test]

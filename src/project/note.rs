@@ -26,6 +26,8 @@ pub struct Note {
     /// The CIDs of the model and the library that ethotype.toml names.
     pub model: Option<String>,
     pub library: Option<String>,
+    /// The CIDs of the names for the definitions of these rules, for ethotype show.
+    pub names: BTreeMap<String, String>,
     /// Digests of what has passed, see `Step`.
     pub passed: BTreeSet<String>,
     pub proofs: Vec<Proved>,
@@ -67,23 +69,26 @@ impl Proved {
 
 impl Note {
     pub fn json(&self) -> String {
-        let Self { catalog, index, model, library, passed, proofs, rules, sources } = self;
+        let Self { catalog, index, model, library, names, passed, proofs, rules, sources } = self;
         let proofs: Vec<Value> = proofs.iter().map(Proved::json).collect();
         json::canonical(&json!({"catalog": catalog, "index": index, "model": model, "library": library,
-            "passed": passed, "proofs": proofs, "properties": rules, "sources": sources}))
+            "names": names, "passed": passed, "proofs": proofs, "properties": rules, "sources": sources}))
     }
 
     pub fn parse(text: &str) -> Option<Self> {
         let value = json::parse(text.as_bytes()).ok()?;
-        let rules = value["properties"].as_object()?.iter().map(|(label, key)| Some((label.clone(), word(key)?)));
+        let words = |name: &str| -> Option<BTreeMap<String, String>> {
+            value[name].as_object()?.iter().map(|(label, key)| Some((label.clone(), word(key)?))).collect()
+        };
         Some(Self {
             catalog: word(&value["catalog"])?,
             index: maybe(&value["index"])?,
             model: maybe(&value["model"])?,
             library: maybe(&value["library"])?,
+            names: words("names")?,
             passed: value["passed"].as_array()?.iter().map(word).collect::<Option<_>>()?,
             proofs: value["proofs"].as_array()?.iter().map(Proved::parse).collect::<Option<_>>()?,
-            rules: rules.collect::<Option<_>>()?,
+            rules: words("properties")?,
             sources: word(&value["sources"])?,
         })
     }
@@ -129,6 +134,7 @@ mod tests {
         let note = Note {
             catalog: "c".into(),
             library: Some("l".into()),
+            names: [("x".into(), "names".into())].into(),
             passed: ["a".into(), "b".into()].into(),
             proofs: vec![proved("x", Claim::Iff, "p")],
             rules: [("x".into(), "rule".into())].into(),

@@ -23,13 +23,11 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
 sys.path.insert(0, str(ROOT / "tests/integration"))
 from formats import DAG, cid, model_block, property_block  # noqa: E402
+from projects import ETHOTYPE, NOWHERE, Project  # noqa: E402
 
 LAKE = shutil.which("lake", path=os.pathsep.join([os.environ["PATH"], str(Path.home() / ".elan/bin")]))
-# A stranger has no network. Whoever asks for a block that is not there fails at once.
-NOWHERE = dict(HTTPS_PROXY="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9", ALL_PROXY="http://127.0.0.1:9")
 
 AUTHOR = {
     "ethotype.toml": """
@@ -128,72 +126,6 @@ CLAIMS = {("token", "short"): "FAIL", ("token", "counted"): "PASS", ("token", "f
           ("empty", "paired"): "PASS"}
 
 
-# A node that keeps every block as a file with its CID for a name. So readers can use the folder without a network.
-IPFS = f"""#!{sys.executable} -IB
-import base64, hashlib, os, pathlib, sys
-if "swarm" in sys.argv:
-    sys.exit()
-assert sys.argv[2:5] == ["block", "put", "--pin"] and sys.argv[6] == "--mhtype=sha2-256", sys.argv
-data = sys.stdin.buffer.read()
-codec = {{"raw": 0x55, "dag-cbor": 0x71}}[sys.argv[5].removeprefix("--cid-codec=")]
-key = "b" + base64.b32encode(bytes([1, codec, 0x12, 0x20]) + hashlib.sha256(data).digest()).decode().lower().rstrip("=")
-folder = pathlib.Path(os.environ["IPFS_PATH"])
-(folder / key).write_bytes(data)
-with (folder / "order").open("a") as order:
-    print(key, file=order)
-print(key)
-"""
-
-
-class Project:
-    """A folder with these files, and a home that nobody else has."""
-
-    def __init__(self, folder, files, home, **settings):
-        home.mkdir(mode=0o700, exist_ok=True)
-        # The checker and what it keeps are in the home itself. Lean stays where it is installed.
-        lean = {"ELAN_HOME": str(Path.home() / ".elan"), "XDG_DATA_HOME": str(Path.home() / ".local/share")}
-        lean = {name: os.environ.get(name, place) for name, place in lean.items()}
-        self.folder = Path(folder)
-        self.env = dict(os.environ, HOME=str(home), XDG_CACHE_HOME=str(home / "cache"), ETHOTYPE_NOTICES="none", **lean, **settings)
-        self.env.pop("IPFS_PATH", None)
-        self.folder.mkdir()
-        self.write(files)
-
-    def write(self, files):
-        for name, text in files.items():
-            path = self.folder / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text.lstrip("\n"))
-
-    def run(self, *args, status=0):
-        done = subprocess.run([ETHOTYPE, *args], cwd=self.folder, env=self.env, capture_output=True, text=True, timeout=900)
-        assert done.returncode == status, (args, done.returncode, done.stdout[-500:], done.stderr[-3000:])
-        return done
-
-    def publish(self, folder, *args, status=0):
-        """Publish on a node that has this folder. Returns the output, and the CIDs in the order in which they came."""
-        folder.mkdir(exist_ok=True)
-        (folder / "order").write_text("")
-        programs = self.folder.parent / "programs"
-        programs.mkdir(exist_ok=True)
-        if not (programs / "ipfs").exists():
-            (programs / "ipfs").write_text(IPFS)
-            (programs / "ipfs").chmod(0o755)
-        env = dict(self.env, PATH=os.pathsep.join([str(programs), self.env["PATH"]]), IPFS_PATH=str(folder))
-        done = subprocess.run([ETHOTYPE, "publish", *args], cwd=self.folder, env=env, capture_output=True, text=True, timeout=600)
-        assert done.returncode == status, done
-        return done, (folder / "order").read_text().split()
-
-    def note(self):
-        return json.loads((self.folder / ".ethotype/build.json").read_text())
-
-    def refused(self, *reasons, command=("build",)):
-        said = self.run(*command, status=2).stderr
-        for reason in reasons:
-            assert reason in said, f"expected {reason!r} in\n{said}"
-        return said
-
-
 def author(work, home):
     """All kinds of theorems, and builds after the first one."""
     project = Project(work / "author", AUTHOR, home)
@@ -206,7 +138,7 @@ def author(work, home):
     assert proofs["token", "bounded"]["proof"] == proofs["token", "limited"]["proof"]
     assert note["catalog"] == first.stdout.strip()
     for words in ("of 5,000,000 steps", "of 25,000,000 steps", "of 10,000,000 steps", "of 50,000 steps", "of 16 parts",
-                  "short: FAIL, by Token.not_short", "T1.c0 : "):
+                  "short: FAIL, by Token.not_short", "InPlace.mk : "):
         assert words in first.stderr, (words, first.stderr)
     # A second build finds everything done. So Lean does not run.
     again = project.run("build")
@@ -214,7 +146,7 @@ def author(work, home):
     assert not any(word in again.stderr for word in ("Compiling", "Reading", "Checking", "Writing")), again.stderr
     assert "counted: PASS, by Token.counted" in again.stderr
     # A rule is printed once. Another one with its name is printed again.
-    assert "T1.c0" not in again.stderr and "fun (" not in again.stderr and f"short {note['properties']['short']}" in again.stderr
+    assert "InPlace.mk" not in again.stderr and "fun (" not in again.stderr and f"short {note['properties']['short']}" in again.stderr
     assert (project.folder / "Ethotype/.gitignore").read_text() == "*\n"
     # What a wallet says with these blocks.
     for args, answer, status in [
@@ -240,7 +172,7 @@ def published(work, project):
     note, folder = project.note(), work / "published"
     said, sent = project.publish(folder, "--expect", note["catalog"], "--domain", "example.org")
     assert said.stdout == note["catalog"] + "\n" and note["catalog"] in said.stderr and note["index"] in said.stderr
-    assert "Publishing the model, 6 rules, 2 libraries, 7 proofs, the index and the catalog" in said.stderr, said.stderr
+    assert "Publishing the model, 6 rules, 3 files of names for show, 2 libraries, 7 proofs, the index and the catalog" in said.stderr, said.stderr
     assert "Compiling" not in said.stderr and "From others" not in said.stderr
     # Each block once, after everything that it links.
     assert len(set(sent)) == len(sent) and sent[-2:] == [note["index"], note["catalog"]]

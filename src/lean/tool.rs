@@ -30,7 +30,7 @@ pub fn tool(args: &[String]) -> Option<i32> {
 }
 
 const USAGE: &str = "Usage: ethotype lean-check [--model TEXT] [--library TEXT]... and one of\n  \
-                     inspect RULE [NAME]\n  \
+                     inspect RULE [--names FILE] [NAME]\n  \
                      verify RULE CONTRACT PROOF [VALUE...]\n  \
                      validate RULE CONTRACT PROOF [PREMISE_RULE...]\n  \
                      check FOLDER";
@@ -84,9 +84,16 @@ fn check(mut args: &[String]) -> Result<i32> {
         Ok::<_, Error>(folder)
     };
     let answer = match words[..] {
+        ["inspect", path, "--names", file] => {
+            need!(libraries.is_empty(), "A rule never names a library");
+            // Lean says what is wrong with names, also if there are too many.
+            let names = read(file, limits::RULE + limits::NAMES)?;
+            let question = Question::Inspect { rule: &rule(path)?, names: Some(&names), name: None };
+            display::quoted(&check::ask(question, log, limit)?)
+        }
         ["inspect", path, ref name @ ..] if name.len() <= 1 => {
             need!(libraries.is_empty(), "A rule never names a library");
-            let question = Question::Inspect { rule: &rule(path)?, name: name.first().copied() };
+            let question = Question::Inspect { rule: &rule(path)?, names: None, name: name.first().copied() };
             display::quoted(&check::ask(question, log, limit)?)
         }
         ["verify", path, code, proof, ref values @ ..] if values.len() <= limits::INPUTS => {

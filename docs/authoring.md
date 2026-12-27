@@ -49,7 +49,7 @@ ethotype id size-limit
 
 `build` compiles what `ethotype.toml` names, writes each rule as a [table of its terms](format.md#rules) and lets the installed kernel check it. It prints every rule that is new or has changed as its table says it, then the CIDs and sizes, and the CID of the catalog on stdout. It refuses unfinished terms and further axioms. Review what the rule really says. Lean also accepts a rule that is always true. Notation can hide something too, for example an unusual meaning of `<`. `show` then prints the rule a second time with everything spelled out.
 
-Keep one file per rule. Put small helper definitions in that file. They are written out in the rule, so their names are not part of it. A rule can name everything that Lean's own `Init` and `Std` declare. If one theorem imports several of your rules, and two of these files have a helper of the same name, make the helpers `private`. That changes no CID.
+Keep one file per rule. Put small helper definitions in that file. They are written out in the rule, so their names are not part of it. `build` puts the names into [a block of their own](format.md#names), which the catalog names beside the rule. So `ethotype show` prints your definitions as you wrote them, for you and for everybody who reads the catalog, and another name changes no CID but that of the catalog. Only names of ASCII letters are shown. A rule can name everything that Lean's own `Init` and `Std` declare. If one theorem imports several of your rules, and two of these files have a helper of the same name, make the helpers `private`. That changes no CID.
 
 A folder that you have just cloned or copied is not built until you run `ethotype build` or `ethotype prove` there yourself. `show`, `check`, `id` and `publish` stop with a message until then.
 
@@ -178,7 +178,7 @@ ethotype init example.org/size-limit
 ethotype prove size-limit runtime.hex
 ```
 
-`init` takes DOMAIN/NAME, CATALOG_CID/NAME or the CID of a rule. It fetches the rule, its model and the library that other proofs of this rule share, if the catalog leads to one, and names all of them in `ethotype.toml` by their CIDs. `ethotype show` prints the rule. `prove` writes a first theorem. If Lean cannot compute the answer, it says which file to edit. In your theorem, `import Ethotype.SizeLimit` gives you the rule, `import Model` its definitions and `import Library` the lemmas.
+`init` takes DOMAIN/NAME, CATALOG_CID/NAME or the CID of a rule. It fetches the rule, its model and the library that other proofs of this rule share, if the catalog leads to one, and names all of them in `ethotype.toml` by their CIDs. `ethotype show` prints the rule. `prove` writes a first theorem. If Lean cannot compute the answer, it says which file to edit. In your theorem, `import Ethotype.SizeLimit` gives you the rule, `import Model` its definitions and `import Library` the lemmas. If the catalog has [names](format.md#names) for the rule, the entry in `ethotype.toml` has their CID, and a helper `small` of the author is `SizeLimit.small` in your theorem.
 
 A project of your own can have such a rule beside others: `ethotype prove example.org/size-limit runtime.hex` adds it.
 

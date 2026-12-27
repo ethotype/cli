@@ -12,7 +12,7 @@ use crate::{
     limits,
     property_dag::{self, Get, MAX_INDEX},
 };
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Parcel {
@@ -56,14 +56,17 @@ impl Parcel {
         for key in blocks.iter().filter(|key| valid(key, Codec::Dag)) {
             libraries += usize::from(property_dag::library(&get(key, MAX_INDEX)?).is_some());
         }
+        // Two rules can have the same names.
+        let names: BTreeSet<_> = note.names.values().cloned().collect();
         let parts = [
             note.model.as_ref().map(|_| "the model".to_string()),
             counted(note.rules.len(), "rule", "rules"),
+            counted(names.len(), "file of names for show", "files of names for show"),
             counted(libraries, "library", "libraries"),
             counted(proofs.len(), "proof", "proofs"),
             note.index.as_ref().map(|_| "the index".to_string()),
         ];
-        blocks.extend(proofs.into_iter().chain(note.index.clone()).chain([note.catalog.clone()]));
+        blocks.extend(names.into_iter().chain(proofs).chain(note.index.clone()).chain([note.catalog.clone()]));
         Ok(Self {
             blocks,
             catalog: note.catalog.clone(),

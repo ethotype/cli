@@ -32,13 +32,23 @@ pub fn saw(source: &str, catalog: &Catalog) {
 
 /// Who describes this rule, and how. The words come from a catalog and nobody verifies them.
 pub fn about(key: &str) -> Option<(String, Note)> {
-    let describe = |source: &String, known: &Catalog| {
-        let (_, note) =
-            known.notes.iter().find(|(label, _)| known.entries.get(*label).is_some_and(|cid| cid == key))?;
-        Some((source.clone(), note.clone()))
+    said(key, |known| &known.notes)
+}
+
+/// The CID of the names that a catalog has for this rule.
+pub fn names(key: &str) -> Option<String> {
+    said(key, |known| &known.names).map(|(_, names)| names)
+}
+
+/// What the last catalog with a word about this rule says there, and which one that is.
+fn said<T: Clone>(key: &str, part: impl Fn(&Catalog) -> &BTreeMap<String, T>) -> Option<(String, T)> {
+    let find = |source: &String, known: &Catalog| {
+        let (_, found) =
+            part(known).iter().find(|(label, _)| known.entries.get(*label).is_some_and(|cid| cid == key))?;
+        Some((source.clone(), found.clone()))
     };
-    let seen = SEEN.with_borrow(|seen| seen.iter().rev().find_map(|(source, known)| describe(source, known)));
-    seen.or_else(|| remembered().iter().find_map(|(source, known)| describe(source, known)))
+    let seen = SEEN.with_borrow(|seen| seen.iter().rev().find_map(|(source, known)| find(source, known)));
+    seen.or_else(|| remembered().iter().find_map(|(source, known)| find(source, known)))
 }
 
 /// Proof indexes from the catalogs read by this command, then the remembered ones. None comes with the program.
@@ -199,7 +209,7 @@ mod tests {
     }
 
     fn plain(label: &str) -> Catalog {
-        Catalog { entries: [(label.into(), key())].into(), notes: BTreeMap::new(), indexes: vec![] }
+        Catalog { entries: [(label.into(), key())].into(), ..Catalog::default() }
     }
 
     #[test]

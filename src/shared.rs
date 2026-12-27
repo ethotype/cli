@@ -73,7 +73,6 @@ mod tests {
         models::{Text, deflate},
         world::fake::Fake,
     };
-    use std::collections::BTreeMap;
 
     const TERM: &[u8] = b"pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
 
@@ -95,7 +94,7 @@ mod tests {
     fn name(world: &Fake, indexes: &[&[Listed]]) {
         let indexes = indexes.iter().map(|proofs| world.block(&ipfs::index(proofs).unwrap(), Codec::Dag)).collect();
         seen::start(None);
-        seen::saw("example.org", &Catalog { entries: BTreeMap::new(), notes: BTreeMap::new(), indexes });
+        seen::saw("example.org", &Catalog { indexes, ..Catalog::default() });
     }
 
     #[test]

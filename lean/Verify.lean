@@ -1,4 +1,5 @@
 import Predicate
+import PccNames
 import PccModel
 import Lean.PrettyPrinter
 
@@ -351,35 +352,70 @@ private def shortNames (pieces : List Piece) (count : Nat) : List String :=
   let names := ["T", "Type"].map fun letter => (List.range count).map fun i => s!"{letter}{i + 1}"
   (names.find? fun names => names.all fun name => texts.all fun text => (text.splitOn name).length == 1).getD []
 
-/-- Print a rule, and a definition or a type that rules on its model can name, if somebody asks for one. -/
-private def inspect (ours : Environment) (stack : Model.Stack) (path : String) (requested : Option Name) : IO Unit := do
+/-- The printer leaves out a field without a name if its name has a macro scope. -/
+private def nameless : Expr → Expr
+  | .forallE n type body info =>
+    let n := if n.isAnonymous && !body.hasLooseBVar 0 then addMacroScope `PCC `field 0 else n
+    .forallE n type (nameless body) info
+  | e => e
+
+/-- Print a rule, and a definition or a type that rules on its model can name, if somebody asks for one. With a block
+    of names, print the rule with the definitions of its author, see PccNames.lean. -/
+private def inspect (ours : Environment) (stack : Model.Stack) (path : String) (names : Option String)
+    (requested : Option Name) : IO Unit := do
   let read ← readRule stack.env path
   let model := stack.own.foldl (·.insert ·.name) ({} : NameSet)
-  -- The types that the rule brings are shown with it, so the printer knows them too.
-  let env := beside ours (stack.own ++ read.brought.flatMap (·.2))
-  let rule := match read.term with
-    | .lam _ type body info => Expr.lam `code type body info
+  let names ← names.mapM (Names.read path)
+  -- What the rule brings is shown with it, so the printer knows that too.
+  let brought ← match names with
+    | some names => pure (added stack.env (← names.declare ours.toKernelEnv stack.env))
+    | none => pure (read.brought.flatMap (·.2))
+  let env := beside ours (stack.own ++ brought)
+  let rule := match (names.map (·.term)).getD read.term with
+    | .lam name type body info => Expr.lam (if name.isAnonymous then `code else name) type body info
     | e => e
   let opts := (default : Options).setBool `pp.funBinderTypes true |>.setBool `pp.privateNames true
     |>.setBool `pp.deepTerms true |>.setBool `pp.proofs true |>.set `pp.maxSteps 1000000
   let explicit := opts.setBool `pp.explicit true |>.setBool `pp.notation false |>.setBool `pp.fieldNotation false
-  let render := fun (e : Expr) => do
+  let render (e : Expr) (opts : Options := opts) : IO (List Piece) := do
     let term := Piece.shown (← printed env opts e)
     unless hides env e do return [term]
     return [term, .said "\n\n-- The same with everything that the notation above leaves out\n", .shown (← printed env explicit e)]
+  -- A name that is a word of Lean, such as `open`, is in guillemets everywhere.
+  let title := fun (name : Name) =>
+    if names.isSome then return (← printed env opts (mkConst name)).pretty else pure (toString name)
+  -- The type of a constructor, with the names of its fields if there are any.
+  let fields := fun (type : Expr) =>
+    if names.isSome then render (nameless type) (opts.setBool `pp.piBinderNames true) else render type
   -- A type with its constructors, each after `lead`.
   let types := fun (name : Name) (type : Expr) (lead : String) (ctors : List (Name × Expr)) => do
-    let mut pieces := .said s!"{name} : " :: (← render type)
-    for (ctor, type) in ctors do pieces := pieces ++ .said s!"\n{lead}{ctor} : " :: (← render type)
+    let mut pieces := .said s!"{← title name} : " :: (← render type)
+    for (ctor, type) in ctors do pieces := pieces ++ .said s!"\n{lead}{← title ctor} : " :: (← fields type)
     return pieces
   let mut pieces ← render rule
-  let brought := read.brought.toList.flatMap fun (row, _) => row.types.map (row.params, ·)
-  let mut titles := []
-  for (params, type) in brought do
-    titles := titles ++ [(pieces.length, params, type.name)]
-    pieces := pieces ++ (← types type.name type.type "" (type.ctors.map fun ctor => (ctor.name, ctor.type)))
-  if let some expanded := expandModel? env model rule then
-    pieces := pieces ++ .said "\n\n-- Unfolding the model definition\n" :: (← render expanded)
+  let mut titles : List (Nat × Nat × Name × Name) := []
+  let unfolding ← match expandModel? env model rule with
+    | some expanded => pure (.said "\n\n-- Unfolding the model definition\n" :: (← render expanded))
+    | none => pure []
+  -- With names, what the rule itself uses comes first, and below it what that is made of.
+  let parts : List Named := match names with
+    | some names => names.declared.toList.reverse
+    | none => read.brought.toList.map (.types ·.1)
+  if names.isSome then
+    pieces := pieces ++ unfolding ++ [.said s!"\n\n-- {Names.said}"]
+  for part in parts do
+    match part with
+    | .types ⟨params, family⟩ =>
+      for type in family do
+        let name := (names.map fun names => Names.display names.shapes type.name).getD type.name
+        let some (.inductInfo info) := env.find? name | throw <| IO.userError s!"missing {type.name}"
+        titles := titles ++ [(pieces.length, params, type.name, info.name)]
+        let ctors := info.ctors.filterMap fun ctor => return (ctor, (← env.find? ctor).type)
+        pieces := pieces ++ (← types info.name info.type "" ctors)
+    | .definition name _ =>
+      let some (.defnInfo info) := env.find? name | throw <| IO.userError s!"missing {name}"
+      pieces := pieces ++ .said s!"\n\ndef {← title name} : " :: (← render info.type) ++ .said " :=\n" :: (← render info.value)
+  if names.isNone then pieces := pieces ++ unfolding
   if let some name := requested then
     -- Look the name up. Never parse it as Lean code.
     let shown ← match (guard (stack.env.find? name).isSome : Option Unit).bind fun _ => env.find? name with
@@ -393,14 +429,15 @@ private def inspect (ours : Environment) (stack : Model.Stack) (path : String) (
           (← types name decl.type "| " ctors)
       | _ => throw <| IO.userError "expected a definition or a type of the model or of Init and Std"
     pieces := pieces ++ .said "\n\n" :: shown
-  let short := shortNames pieces brought.length
-  let written := (titles.zip short).foldl (init := pieces) fun pieces ((_, _, name), short) =>
-    pieces.map (·.map (abbreviate (toString name) short))
+  -- A type without a name of its author gets a short one.
+  let long := titles.filterMap fun (_, _, shape, name) => if shape == name then some name else none
+  let short := long.zip (shortNames pieces long.length)
+  let written := short.foldl (init := pieces) fun pieces (name, short) => pieces.map (·.map (abbreviate (toString name) short))
   let mut text := ""
   for piece in written, i in [0:written.length] do
-    if let some (at', params, name) := titles.find? (·.1 == i) then
-      let title := match short[titles.findIdx (·.1 == at')]? with
-        | some short => s!"{short} is the type {name}, which the rule brings"
+    if let some (_, params, shape, name) := titles.find? (·.1 == i) then
+      let title := match if shape == name then short.lookup name else some (toString name) with
+        | some name => s!"{name} is the type {shape}, which the rule brings"
         | none => "A type that the rule brings"
       text := text ++ s!"\n\n-- {title}, with {params} parameters\n"
     text := text ++ piece.text
@@ -415,7 +452,7 @@ private def survey (ours : Kernel.Environment) (model : Model.Stack) (libraries 
   let stack ← libraries.foldlM (Model.Stack.add ours) model
   IO.println s!"LAYERS {" ".intercalate (stack.steps.toList.map fun steps => (steps.map toString).getD "-")}"
 
-/-- `[LAYERS] check FOLDER`, `validate FOLDER`, `inspect RULE [NAME]` or `layers`. -/
+/-- `[LAYERS] check FOLDER`, `validate FOLDER`, `inspect RULE [--names FILE] [NAME]` or `layers`. -/
 def main (args : List String) : IO Unit := do
   let (source, args) ← Model.Source.take args
   let some env ← imported.get | throw <| IO.userError "missing environment of the checker"
@@ -431,9 +468,12 @@ def main (args : List String) : IO Unit := do
   | ["check", dir] => check ours model source.libraries (file dir)
   | ["validate", dir] => validate ours model source.libraries (file dir)
   | ["layers"] => survey ours model source.libraries
-  | "inspect" :: path :: name =>
+  | "inspect" :: path :: rest =>
+    let (names, name) := match rest with
+      | "--names" :: names :: name => (some names, name)
+      | name => (none, name)
     unless source.libraries.isEmpty && name.length ≤ 1 do throw <| IO.userError "A rule is shown without a library"
-    inspect env model path (name.head?.map (·.toName))
+    inspect env model path names (name.head?.map (·.toName))
   | _ => throw <| IO.userError "expected check, validate, inspect or layers"
 
 end PCC

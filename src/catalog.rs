@@ -29,11 +29,14 @@ pub const MAX_INDEXES: usize = 4;
 /// The publisher's texts about one rule. Nobody verifies them.
 pub type Note = BTreeMap<String, String>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Catalog {
     /// Name to property CID.
     pub entries: BTreeMap<String, String>,
     pub notes: BTreeMap<String, Note>,
+    /// The CIDs of the names of definitions, types and variables, for the rules that have them. They change how
+    /// ethotype show prints a rule, and nothing else.
+    pub names: BTreeMap<String, String>,
     /// Proof indexes. Hints as well, because Lean checks every proof.
     pub indexes: Vec<String>,
 }
@@ -45,7 +48,7 @@ fn validate_names<'a>(names: impl Iterator<Item = &'a String>) -> Result {
     // Every property CID has the same width. Measure the published JSON even when authoring, before compiling a single
     // local Lean file. Descriptions and indexes come on top.
     let entries = names.into_iter().map(|name| (name.clone(), cid(b"", Codec::Dag))).collect();
-    let least = Catalog { entries, notes: BTreeMap::new(), indexes: vec![] };
+    let least = Catalog { entries, ..Catalog::default() };
     need!(least.raw().len() <= LIMIT, "Catalog exceeds 32 KiB of canonical JSON");
     Ok(())
 }
@@ -64,8 +67,19 @@ pub fn validate(entries: &BTreeMap<String, String>) -> Result {
 
 impl Catalog {
     /// Checks everything that a published catalog must meet.
-    pub fn new(entries: BTreeMap<String, String>, notes: BTreeMap<String, Note>, indexes: Vec<String>) -> Result<Self> {
+    pub fn new(
+        entries: BTreeMap<String, String>,
+        notes: BTreeMap<String, Note>,
+        names: BTreeMap<String, String>,
+        indexes: Vec<String>,
+    ) -> Result<Self> {
         validate(&entries)?;
+        for (label, key) in &names {
+            need!(
+                entries.contains_key(label) && valid(key, Codec::Raw),
+                "The names of {label} must be a CID from ethotype build"
+            );
+        }
         need!(
             notes.keys().all(|label| entries.contains_key(label)),
             "Descriptions must belong to a rule in the catalog"
@@ -88,7 +102,7 @@ impl Catalog {
             indexes.len() <= MAX_INDEXES && indexes.iter().all(|index| ipfs::is_index(index)),
             "Expected up to {MAX_INDEXES} proof index CIDs or IPNS names"
         );
-        let result = Self { entries, notes, indexes };
+        let result = Self { entries, notes, names, indexes };
         need!(result.raw().len() <= LIMIT, "Catalog exceeds 32 KiB of canonical JSON");
         Ok(result)
     }
@@ -97,6 +111,7 @@ impl Catalog {
         let rules = self.entries.iter().map(|(label, key)| {
             let mut rule = self.notes.get(label).cloned().unwrap_or_default();
             rule.insert("cid".into(), key.clone());
+            rule.extend(self.names.get(label).map(|names| ("names".into(), names.clone())));
             (label.clone(), json!(rule))
         });
         let rules = Value::Object(rules.collect());
@@ -115,17 +130,18 @@ pub fn decode(raw: &[u8]) -> Result<Catalog> {
     need!(object.get("format").is_some_and(|format| format == FORMAT), "Expected a catalog in the format {FORMAT}");
     let rules = object.get("properties").and_then(Value::as_object).ok_or_else(wrong)?;
     let indexes = object.get("indexes").and_then(Value::as_array).ok_or_else(wrong)?;
-    let (mut entries, mut notes) = (BTreeMap::new(), BTreeMap::new());
+    let (mut entries, mut notes, mut names) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     for (label, rule) in rules {
         let rule = rule.as_object().ok_or_else(wrong)?;
         entries.insert(label.clone(), text(rule.get("cid").ok_or_else(wrong)?));
-        let note = rule.iter().filter(|(name, _)| *name != "cid");
+        names.extend(rule.get("names").map(|names| (label.clone(), text(names))));
+        let note = rule.iter().filter(|(name, _)| *name != "cid" && *name != "names");
         let note: Note = note.map(|(name, value)| (name.clone(), text(value))).collect();
         if !note.is_empty() {
             notes.insert(label.clone(), note);
         }
     }
-    let result = Catalog::new(entries, notes, indexes.iter().map(text).collect())?;
+    let result = Catalog::new(entries, notes, names, indexes.iter().map(text).collect())?;
     if result.raw() != raw {
         return Err(wrong());
     }
@@ -155,7 +171,7 @@ pub fn load(world: &dyn World, source: Option<&str>, browse: bool) -> Result<Cat
 pub fn indexes(world: &dyn World, domain: &str) -> Result<Vec<String>> {
     let raw = world.get(&world.domain(domain, false)?, LIMIT)?;
     let indexes = decode(&raw)?.indexes;
-    library::saw(domain, &Catalog { entries: BTreeMap::new(), notes: BTreeMap::new(), indexes: indexes.clone() });
+    library::saw(domain, &Catalog { indexes: indexes.clone(), ..Catalog::default() });
     library::remember_catalog(domain, &raw)?;
     Ok(indexes)
 }
@@ -231,6 +247,13 @@ pub fn document(text: &str) -> Result<toml::Table> {
     Ok(whole)
 }
 
+/// What a local file can say about a published rule beside its CID.
+pub const EXTRA: &str = "source, names, summary, fail and details";
+
+pub fn published_key(name: &str) -> bool {
+    ["cid", "names", "source"].contains(&name) || TEXT.iter().any(|(text, _)| *text == name)
+}
+
 /// The descriptions and proof indexes in a local file, for any kind of entry.
 pub fn extras(path: &Path) -> Result<(BTreeMap<String, Note>, Vec<String>)> {
     let whole = document(&read_text(path)?)?;
@@ -247,6 +270,12 @@ pub fn extras(path: &Path) -> Result<(BTreeMap<String, Note>, Vec<String>)> {
     Ok((notes.collect(), indexes.map(text).collect()))
 }
 
+/// The names that an entry of a local file has for its rule. Catalog::new and Form reject the empty text that stands for
+/// a value of another type.
+pub fn names(entry: &toml::Value) -> Option<String> {
+    entry.as_table()?.get("names").map(|key| key.as_str().unwrap_or_default().into())
+}
+
 /// Fixed CIDs and the domains they came from.
 type Local = (BTreeMap<String, String>, BTreeMap<String, String>);
 
@@ -254,9 +283,9 @@ pub fn parse(text: &str) -> Result<Local> {
     let (mut entries, mut sources) = Local::default();
     for (label, mut value) in table(text)? {
         if let toml::Value::Table(mut fields) = value {
-            let known = |name: &String| name == "source" || TEXT.iter().any(|(text, _)| text == name);
+            let known = |name: &String| published_key(name) && name != "cid";
             let Some(key) = fields.remove("cid").filter(|_| fields.keys().all(known)) else {
-                return Err(invalid!("Expected cid, and optionally source, summary, fail and details for {label}"));
+                return Err(invalid!("Expected cid, and optionally {EXTRA} for {label}"));
             };
             if let Some(source) = fields.remove("source") {
                 let source = source.as_str().ok_or_else(|| invalid!("Expected a domain as the source of {label}"))?;
@@ -284,7 +313,8 @@ pub fn local(path: &Path) -> Result<Local> {
 pub fn described(path: &Path) -> Result<Catalog> {
     let (entries, _) = local(path)?;
     let (notes, indexes) = extras(path)?;
-    Catalog::new(entries, notes, indexes)
+    let names = table(&read_text(path)?)?.into_iter().filter_map(|(label, value)| Some((label, names(&value)?)));
+    Catalog::new(entries, notes, names.collect(), indexes)
 }
 
 /// Add a tracked choice, or replace its CID with update.
@@ -351,7 +381,7 @@ mod tests {
     }
 
     fn plain(entries: BTreeMap<String, String>) -> Catalog {
-        Catalog { entries, notes: BTreeMap::new(), indexes: vec![] }
+        Catalog { entries, ..Catalog::default() }
     }
 
     /// 239 long names and two shorter ones fill the JSON budget.
@@ -430,7 +460,8 @@ mod tests {
         let exit = || map([("exit", &key)]);
         let notes = |note: &Note| BTreeMap::from([("exit".to_string(), note.clone())]);
         let entries = map([("exit", &key), ("other", &next())]);
-        let whole = Catalog::new(entries, notes(&note), vec![index.clone()]).unwrap();
+        let none = BTreeMap::new;
+        let whole = Catalog::new(entries, notes(&note), none(), vec![index.clone()]).unwrap();
         let raw = String::from_utf8(whole.raw()).unwrap();
         assert_eq!(decode(raw.as_bytes()).unwrap(), whole);
         assert!(raw.contains("\"format\":\"pcc-catalog-v1\""));
@@ -440,9 +471,9 @@ mod tests {
             assert_eq!(decode(&known.raw()).unwrap(), known);
         }
         let long = "é".repeat(160);
-        assert!(Catalog::new(exit(), notes(&map([("summary", &long)])), vec![]).is_ok());
+        assert!(Catalog::new(exit(), notes(&map([("summary", &long)])), none(), vec![]).is_ok());
         for bad in ["", &format!("{long}é"), "two\nlines", "\x1b[31mred", "\u{202e}back"] {
-            assert!(Catalog::new(exit(), notes(&map([("summary", bad)])), vec![]).is_err(), "{bad:?}");
+            assert!(Catalog::new(exit(), notes(&map([("summary", bad)])), none(), vec![]).is_err(), "{bad:?}");
         }
         for (notes, indexes) in [
             (BTreeMap::from([("gone".to_string(), note.clone())]), vec![]),
@@ -452,7 +483,8 @@ mod tests {
             (BTreeMap::new(), vec![cid(b"raw", Codec::Raw)]),
             (BTreeMap::new(), vec![index.clone(); 5]),
         ] {
-            assert!(Catalog::new(exit(), notes.clone(), indexes.clone()).is_err(), "{notes:?} {indexes:?}");
+            let made = Catalog::new(exit(), notes.clone(), none(), indexes.clone());
+            assert!(made.is_err(), "{notes:?} {indexes:?}");
         }
         for (old, new) in [
             ("pcc-catalog-v1", "pcc-catalog-v2"),
@@ -468,19 +500,38 @@ mod tests {
     }
 
     #[test]
+    fn names_are_beside_the_rule() {
+        let (key, names) = (first(), cid(b"names", Codec::Raw));
+        let made = |label: &str, names: &str| {
+            Catalog::new(map([("exit", &key)]), BTreeMap::new(), map([(label, names)]), vec![])
+        };
+        let known = made("exit", &names).unwrap();
+        let raw = String::from_utf8(known.raw()).unwrap();
+        assert!(raw.contains(&format!("{{\"exit\":{{\"cid\":\"{key}\",\"names\":\"{names}\"}}}}")), "{raw}");
+        assert_eq!(decode(raw.as_bytes()).unwrap(), known);
+        for (label, names) in [("gone", names.as_str()), ("exit", &key), ("exit", "")] {
+            assert!(made(label, names).is_err(), "{label} {names}");
+        }
+        for new in ["1", "null", "\"\"", &format!("\"{key}\"")] {
+            assert!(decode(raw.replace(&format!("\"{names}\""), new).as_bytes()).is_err(), "{new}");
+        }
+    }
+
+    #[test]
     fn local_files() {
-        let (key, index) = (first(), cid(b"index", Codec::Dag));
+        let (key, index, names) = (first(), cid(b"index", Codec::Dag), cid(b"names", Codec::Raw));
         let world = Fake::new();
         let path = world.folder.path().join(FILE);
         let text = format!(
             "indexes = [\"{index}\"]\r\n[properties]\r\nplain = \"{}\"\r\n\
-             exit = {{ cid = \"{key}\", source = \"example.org\", summary = \"Leave?\" }}\r\n",
+             exit = {{ cid = \"{key}\", source = \"example.org\", names = \"{names}\", \
+             summary = \"Leave?\" }}\r\n",
             next()
         );
         fs::write(&path, &text).unwrap();
         let notes = BTreeMap::from([("exit".to_string(), map([("summary", "Leave?")]))]);
         let entries = map([("plain", &next()), ("exit", &key)]);
-        let known = Catalog { entries, notes, indexes: vec![index.clone()] };
+        let known = Catalog { entries, notes, names: map([("exit", &names)]), indexes: vec![index.clone()] };
         assert_eq!(described(&path).unwrap(), known);
         edit(&path, DOMAIN, "exit", &next(), true).unwrap();
         // The new CID keeps the rest of the file.
@@ -502,7 +553,7 @@ mod tests {
         ] {
             assert!(parse(&bad.replace("KEY", &key)).is_err(), "{bad}");
         }
-        for bad in ["summary = 1", "fail = \"\"", "details = [\"x\"]"] {
+        for bad in ["summary = 1", "fail = \"\"", "details = [\"x\"]", "names = 1", "names = \"x\""] {
             fs::write(&path, format!("[properties]\na = {{ cid = \"{key}\", {bad} }}\n")).unwrap();
             assert!(described(&path).is_err(), "{bad}");
         }

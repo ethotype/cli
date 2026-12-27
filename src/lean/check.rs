@@ -20,7 +20,7 @@ use std::{ffi::OsString, fmt::Write, path::Path, sync::Arc};
 #[derive(Debug, Clone, Copy)]
 pub enum Question<'a> {
     /// Print the rule, or a definition of its model.
-    Inspect { rule: &'a Rule, name: Option<&'a str> },
+    Inspect { rule: &'a Rule, names: Option<&'a [u8]>, name: Option<&'a str> },
     /// Load a model and the libraries on it and nothing else. A layer that is replayed says how many steps that took.
     /// With `again` all of them are replayed, also those that an earlier check has kept.
     Layers { model: &'a Text, libraries: &'a [Arc<Library>], again: bool },
@@ -95,8 +95,12 @@ pub fn ask(question: Question, log: &mut Log, limit: Limit) -> Result<String> {
     };
     let again = matches!(question, Question::Layers { again: true, .. });
     let (action, args, model, libraries) = match question {
-        Question::Inspect { rule, name } => {
-            let args = [file("rule.expr", rule)?].into_iter().chain(name.map(OsString::from)).collect();
+        Question::Inspect { rule, names, name } => {
+            let mut args = vec![file("rule.expr", rule)?];
+            if let Some(names) = names {
+                args.extend(["--names".into(), file("rule.names", names)?]);
+            }
+            args.extend(name.map(OsString::from));
             ("inspect", args, &**rule.model(), &[][..])
         }
         Question::Layers { model, libraries, .. } => ("layers", vec![], model, libraries),

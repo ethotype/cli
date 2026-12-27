@@ -649,10 +649,10 @@ a366666f726d61746c7063632d696e6465782d7631783b6261666b72656963706e617a6a61726562
 
 ## Catalogs
 
-A catalog is a list of rules with names. It is a raw block of canonical JSON of at most 32,768 bytes. `bafkreidvwrdyh6dgaod3fixn2cudb2opu7wywxqoxnazi47isr2x7rklee` is one:
+A catalog is a list of rules with names. It is a raw block of canonical JSON of at most 32,768 bytes. `bafkreihsl3djylib6aflkpkebo4xyg5tueq6et24bjwa2d2cstyrbbhu6u` is one:
 
 ```
-{"format":"pcc-catalog-v1","indexes":["bafyreigkeypzfzfearxe6egdves6rkjufopveaquj4qi5zw53qaiq56jeu"],"properties":{"room":{"cid":"bafyreicqgfjf2oic4i7q3wjyullqv7uoyq42hnjpeue7jcblkald5vtbyi"},"three-bytes":{"cid":"bafyreihy5pykzd53p5v2zbrb5jhlstmkzbal7a44yron4u6hnf4ca7hlqa","summary":"Has the contract three bytes?"}}}
+{"format":"pcc-catalog-v1","indexes":["bafyreigkeypzfzfearxe6egdves6rkjufopveaquj4qi5zw53qaiq56jeu"],"properties":{"room":{"cid":"bafyreicqgfjf2oic4i7q3wjyullqv7uoyq42hnjpeue7jcblkald5vtbyi","names":"bafkreiejf3axil2bblovsw2cf5iecamyiqx6ixeda66wdgh6otytajsmpi"},"three-bytes":{"cid":"bafyreihy5pykzd53p5v2zbrb5jhlstmkzbal7a44yron4u6hnf4ca7hlqa","summary":"Has the contract three bytes?"}}}
 ```
 
 **Canonical JSON** has the keys of every object in the order of their characters, no spaces between the parts and no line end. Every character outside of ASCII and every control character is written as `\n`, `\r`, `\t`, `\b`, `\f` or `\u` and four lowercase hex digits, as two of these if it is above U+FFFF. A quotation mark and a backslash have a backslash before them, and nothing else has one.
@@ -660,9 +660,86 @@ A catalog is a list of rules with names. It is a raw block of canonical JSON of 
 - `format` is `pcc-catalog-v1`.
 - `indexes` is a list of up to 4 proof indexes, each the CID of a DAG-CBOR block or an IPNS name. A name begins with `k51` and has 62 lowercase letters and digits. The list is there, also if it is empty.
 - `properties` has at least one name. A name has the form of an [input of a wallet](#the-head-of-a-table).
-- `cid` is the CID of the rule. `summary` and `fail` have 1 to 160 characters and `details` has 1 to 1,200. All three are optional. They are one line and have no control characters and no invisible ones. There are no other keys.
+- `cid` is the CID of the rule. `summary` and `fail` have 1 to 160 characters and `details` has 1 to 1,200. All three are optional. They are one line and have no control characters and no invisible ones.
+- `names` is the CID of a raw block with [names](#names) for the rule. It is optional too. There are no other keys.
 
-The texts are the word of the publisher. A checker does not read them.
+The texts and the names are the word of the publisher. A checker does not read them.
+
+## Names
+
+A table has no names for its definitions, types and variables. Its author had some, and with them the rule is easier to read. A block of names gives them back. **It is no part of a rule.** Only the entry of a catalog leads to it, so no CID of a rule, a proof or an index depends on it, and no checker needs it for an answer. `ethotype show` prints the rule with the names if they fit, and without them otherwise.
+
+The block is text of at most 262,144 bytes. `bafkreicoj7uravqyadrqqyepklj7s5igmlxpyjsfan4lu5r5ddxymkn64m` has names for [the rule that brings a type](#types-that-a-rule-brings):
+
+```
+pcc-names-v1
+c ByteArray
+c Nat
+s 0
+p - 1 2
+p - 0 3
+c Eq 1
+a 5 1
+c ByteArray.size
+b 1
+a 7 8
+a 6 9
+b 0
+a 10 11
+c LT.lt 0
+a 13 1
+c instLTNat
+a 14 15
+a 16 8
+c OfNat.ofNat 0
+a 18 1
+n 10
+a 19 20
+c instOfNatNat
+a 22 20
+a 21 23
+a 17 24
+c Rule.te15f7d5560463563eec6030b642a1c423682b74789f120aa4f93788817341e6c
+b 3
+a 26 27
+b 2
+a 28 29
+p small 25 30
+p sized 12 31
+p n 1 32
+p code 0 33
+t 2 Fits e15f7d5560463563eec6030b642a1c423682b74789f120aa4f93788817341e6c 4 mk 34
+a 26 11
+n 3
+a 19 37
+a 22 37
+a 38 39
+e three 40
+a 36 41
+l code 0 42
+```
+
+The head is `pcc-names-v1`, and up to 4,096 rows follow. They are the [rows](#rows) of a rule with these differences:
+
+| Row | What it is |
+| --- | --- |
+| `l X T B`, `p X T B`, `d X T V B` | A row `l`, `p` or `d` whose variable is called `X` |
+| `e NAME V` | The definition `NAME`, which stands for the term of row `V`. Every row that means this definition refers to this row, and no row names it with `c`. The term of row `V` has no variable of something around it |
+| `t PARAMS NAME DIGITS TYPE CTOR ROW …` | A row `t` in which the type is called `NAME`, and each constructor `NAME.CTOR`. A further type follows after `/`, with a `NAME` of its own |
+
+In place of a name there can be `-`, which gives none. A constructor has one only if its type has one. The rows `c` and `j` have the types of the rule under `Rule.t…`, like the table of the rule. There is no row `m` or `r`. The last row is the rule. Every other row is needed by the last one or by a row `t`.
+
+**The names fit a rule if the table of the rule comes out when all of them are left out.** Whoever reads such a block writes each definition out in its place, drops the names of variables and of types, and writes the result as [the one table](#one-table-for-each-rule) of a rule. Its rows and those of the rule are the same bytes. Each row makes one term, so this takes no more work than there are rows, however large the term would be without sharing. So a publisher can choose what something is called, and which parts of the rule get a name. He cannot make the rule look like another one.
+
+A name also has to be safe to show:
+
+- It has at most 128 bytes in parts between single points. A part begins with a letter or `_` and goes on with letters, digits, `_`, `'`, `!` and `?`. All letters are ASCII, so no name looks like another one because of a letter of another script. `CTOR` and the names of variables have one part.
+- The name of a definition or a type does not begin with `_` and is not `Rule.t` with 64 hex digits, or below such a name.
+- `Init`, `Std` and the model of the rule do not declare it, and nothing in the block has it twice.
+- It does not go on after the name of a value. Lean writes `x.size` for the size of `x`, so there is no definition `x.size` beside a definition `x` that is no type and no function.
+- No variable is called like the first part of a declared name.
+
+If any of this is not so, no name of the block is used. What a name suggests is the word of the publisher all the same, and `ethotype show` says so.
 
 ## Notices about models
 
@@ -702,6 +779,9 @@ These are all limits, for the program and for its checker in Lean. They are in o
 | `level` | 8 | A universe level in a row, and how many a constant has |
 | `field` | 255 | The number of a field, and the parameters of a type that a rule brings |
 | `bound` | 16,384 | The number in a row `b` |
+| `namesBytes` | 262,144 | Bytes of the names for a rule |
+| `namesRows` | 4,096 | Rows of the names for a rule |
+| `nameBytes` | 128 | Bytes of one name |
 | `inputs` | 8 | Inputs of a rule |
 | `slots` | 8 | Slots in a path of `code:` |
 | `contract` | 24,576 | Bytes of a contract |

@@ -55,6 +55,8 @@ pub const ENTRIES: usize = limit("entries") as usize;
 pub const RULE: usize = limit("ruleBytes") as usize;
 pub const PROOF: usize = limit("proofBytes") as usize;
 pub const HEADER: usize = limit("proofHeader") as usize;
+/// Bytes of the names for a rule.
+pub const NAMES: usize = limit("namesBytes") as usize;
 /// Inputs of a rule, and slots in one `code:` path.
 pub const INPUTS: usize = limit("inputs") as usize;
 pub const SLOTS: usize = limit("slots") as usize;

@@ -16,13 +16,13 @@ def nat (s : String) : Option Nat := do
   guard (toString n == s)
   return n
 
-private def atMost (limit : Nat) (s : String) : Option Nat := do
+def atMost (limit : Nat) (s : String) : Option Nat := do
   let n ← nat s
   guard (n ≤ limit)
   return n
 
 /-- A universe level. Rules and proofs use numbers only. -/
-private def level (s : String) : Option Level := Level.ofNat <$> atMost Limits.level s
+def level (s : String) : Option Level := Level.ofNat <$> atMost Limits.level s
 
 /-- The declaration that this term refers to by itself, not counting its parts. -/
 def reference? : Expr → Option Name
@@ -100,7 +100,7 @@ def decode (rows : List String) (contract : Option Expr := none) (maxRows := Lim
   return (terms, brought)
 
 /-- The modules of the checker itself. No rule, model or proof may refer to what they declare. -/
-def verifierModules : List Name := [`PccLimits, `PccCodec, `Predicate, `PccModel, `Verify]
+def verifierModules : List Name := [`PccLimits, `PccCodec, `Predicate, `PccNames, `PccModel, `Verify]
 
 -- The first imported module that declares this name, for the program or only for the code generator.
 -- tests/lean/test-own-names compares it with the lists of names of all modules.

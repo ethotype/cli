@@ -131,20 +131,27 @@ pub fn block(key: &str, limit: usize) -> Option<Vec<u8>> {
     Store::new(Path::new(HERE)).block(key, limit)
 }
 
+/// The CID of the names for a rule of the last build. Whoever wrote the note, ethotype show finds out whether they fit.
+pub fn names(key: &str) -> Option<String> {
+    let note = Note::parse(&Store::new(Path::new(HERE)).note()?)?;
+    let label = note.rules.iter().find(|(label, rule)| *rule == key && note.names.contains_key(*label))?.0;
+    note.names.get(label).cloned()
+}
+
 /// Name to property CID.
 pub fn entries(terms: &Terms) -> Result<BTreeMap<String, String>> {
     terms.iter().map(|(name, rule)| Ok((name.clone(), identity::property_id(rule)?))).collect()
 }
 
-/// The rules with their descriptions and the proof indexes from ethotype.toml.
+/// The rules with their descriptions and the proof indexes from ethotype.toml. The names are only in the note.
 pub fn described(terms: &Terms) -> Result<Catalog> {
-    let result = catalog_in(Path::new(HERE), terms, None)?;
+    let result = catalog_in(Path::new(HERE), terms, &BTreeMap::new(), None)?;
     library::saw(catalog::FILE, &result);
     Ok(result)
 }
 
 /// The same with the index of the project's own proofs, which readers ask first. This is the catalog to publish.
-fn catalog_in(here: &Path, terms: &Terms, index: Option<&str>) -> Result<Catalog> {
+fn catalog_in(here: &Path, terms: &Terms, names: &BTreeMap<String, String>, index: Option<&str>) -> Result<Catalog> {
     let (notes, mut indexes) = catalog::extras(&here.join(catalog::FILE))?;
     if let Some(index) = index {
         indexes.retain(|known| known != index);
@@ -156,7 +163,7 @@ fn catalog_in(here: &Path, terms: &Terms, index: Option<&str>) -> Result<Catalog
         );
         indexes.insert(0, index.into());
     }
-    Catalog::new(entries(terms)?, notes, indexes)
+    Catalog::new(entries(terms)?, notes, names.clone(), indexes)
 }
 
 /// Everything that the rules of a project come from, as one digest. The first build of a project writes the list of
@@ -172,7 +179,7 @@ fn sources(here: &Path, form: &Form) -> Result<String> {
         modules.extend(form::modules(here, items, "model")?);
     }
     let (files, others) = modules::closure(here, &modules)?;
-    let mut parts = vec![tools_key(), format!("{:?}", form.model), format!("{:?}", form.rules)];
+    let mut parts = vec![tools_key(), format!("{:?}", form.model), format!("{:?} {:?}", form.rules, form.names)];
     parts.extend(files.into_iter().map(|(name, digest)| format!("{name} {digest}")));
     parts.extend(others);
     for name in modules::LAKE {
@@ -296,7 +303,7 @@ fn last(here: &Path, root: Option<&Path>) -> Result<(Form, Note, Terms)> {
         let rule = property_dag::read(&|key, limit| store.get(key, limit), key).map_err(|_| changed())?;
         terms.insert(label.clone(), rule);
     }
-    if note.catalog != cid(&catalog_in(here, &terms, note.index.as_deref())?.raw(), Codec::Raw) {
+    if note.catalog != cid(&catalog_in(here, &terms, &note.names, note.index.as_deref())?.raw(), Codec::Raw) {
         return Err(changed());
     }
     Ok((form, note, terms))
@@ -437,6 +444,8 @@ pub enum Choice {
     /// The name that it gets here, and the domain that it comes from.
     Published {
         rule: Rule,
+        /// What its publisher calls the definitions in it.
+        names: Option<Vec<u8>>,
         label: String,
         source: Option<String>,
     },
@@ -531,12 +540,12 @@ fn prove_in(here: &Path, choice: &Choice, contract: &str) -> Result<String> {
 /// The rule in ethotype.toml, by its label.
 fn choose(here: &Path, sheet: &mut Sheet, choice: &Choice, say: &dyn Fn(&str)) -> Result<String> {
     let form = Form::parse(here, &sheet.text)?;
-    let (rule, label, source) = match choice {
+    let (rule, names, label, source) = match choice {
         Choice::Own(label) => {
             need!(form.rules.contains_key(label), "No property named {label} in {}", catalog::FILE);
             return Ok(label.clone());
         }
-        Choice::Published { rule, label, source } => (rule, label, source),
+        Choice::Published { rule, names, label, source } => (rule, names, label, source),
     };
     let key = &identity::property_id(rule)?;
     let label = match start::known(&form, key) {
@@ -547,7 +556,8 @@ fn choose(here: &Path, sheet: &mut Sheet, choice: &Choice, say: &dyn Fn(&str)) -
                 "{label} is something else in {}. Add the rule under another name, such as\nother-{label} = \"{key}\"",
                 catalog::FILE
             );
-            sheet.rule(label, key, source.as_deref())?;
+            let names = names.as_ref().map(|names| cid(names, Codec::Raw));
+            sheet.rule(label, key, source.as_deref(), names.as_deref())?;
             say(&format!("Added the rule {label} to {}.", catalog::FILE));
             label.clone()
         }
@@ -556,6 +566,9 @@ fn choose(here: &Path, sheet: &mut Sheet, choice: &Choice, say: &dyn Fn(&str)) -
     let store = Store::new(here);
     store.create()?;
     store.rule(rule)?;
+    if let Some(names) = names {
+        store.put(names, Codec::Raw)?;
+    }
     if !rule.model().parts().is_empty() && form.model == Source::None {
         sheet.model(&identity::model_cid(rule.model()))?;
         say(&format!("Added the model of {label} to {}.", catalog::FILE));
@@ -640,6 +653,8 @@ struct Work<'a> {
     model: String,
     sources: String,
     terms: Terms,
+    /// The CIDs of the names for the definitions of these rules.
+    names: BTreeMap<String, String>,
     steps: Vec<Step>,
     proved: Vec<Proved>,
     /// The digests of the steps that are done.
@@ -692,6 +707,7 @@ impl<'a> Work<'a> {
             below: Below::default(),
             model: identity::model_cid(&Text::default()),
             terms: Terms::new(),
+            names: BTreeMap::new(),
             proved: vec![],
             passed: BTreeSet::new(),
         })
@@ -758,12 +774,14 @@ impl<'a> Work<'a> {
             [] => None,
             proofs => Some(self.store.put(&ipfs::index(proofs)?, Codec::Dag)?),
         };
-        let catalog = self.store.put(&catalog_in(self.here, &self.terms, index.as_deref())?.raw(), Codec::Raw)?;
+        let catalog =
+            self.store.put(&catalog_in(self.here, &self.terms, &self.names, index.as_deref())?.raw(), Codec::Raw)?;
         let note = Note {
             catalog: catalog.clone(),
             index,
             model: (self.form.model != Source::None).then(|| self.model.clone()),
             library: library.or(old.library.filter(|_| same)),
+            names: self.names.clone(),
             passed,
             proofs,
             rules,
@@ -1017,7 +1035,10 @@ impl<'a> Work<'a> {
                     let label = label.to_string();
                     let rule = self.published(&label)?;
                     let imports = if rule.model().parts().is_empty() { vec![] } else { self.imports(&label, &rule)? };
-                    generated::rule(&label, &identity::property_id(&rule)?, &rule, &imports)?
+                    let key = identity::property_id(&rule)?;
+                    self.given(&label, &key)?;
+                    let names = self.names.get(&label).map(|names| self.store.get(names, limits::NAMES)).transpose()?;
+                    generated::rule(&label, &key, &rule, names.as_deref(), &imports)?
                 }
             };
             generated::write(self.here, &module, &text)?;
@@ -1080,11 +1101,12 @@ impl<'a> Work<'a> {
                     // The catalog of this project lists it too, so it has to be a rule.
                     let note = Memory::key(&["inspected", &tools_key(), &key]);
                     if self.memory.get(&note).is_none() {
-                        let question = Question::Inspect { rule: &self.terms[&label], name: None };
+                        let question = Question::Inspect { rule: &self.terms[&label], names: None, name: None };
                         heard(true, |log| check::ask(question, log, Limit::seconds(limits::WAIT)))
                             .map_err(|err| Error { text: format!("The published rule {label}: {err}"), ..err })?;
                         self.memory.put(&note, "");
                     }
+                    self.given(&label, &key)?;
                     self.say(&format!("{label} {key} (published)"));
                 }
                 Entry::Lean { file, inputs } => {
@@ -1093,6 +1115,31 @@ impl<'a> Work<'a> {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// The names that ethotype.toml has for a published rule, if they fit it. They only help to read the rule, so a
+    /// build goes on without them.
+    fn given(&mut self, label: &str, key: &str) -> Result {
+        let Some(names) = self.form.names.remove(label) else { return Ok(()) };
+        let left_out = |why: &str| progress(&format!("The names for {label} are left out. {why}"));
+        let raw = match self.fetch(&names, limits::NAMES) {
+            Ok(raw) => raw,
+            Err(err) => {
+                left_out(&err.text);
+                return Ok(());
+            }
+        };
+        let note = Memory::key(&["named", &tools_key(), key, &names]);
+        if self.memory.get(&note).is_none() {
+            if let Err(why) = lean::named(&self.terms[label], &raw)? {
+                left_out(&format!("They do not fit it: {why}."));
+                return Ok(());
+            }
+            self.memory.put(&note, "");
+        }
+        self.store.put(&raw, Codec::Raw)?;
+        self.names.insert(label.into(), names);
         Ok(())
     }
 
@@ -1115,9 +1162,13 @@ impl<'a> Work<'a> {
         let own = self.lean.stamp(&module)?;
         let note = Memory::key(&["rule", &tools_key(), &self.model, &module, &inputs.join(" "), &own, &source]);
         if let Some(found) = self.memory.get(&note)
-            && let Some((key, text)) = found.split_once('\n')
+            && let [key, names, text] = found.splitn(3, '\n').collect::<Vec<_>>()[..]
             && let Ok(rule) = property_dag::read(&|key, limit| self.store.get(key, limit), key)
+            && (names.is_empty() || self.store.block(names, limits::NAMES).is_some())
         {
+            if !names.is_empty() {
+                self.names.insert(label.into(), names.into());
+            }
             self.show(label, &rule, text)?;
             return Ok(rule);
         }
@@ -1152,16 +1203,32 @@ impl<'a> Work<'a> {
             ));
         }
         let rejected = |err: Error| if err.kind == Kind::Invalid { invalid!("Rejected {file}\n{err}") } else { err };
-        let rule = self.bench()?.rule(&model, "Question", &name, inputs, &folders).map_err(rejected)?;
+        let (rule, names) = self.bench()?.rule(&model, "Question", &name, inputs, &folders).map_err(rejected)?;
         need!(inputs::names(&rule)? == inputs, "Unexpected predicate input declarations");
         // Without a model and Lake, the two are the same file on the same modules.
         if self.form.model != Source::None || self.lean.lake() {
             self.bench()?.agrees(&model, &module, &name, &rule, &more).map_err(rejected)?;
         }
-        let question = Question::Inspect { rule: &rule, name: None };
-        let text = heard(true, |log| check::ask(question, log, Limit::seconds(limits::WAIT))).map_err(rejected)?;
+        let mut named = None;
+        if let Some(raw) = names {
+            match lean::named(&rule, &raw)? {
+                Ok(text) => named = Some((self.store.put(&raw, Codec::Raw)?, text)),
+                Err(why) => progress(&format!("ethotype show {label} will have no names of definitions: {why}.")),
+            }
+        }
+        let (names, text) = match named {
+            Some((names, text)) => (names, text),
+            None => {
+                let question = Question::Inspect { rule: &rule, names: None, name: None };
+                let ask = |log: &mut Log| check::ask(question, log, Limit::seconds(limits::WAIT));
+                (String::new(), heard(true, ask).map_err(rejected)?)
+            }
+        };
         let key = self.store.rule(&rule)?;
-        self.memory.put(&note, &format!("{key}\n{text}"));
+        if !names.is_empty() {
+            self.names.insert(label.into(), names.clone());
+        }
+        self.memory.put(&note, &format!("{key}\n{names}\n{text}"));
         self.show(label, &rule, &text)?;
         Ok(rule)
     }
@@ -1658,7 +1725,7 @@ mod tests {
         let build = || {
             let form = Form::read(here).unwrap();
             let index = Store::new(here).put(&ipfs::index(&listed(&proofs)).unwrap(), Codec::Dag).unwrap();
-            let catalog = catalog_in(here, &terms, Some(&index)).unwrap().raw();
+            let catalog = catalog_in(here, &terms, &BTreeMap::new(), Some(&index)).unwrap().raw();
             let note = Note {
                 catalog: Store::new(here).put(&catalog, Codec::Raw).unwrap(),
                 index: Some(index),
@@ -1739,11 +1806,16 @@ mod tests {
         let form = Form::read(here).unwrap();
         let store = Store::new(here);
         let index = store.put(&ipfs::index(&listed(&proofs)).unwrap(), Codec::Dag).unwrap();
-        let catalog = store.put(&catalog_in(here, &terms, Some(&index)).unwrap().raw(), Codec::Raw).unwrap();
+        // Two rules with the same names have one block of them.
+        let words = store.put(b"names", Codec::Raw).unwrap();
+        let names: BTreeMap<_, _> = terms.keys().map(|label| (label.clone(), words.clone())).collect();
+        let whole = catalog_in(here, &terms, &names, Some(&index)).unwrap();
+        let catalog = store.put(&whole.raw(), Codec::Raw).unwrap();
         let note = Note {
             catalog: catalog.clone(),
             index: Some(index.clone()),
             model: Some(identity::model_cid(terms["own"].model())),
+            names: names.clone(),
             passed: steps(here, &form).unwrap().into_iter().map(|step| step.digest).collect(),
             proofs: proofs.clone(),
             rules: entries(&terms).unwrap(),
@@ -1756,8 +1828,9 @@ mod tests {
         };
         save(&note);
         let parcel = parcel_in(here, root).unwrap();
-        assert_eq!(parcel.summary, "the model, 2 rules, 1 proof, the index and the catalog");
+        assert_eq!(parcel.summary, "the model, 2 rules, 1 file of names for show, 1 proof, the index and the catalog");
         assert_eq!((&parcel.catalog, &parcel.index, &parcel.foreign), (&catalog, &Some(index.clone()), &vec![]));
+        assert_eq!(whole.names, names);
         // The project has no other blocks. The last three rest on the ones before.
         let mut sent = parcel.blocks.clone();
         assert_eq!(sent[sent.len() - 3..], [proofs[0].proof.clone(), index.clone(), catalog]);
@@ -1789,11 +1862,11 @@ mod tests {
         let text = fs::read_to_string(here.join("ethotype.toml")).unwrap();
         let many: Vec<String> = (0..4u8).map(|n| format!("\"{}\"", cid(&[n], Codec::Dag))).collect();
         fs::write(here.join("ethotype.toml"), format!("indexes = [{}]\n{text}", many.join(", "))).unwrap();
-        assert!(catalog_in(here, &terms, None).is_ok());
-        assert!(catalog_in(here, &terms, Some(&index)).unwrap_err().text.contains("at most 4 proof indexes"));
+        assert!(catalog_in(here, &terms, &names, None).is_ok());
+        assert!(catalog_in(here, &terms, &names, Some(&index)).unwrap_err().text.contains("at most 4 proof indexes"));
         fs::write(here.join("ethotype.toml"), format!("indexes = [{}, \"{index}\"]\n{text}", many[..3].join(", ")))
             .unwrap();
-        let indexes = catalog_in(here, &terms, Some(&index)).unwrap().indexes;
+        let indexes = catalog_in(here, &terms, &names, Some(&index)).unwrap().indexes;
         assert_eq!((indexes.len(), &indexes[0]), (4, &index));
     }
 
@@ -1844,6 +1917,7 @@ mod tests {
         let mut sheet = Sheet { text: "[properties]\n".into() };
         let far = |rule: &Rule, label: &str| Choice::Published {
             rule: rule.clone(),
+            names: (label == "own").then(|| b"names".to_vec()),
             label: label.into(),
             source: Some("example.org".into()),
         };
@@ -1852,7 +1926,11 @@ mod tests {
         assert_eq!(choose(here, &mut sheet, &far(own, "own"), &|_| {}).unwrap(), "own");
         let (key, model) = (identity::property_id(own).unwrap(), identity::model_cid(own.model()));
         assert!(sheet.text.starts_with(&format!("model = \"{model}\"\n\n[properties]\n")), "{}", sheet.text);
-        assert!(sheet.text.contains(&format!("\nown = {{ cid = \"{key}\", source = \"example.org\" }}\n")));
+        // Its names come along. A build looks at them, and nothing else does.
+        let names = cid(b"names", Codec::Raw);
+        let line = format!("\nown = {{ cid = \"{key}\", source = \"example.org\", names = \"{names}\" }}\n");
+        assert!(sheet.text.contains(&line), "{}", sheet.text);
+        assert_eq!(Store::new(here).block(&names, 100).unwrap(), b"names");
         // The same rule under any name, and its blocks are there.
         let known = sheet.text.clone();
         assert_eq!(choose(here, &mut sheet, &far(own, "other"), &|_| {}).unwrap(), "own");

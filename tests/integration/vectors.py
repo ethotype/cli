@@ -11,7 +11,8 @@ import zlib
 
 from checker import BOOL, BYTES, NAT, PROP, c, eq, fun, headed, proof, refl, size, sized
 from formats import (DAG, RAW, REFERENCES, Link, Text, canonical, catalog_block, cid, dag_cbor, index_block, library_block, lookup_key,
-                     model_block, proof_head, property_block, property_cid, rule_table, shapes, text_blocks)
+                     model_block, nameless, names_block, proof_head, property_block, property_cid, rule_table, shapes,
+                     text_blocks, written_out)
 
 # PUSH1 f4 STOP, and the same without its last byte.
 THREE, TWO = bytes.fromhex("60f400"), bytes.fromhex("60f4")
@@ -81,6 +82,12 @@ class Vectors:
         self.reasons[name] = reason
         self.ask(name, None, rule, table, *premises, because=because, **more)
 
+    def names(self, name, rule, data, because="", reason=""):
+        """Names for a rule, which show it or do not fit it."""
+        self.reasons[name] = reason
+        self.list("names", name, data, because)
+        self.lists[name]["rule"] = rule
+
     def list(self, kind, name, data, because="", codec=RAW):
         self.lists[name] = {"kind": kind, "cid": self.block(data, codec), "good": not because,
                             **({"because": because} if because else {})}
@@ -136,6 +143,48 @@ def build():
     built = "a", c(f"{kind}.c0"), R, number(3), refl(("n", 3)), (
         "a", c("Nat.le_of_ble_eq_true"), ("n", 4), ("n", 10), refl(c("Bool.true"), BOOL))
     v.ask("a type of the rule", ["PASS"], v.rule(typed), proof(built, THREE))
+
+    # Names for that rule: a definition, the type with its constructor and its fields, and all variables. docs/format.md
+    # shows this one too.
+    three_ = "e", "three", number(3)
+    ctor = "p", "code", BYTES, ("p", "n", NAT, ("p", "sized", eq(size(b(1)), b(0)), (
+        "p", "small", below, ("a", ("m", 0), b(3), b(2)))))
+    group = 2, [("Fits", 0, ("p", "-", BYTES, ("p", "-", NAT, PROP)), [("mk", ctor)])]
+    body = "a", c(kind), CODE, three_
+    fits_ = lambda term=("l", "code", BYTES, body), types=(group,): names_block(term, types)  # noqa: E731
+    assert rule_table(written_out(("l", "code", BYTES, body)), types=nameless([group])) == typed
+    v.names("names", v.rule(typed), fits_())
+    asked = "l", "code", BYTES, ("l", "reserve", NAT, ("l", "limit", NAT, (
+        true(at_most(("a", c("Nat.add"), size(b(2)), b(1)), b(0))))))
+    assert rule_table(written_out(asked), names) == room
+    v.names("names of variables", valued, names_block(asked))
+
+    def renamed(old, new):
+        return fits_().replace(old.encode(), new.encode())
+
+    none, there = "is no row of names", "is there already"
+    for name, because, reason, data in (
+            ("names for another rule", "Written out, the names give the table of the rule", "they give another rule",
+             fits_(("l", "code", BYTES, ("a", c(kind), CODE, ("e", "three", number(4)))))),
+            ("names without the type", "Written out, the names give the types of the rule too", "they give another rule",
+             fits_(types=())),
+            ("a definition that the rule does not have", "Every row is needed", "a row that nothing uses",
+             fits_().replace(b"\nl code", b"\ne four 1\nl code")),
+            ("a name of Init", "A name is not one of Init, Std or the model", there, renamed("e three", "e Nat.succ")),
+            ("a name of a shape", "Rule.t… is the name of a shape", none, renamed("t 2 Fits", "t 2 Rule.t" + "0" * 64)),
+            ("a name twice", "A name has one meaning", there, renamed("e three", "e Fits.mk")),
+            ("a name that goes on after a value", "x.y is y of x, so no name is x.y if x is a value", "could be a part of three",
+             names_block(("l", "code", BYTES, ("a", c(kind), CODE, ("e", "three.more", three_))), [group])),
+            ("a name with another letter", "Names have letters of ASCII", none, renamed("e three", "e thr\u0435e")),
+            ("a name with a character that nobody sees", "Names have letters of ASCII", none, renamed("e three", "e three\u200b")),
+            ("a name that is too long", "A name has at most 128 bytes", none, renamed("e three", "e " + "x" * 129)),
+            ("a variable of two parts", "A variable has a name of one part", none, renamed("l code", "l code.size")),
+            ("a variable that hides a type", "No constant begins with the name of a variable", "hides another name",
+             renamed("l code", "l Nat")),
+            ("a variable that hides a definition", "No definition begins with the name of a variable", "hides another name",
+             renamed("l code", "l three")),
+            ("names of another version", "The first line is pcc-names-v1", "no block of names", renamed("names-v1", "names-v2"))):
+        v.names(name, v.rule(typed), data, because, reason)
 
     # Two libraries for rules without definitions of their own. The lower one has the lemma for the last question.
     claim = fun(BYTES, eq(size(b(0)), ("n", 3)), bind="p", body=eq(size(b(1)), ("n", 3)))
@@ -364,7 +413,8 @@ def build():
             ("an index with a byte more", "Nothing follows the block", index + b"\0")):
         v.list("index", name, data, because, DAG)
 
-    entry = {"three-bytes": {"cid": rule, "summary": "Has the contract three bytes?"}, "room": {"cid": valued}}
+    entry = {"three-bytes": {"cid": rule, "summary": "Has the contract three bytes?"},
+             "room": {"cid": valued, "names": v.lists["names of variables"]["cid"]}}
     catalog = catalog_block(entry, [cid(index, DAG)])
     v.list("catalog", "a catalog", catalog)
     v.list("catalog", "a catalog without indexes", catalog_block(entry))
@@ -374,7 +424,9 @@ def build():
             ("a catalog in another order", "Keys are sorted", json.dumps(dict(reversed(plain.items())), separators=(",", ":")).encode()),
             ("a catalog without a rule", "A catalog has a rule", catalog_block({})),
             ("a catalog that is only names", "The first key is format", canonical({"three-bytes": rule})),
-            ("a catalog with an unknown field", "A rule has at most four fields", catalog_block({"three-bytes": {"cid": rule, "note": "x"}})),
+            ("a catalog with an unknown field", "A rule has at most five fields", catalog_block({"three-bytes": {"cid": rule, "note": "x"}})),
+            ("a catalog with names that are no raw block", "The CID of names is one of a raw block",
+             catalog_block({"three-bytes": {"cid": rule, "names": rule}})),
             ("a catalog without a list of indexes", "indexes is there, also if it is empty",
              canonical({"format": "pcc-catalog-v1", "properties": entry})),
             ("a catalog with a capital in a name", "Names have small letters, digits and hyphens", catalog_block({"Three": {"cid": rule}})),

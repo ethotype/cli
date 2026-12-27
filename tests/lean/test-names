@@ -1,0 +1,302 @@
+#!/usr/bin/env -S python3 -IB
+"""Names for the definitions in a rule, which only change how `ethotype show` prints it.
+
+Two authors write the same rules with other names for everything. The rules, the proofs and the index have the same
+CIDs, and only the catalogs differ. A check says the same with these names, with names that are gone and with names
+for another rule, and it never asks for them. `show` prints the rule without names then, and says why in one line.
+Whoever proves the rule can use the names in Lean.
+
+What a block of names cannot say is in the vectors of docs/format.md. Here are the limits, and a rule that has a
+small table and would fill any screen with everything written out.
+"""
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
+from checker import BYTES, c, fun, main  # noqa: E402
+from formats import DAG, NamedTable, Table, canonical, cid, names_block, valid  # noqa: E402
+from projects import NOWHERE, Project  # noqa: E402
+
+FORM = """
+[properties]
+orders = "Orders.lean"
+small = "Small.lean"
+
+[contracts.token]
+code = "token.hex"
+proofs = ["Proof.lean"]
+"""
+ORDERS = """
+inductive Order (value : Type) where
+  | stop
+  | next (first : value) (rest : Order value)
+structure Bounds where
+  least : Nat
+  most : Nat
+def usual : Bounds := ⟨1, 24576⟩
+private def within (bounds : Bounds) (length : Nat) : Prop := bounds.least ≤ length ∧ length ≤ bounds.most
+def Orders (code : ByteArray) : Prop :=
+  within usual code.size ∧ ∀ order : Order Nat, order = .stop ∨ ∃ first rest, order = .next first rest
+"""
+PROOF = """
+import Orders
+import Small
+import Ethotype.Token
+theorem Token.orders : Orders Token.code := by
+  refine ⟨⟨by decide +kernel, by decide +kernel⟩, fun order => ?_⟩
+  cases order with
+  | stop => exact .inl rfl
+  | next first rest => exact .inr ⟨first, rest, rfl⟩
+theorem Token.small : Small Token.code :=
+  ⟨show Token.code.size < 5 by decide +kernel, show Token.code.size ≠ 3 by decide +kernel⟩
+"""
+# The second rule has nothing to name in one of the projects.
+SMALL = "def Small (code : ByteArray) : Prop := code.size < 5 ∧ code.size ≠ 3\n"
+OTHER = "def low : Nat := 5\ndef Small (it : ByteArray) : Prop := it.size < low ∧ it.size ≠ 3\n"
+WORDS = {"Order": "Kind", "stop": "last", "next": "more", "value": "Item", "first": "head", "rest": "tail", "usual": "range",
+         "Bounds": "Range.Of", "least": "from'", "most": "upto", "within": "inside", "length": "n", "order": "x", "bounds": "r"}
+# What does not fit a name of ASCII letters is left out, and the rest stays.
+WORDS |= {"tail": "schwänze"}
+
+# A type that uses itself inside of a list has a second recursor, and Lean itself makes definitions for each type.
+DEEP = """
+inductive Tree where
+  | node (children : List Tree)
+noncomputable def Tree.count (trees : List Tree) : Nat :=
+  Tree.rec_1 (motive_1 := fun _ => Nat) (motive_2 := fun _ => Nat) (fun _ n => n + 1) 0 (fun _ _ a b => a + b) trees
+inductive Either (code : ByteArray) : Prop where
+  | short (few : code.size < 5)
+  | long (many : 100 < code.size)
+def Deep (code : ByteArray) : Prop :=
+  Tree.count [] < 1 ∧ ∀ either : Either code, (⟨0, Either.casesOn (motive := fun _ => 0 < 1) either
+    (fun _ => Nat.zero_lt_one) (fun _ => Nat.zero_lt_one)⟩ : Fin 1).val = code.size - 2
+"""
+
+SHOWN = """fun (code : ByteArray) =>
+  within usual code.size ∧
+    ∀ (order : Order Nat),
+      order = Order.stop Nat ∨
+        ∃ (first : Nat), ∃ (rest : Order Nat), order = Order.next Nat first rest
+
+-- The publisher chose the names of these definitions, types and variables. Lean has checked that they give this rule.
+
+"""
+
+
+def other(text):
+    """The same file with other names."""
+    for old, new in WORDS.items():
+        text = text.replace("Orders", "\0").replace(old, new).replace("\0", "Orders")
+    return text
+
+
+def authors(work):
+    first = {"ethotype.toml": FORM, "token.hex": "6001", "Orders.lean": ORDERS, "Small.lean": SMALL, "Proof.lean": PROOF}
+    second = dict(first, **{"Orders.lean": other(ORDERS), "Small.lean": OTHER, "Proof.lean": PROOF.replace(
+        "| stop", "| last").replace("| next", "| more")})
+    return [Project(work / name, files, work / "home") for name, files in (("one", first), ("two", second))]
+
+
+def changed(store, catalog, names):
+    """The same catalog with these names for the rule orders, or without any."""
+    data = json.loads((store / catalog).read_bytes())
+    fields = data["properties"]["orders"]
+    fields.pop("names")
+    if names is not None:
+        fields["names"] = names
+    data = canonical(data)
+    (store / cid(data)).write_bytes(data)
+    return cid(data)
+
+
+def a_name_changes_no_cid(work):
+    one, two = authors(work)
+    said = one.run("build").stderr
+    assert "def usual : Bounds :=\nBounds.mk 1 24576" in said, said
+    two.run("build")
+    first, second = one.note(), two.note()
+    for part in ("properties", "index"):
+        assert first[part] == second[part], (part, first, second)
+    proofs = [[(proof["rule"], proof["proof"], proof["claim"]) for proof in note["proofs"]] for note in (first, second)]
+    assert proofs[0] == proofs[1] and len(proofs[0]) == 2, proofs
+    # A rule that says everything itself has no names.
+    assert set(first["names"]) == {"orders"} and set(second["names"]) == {"orders", "small"}
+    assert first["names"]["orders"] != second["names"]["orders"] and first["catalog"] != second["catalog"]
+    shown = two.run("show", "orders").stdout
+    assert "Kind.more : (Item : Type) → (head : Item) → Kind Item → Kind Item" in shown, shown
+    # Another build has them too, without another look at the rule.
+    one.run("build")
+    assert one.note() == first
+    return one
+
+
+def nothing_but_show_reads_them(work, author):
+    store, note = work / "store", author.note()
+    said, sent = author.publish(store)
+    catalog, names, key = said.stdout.strip(), note["names"]["orders"], note["properties"]["orders"]
+    assert "1 file of names for show" in said.stderr and sent.index(names) < sent.index(catalog), (said, sent)
+    fits = (store / names).read_bytes()
+    foreign = names_block(("l", "text", BYTES, c("True")))
+    (store / cid(foreign)).write_bytes(foreign)
+    gone, plain = cid(b"nothing has this block"), changed(store, catalog, None)
+    lost, wrong = changed(store, catalog, gone), changed(store, catalog, cid(foreign))
+    (work / "wallets").mkdir()
+
+    def wallet(item):
+        label, source = item
+        project = Project(work / "wallets" / label, {"token.hex": "6001"}, work / f"home-{label}", ETHOTYPE_BLOCKS=str(store),
+                          ETHOTYPE_GATEWAYS="none", **NOWHERE)
+        project.run("check", source + "/orders", "token.hex")
+        check, show = project.run("check", source + "/orders", "token.hex"), project.run("show", source + "/orders")
+        return check, show
+
+    with ThreadPoolExecutor(2) as pool:
+        found = dict(zip(("named", "plain", "lost", "wrong"), pool.map(wallet, (
+            ("named", catalog), ("plain", plain), ("lost", lost), ("wrong", wrong)))))
+    text = {label: show.stdout.split("bytecode.\n\n")[1] for label, (_, show) in found.items()}
+    assert text["named"].startswith(SHOWN) and "-- Order is the type Rule.t" in text["named"], text["named"]
+    assert "Order.next : (value : Type) → (first : value) → (rest : Order value) → Order value" in text["named"]
+    assert text["plain"] == text["lost"] == text["wrong"] and "T1" in text["plain"], text
+    for label, reason in (("lost", "The names for this rule are left out. "), ("wrong", "The publisher's names for this rule "
+                          "are left out. They do not fit it: written out, they give another rule.\n")):
+        lines = [line for line in found[label][1].stderr.splitlines(True) if "names" in line]
+        assert len(lines) == 1 and lines[0].startswith(reason), (label, lines)
+    for label, (check, show) in found.items():
+        assert check.stdout.startswith("PASS") and "names" not in check.stdout + check.stderr, check
+        assert check.stdout == found["plain"][0].stdout and check.stderr == found["plain"][0].stderr, (label, check)
+        assert f"Property     {key}\n" in show.stdout
+    assert (store / names).read_bytes() == fits
+    return store, catalog, plain
+
+
+def a_theorem_uses_them(work, author, store, catalog):
+    note = author.note()
+    key, names = note["properties"]["orders"], note["names"]["orders"]
+    prover = Project(work / "prover", {"mine.hex": "600160"}, work / "home-prover", ETHOTYPE_BLOCKS=str(store),
+                     ETHOTYPE_GATEWAYS="none", **NOWHERE)
+    prover.run("init", f"{catalog}/orders")
+    form = (prover.folder / "ethotype.toml").read_text()
+    assert form == f'[properties]\norders = {{ cid = "{key}", names = "{names}" }}\n', form
+    del prover.env["ETHOTYPE_BLOCKS"]
+    assert SHOWN in prover.run("show", "orders").stdout
+    prover.write({"ethotype.toml": form + '[contracts.mine]\ncode = "mine.hex"\nproofs = ["Mine.lean"]\n', "Mine.lean": """
+import Ethotype.Orders
+import Ethotype.Mine
+theorem Mine.within : Orders.within Orders.usual Mine.code.size := by
+  unfold Orders.within Orders.usual; exact ⟨by decide +kernel, by decide +kernel⟩
+theorem Mine.orders : Orders Mine.code := ⟨Mine.within, fun
+  | .stop => .inl rfl
+  | .next first rest => .inr ⟨first, rest, rfl⟩⟩
+"""})
+    prover.run("build")
+    assert prover.run("check", "orders", "mine.hex").stdout.startswith("PASS")
+    found = prover.note()
+    assert (found["properties"]["orders"], found["names"]["orders"]) == (key, names) and len(found["proofs"]) == 1
+    _, sent = prover.publish(work / "proved")
+    assert names in sent and (work / "proved" / names).read_bytes() == (store / names).read_bytes()
+    # Names for another rule stay out of the catalog, and the build goes on. Only Lean misses them where a theorem has them.
+    foreign = names_block(("l", "text", BYTES, c("True")))
+    (store / cid(foreign)).write_bytes(foreign)
+    prover.env["ETHOTYPE_BLOCKS"] = str(store)
+    for wrong, reason in ((cid(foreign), "They do not fit it: written out, they give another rule."), (cid(b"gone"), "")):
+        prover.write({"ethotype.toml": form.replace(names, wrong)})
+        said = prover.run("build").stderr
+        assert said.count("The names for orders are left out. " + reason) == 1, said
+        assert prover.note()["names"] == {} and prover.note()["properties"] == found["properties"]
+    prover.write({"ethotype.toml": form.replace(names, key)})
+    prover.refused("The names of orders must be a CID from ethotype build")
+
+
+def published_lists(work, store, note):
+    """`publish catalog` sends the names in a list of rules, if they fit."""
+    foreign = names_block(("l", "text", BYTES, c("True")))
+    (store / cid(foreign)).write_bytes(foreign)
+    text = '[properties]\norders = {{ cid = "{}", names = "{}" }}\n'
+    key, names = note["properties"]["orders"], note["names"]["orders"]
+    project = Project(work / "list", {"ethotype.toml": text.format(key, names), "wrong.toml": text.format(key, cid(foreign))},
+                      work / "home-list", ETHOTYPE_BLOCKS=str(store), ETHOTYPE_GATEWAYS="none", **NOWHERE)
+    said, sent = project.publish(work / "listed", "catalog")
+    assert json.loads((work / "listed" / said.stdout.strip()).read_bytes())["properties"]["orders"]["names"] == names
+    assert sent[-2:] == [names, said.stdout.strip()], sent
+    said, sent = project.publish(work / "refused", "catalog", "wrong.toml", status=2)
+    assert "The names for orders do not fit it: written out, they give another rule" in said.stderr and not sent, said
+
+
+def types(work):
+    """Types with more than one recursor, and what Lean defines for a type."""
+    one = Project(work / "deep", {"ethotype.toml": '[properties]\ndeep = "Deep.lean"\n', "Deep.lean": DEEP}, work / "home")
+    one.run("build")
+    shown = one.run("show", "deep").stdout
+    for text in ("Tree.count []", "def Tree.count : List Tree → Nat :=", "Tree.rec_1", "def Either.casesOn : ", "Tree.node : (children : List Tree) → Tree",
+                 "Either.long : ∀ (code : ByteArray) (many : 100 < code.size), Either code"):
+        assert text in shown, (text, shown)
+    note, blocks = one.note(), one.folder / ".ethotype/blocks"
+    other = Project(work / "shallow", {"token.hex": "6001"}, work / "home", ETHOTYPE_BLOCKS=str(blocks), ETHOTYPE_GATEWAYS="none", **NOWHERE)
+    other.run("init", f"{note['catalog']}/deep")
+    other.write({"ethotype.toml": (other.folder / "ethotype.toml").read_text()
+                 + '[contracts.token]\ncode = "token.hex"\nproofs = ["Token.lean"]\n', "Token.lean": """
+import Ethotype.Deep
+import Ethotype.Token
+theorem Token.deep : Deep Token.code := by
+  exact ⟨by unfold Deep.Tree.count; exact Nat.zero_lt_one, fun _ => show 0 = Token.code.size - 2 by decide +kernel⟩
+"""})
+    other.run("build")
+    assert other.run("check", "deep", "token.hex").stdout.startswith("PASS")
+
+
+def limits(desk):
+    """The number of rows is the limit on all work. A name for each step makes a doubled rule short again."""
+    def inspect(rule, names):
+        started = time.monotonic()
+        done = desk.tool(["inspect", desk.file(rule), "--names", desk.file(names)])
+        assert (done.returncode == 0) != (done.stdout == ""), done
+        assert time.monotonic() - started < 60, "this took too long"
+        return done.stdout or done.stderr
+
+    def doubled(steps):
+        """A rule with 2^steps conjuncts, and names for all of its halves."""
+        rule, names = Table(), NamedTable()
+        for table in (rule, names):
+            bytes, both, half = table.add("c", "ByteArray"), table.add("c", "And"), table.add("c", "True")
+            for i in range(steps):
+                half = table.apply(both, half, half)
+                if table is names:
+                    half = table.add("e", f"half{i}", half)
+            table.add("l", *["code"] * (table is names), bytes, half)
+        return ("\n".join(["pcc-rule-v1", *rule.rows]) + "\n", "\n".join(["pcc-names-v1", *names.rows]) + "\n")
+
+    rule, names = doubled(60)
+    shown = inspect(rule, names)
+    assert shown.startswith("fun (code : ByteArray) => half59\n") and "def half59 : Prop :=\nhalf58 ∧ half58\n" in shown, shown
+    assert "\ndef half0 : Prop :=\nTrue ∧ True\n" in shown and len(shown) < 5000
+    # The same names for a small rule, with as many steps as there is room for, and with more.
+    small, _ = doubled(1)
+    most = names_rows()
+    fits = (most - 4) // 3
+    for steps, reason in ((fits, "written out, they give another rule"), (fits + 1, f"there are more than {most} rows")):
+        said = inspect(small, doubled(steps)[1])
+        assert reason in said, (steps, said)
+    assert "Lean did not accept this" in inspect(small, names + "n 1\n" * 100_000)
+
+
+def names_rows():
+    text = (Path(__file__).resolve().parents[2] / "lean/PccLimits.lean").read_text()
+    return int(text.split("def namesRows := ")[1].split("\n")[0])
+
+
+def suite(desk):
+    author = a_name_changes_no_cid(desk.work)
+    store, catalog, _ = nothing_but_show_reads_them(desk.work, author)
+    with ThreadPoolExecutor(2) as pool:
+        jobs = [pool.submit(a_theorem_uses_them, desk.work, author, store, catalog),
+                pool.submit(published_lists, desk.work, store, author.note()), pool.submit(limits, desk),
+                pool.submit(types, desk.work)]
+        for job in jobs:
+            job.result()
+    return "Names change what ethotype show prints and nothing else"
+
+
+main(suite)

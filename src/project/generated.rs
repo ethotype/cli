@@ -69,10 +69,12 @@ fn comment(text: &str) -> String {
     text.replace("-/", "- /").replace("/-", "/ -")
 }
 
-/// The file for a published rule. `imports` are the modules of its model.
-pub fn rule(label: &str, cid: &str, rule: &Rule, imports: &[String]) -> Result<String> {
-    let table = String::from_utf8_lossy(rule);
+/// The file for a published rule. `imports` are the modules of its model. With the names of its publisher, which have to
+/// fit it, theorems can use those too.
+pub fn rule(label: &str, cid: &str, rule: &Rule, given: Option<&[u8]>, imports: &[String]) -> Result<String> {
+    let table = String::from_utf8_lossy(given.unwrap_or(rule));
     let rows = table.split_once('\n').map_or("", |(_, rows)| rows);
+    let word = if given.is_some() { "named%" } else { "published%" };
     let names = inputs::names(rule)?;
     let (codes, values) = inputs::split(&names);
     let mut text = format!("{MARK}\n   It has the published rule {label}, {cid} -/\nimport {GENERATED}.Table\n");
@@ -83,7 +85,7 @@ pub fn rule(label: &str, cid: &str, rule: &Rule, imports: &[String]) -> Result<S
     let _ = write!(
         text,
         "\nset_option maxRecDepth {} in\n/-- The published rule {label} for a contract{}. ethotype show {label} prints it. -/\n\
-         def {} : ByteArray → {}{}Prop := published% \"\n{rows}\"\n",
+         def {} : ByteArray → {}{}Prop := {word} \"\n{rows}\"\n",
         limits::DEPTH,
         comment(&taken),
         camel(label),
@@ -192,14 +194,18 @@ mod tests {
     #[test]
     fn a_rule_by_its_rows() {
         let term = "pcc-rule-v1 code:1 wallet:a\nc ByteArray\nc True\nl 0 1\n";
-        let text = rule("far-away", "bafy", &Rule::plain(term), &["A".into(), "b.C".into()]).unwrap();
+        let text = rule("far-away", "bafy", &Rule::plain(term), None, &["A".into(), "b.C".into()]).unwrap();
         assert!(text.starts_with(MARK) && text.contains("\nimport Ethotype.Table\nimport A\nimport b.C\n"));
         assert!(text.contains("with the inputs code:1, wallet:a."));
         let def = "def FarAway : ByteArray → ByteArray → Nat → Prop := published% \"\nc ByteArray\nc True\nl 0 1\n\"\n";
         assert!(text.ends_with(def), "{text}");
         for bad in ["pcc-rule-v1\nc A\"\n", "pcc-rule-v1\nc A{x}\n", "pcc-rule-v1\nc \\n\n"] {
-            assert!(rule("x", "bafy", &Rule::plain(bad), &[]).is_err());
+            assert!(rule("x", "bafy", &Rule::plain(bad), None, &[]).is_err());
         }
+        // With names, those are what Lean reads.
+        let given = b"pcc-names-v1\nc ByteArray\nc True\nl runtime 0 1\n";
+        let text = rule("far-away", "bafy", &Rule::plain(term), Some(given), &[]).unwrap();
+        assert!(text.ends_with("Prop := named% \"\nc ByteArray\nc True\nl runtime 0 1\n\"\n"), "{text}");
     }
 
     #[test]

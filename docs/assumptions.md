@@ -44,7 +44,7 @@ The [offline verifier](../src/verifier.rs) checks an acyclic graph of up to 32 c
 | [Lean 4.37.1](#versions-of-lean) | Its kernel decides whether a proof is valid. The program compares the official release with a checksum before it unpacks it. If Elan already has this version, the program uses that copy as it is. |
 | The npm package | GitHub builds the program from the public source, tests it on each platform and publishes the same files. You can also [build it yourself](install.md#without-nodejs). |
 
-Proofs and gateways need no trust, because the program checks everything that they deliver. A catalog decides which rule a name stands for, so read the rule.
+Proofs and gateways need no trust, because the program checks everything that they deliver. A catalog decides which rule a name stands for, so read the rule. It can also bring [names](format.md#names) for the definitions in the rule. `ethotype show` uses them only if they give exactly this rule, but what a name suggests is the word of its publisher.
 
 ## Versions of Lean
 

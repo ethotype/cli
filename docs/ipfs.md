@@ -209,7 +209,7 @@ The proofs of one graph can name different libraries, as long as all of them res
 
 A table writes out every definition that a rule uses and its model lacks. A structure or an inductive type has no body that could be written out. So a rule that uses such a type of its own [brings it](format.md#types-that-a-rule-brings): a row of its table declares the type. The type is named by the SHA-256 of its shape, which covers what the type means and no name that its author chose. The CID of the rule is the same whatever the author called the type, its constructors and its fields.
 
-What the author called them is in no block. `ethotype show` prints the types of a rule under short names of its own, like `T1`, and says which shape each one stands for.
+What the author called them is not in the rule. A catalog can lead to [a block of names](format.md#names) beside it, and `ethotype build` writes one. With it, `ethotype show` prints the definitions, types and variables under the names of the author. Without it, the types have short names, like `T1`, and `show` says which shape each one stands for.
 
 A library can declare the same types, so that its theorems can speak about them, see [authoring](authoring.md#rules-with-types-of-their-own).
 

@@ -69,6 +69,8 @@ details = "What the rule covers, what it assumes and what it leaves out."
 
 In an author project, write `file = "RightToExit.lean"` instead of `cid`. Phrase the summary as a question that PASS answers with yes. A FAIL prints the text in `fail`. It must be true for every contract that breaks the rule, including bytecode that your definitions don't cover. `ethotype list` and `ethotype show` print these texts with the name of the catalog they came from. They are the publisher's words. Nobody proves that they match the rule, so read the Lean definition before you rely on it. [johba37.eth.toml](../catalogs/johba37.eth.toml) is a complete example.
 
+`ethotype show` can also print a rule with the names that its author gave to definitions, types and variables. An author project does that by itself. In a list of published rules, add `names = "<NAMES_CID>"` to the entry. The catalog of the author has this CID, see `ethotype fetch --raw CATALOG_CID`. `ethotype publish catalog` refuses names that do not give exactly the rule.
+
 ## Warn about a model
 
 A rule keeps its model for good. If you find the model wrong, or the chain moves past the forks that it describes, publish a [list of notices](notices.md#publish-a-list) beside the catalog. Every check of a rule from your catalog then answers UNKNOWN where a notice speaks against the model.

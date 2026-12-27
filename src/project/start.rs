@@ -166,18 +166,27 @@ impl Sheet {
         self.take(text, &line, |whole| drop(whole.insert("library".into(), key.into())))
     }
 
-    pub fn rule(&mut self, label: &str, key: &str, source: Option<&str>) -> Result {
-        let line = match source {
-            Some(source) => format!("{label} = {{ cid = \"{key}\", source = \"{source}\" }}"),
-            None => format!("{label} = \"{key}\""),
+    /// A published rule, with the domain that it comes from and the CID of its names.
+    pub fn rule(&mut self, label: &str, key: &str, source: Option<&str>, names: Option<&str>) -> Result {
+        let more: Vec<(&str, &str)> =
+            [("source", source), ("names", names)].into_iter().filter_map(|(key, value)| Some((key, value?))).collect();
+        let line = match &more[..] {
+            [] => format!("{label} = \"{key}\""),
+            more => {
+                let more: String = more.iter().map(|(key, value)| format!(", {key} = \"{value}\"")).collect();
+                format!("{label} = {{ cid = \"{key}\"{more} }}")
+            }
         };
         let text = match self.section("properties") {
             Some((_, end)) => self.insert(end, &line),
             None => format!("{}\n\n[properties]\n{line}\n", self.text.trim_end_matches('\n')),
         };
-        let value = source.map_or(toml::Value::from(key), |source| {
-            toml::Table::from_iter([("cid".into(), key.into()), ("source".into(), source.into())]).into()
-        });
+        let value = if more.is_empty() {
+            toml::Value::from(key)
+        } else {
+            let all = [("cid", key)].into_iter().chain(more);
+            toml::Table::from_iter(all.map(|(key, value)| (key.to_string(), value.into()))).into()
+        };
         self.take(text, &line, |whole| {
             if let Some(toml::Value::Table(rules)) = whole.get_mut("properties") {
                 rules.insert(label.into(), value);
@@ -320,7 +329,7 @@ mod tests {
     #[test]
     fn edits_keep_what_the_author_wrote() {
         let mut sheet = Sheet { text: "[properties]\n".into() };
-        sheet.rule("quiet", "bafyx", Some("example.org")).unwrap();
+        sheet.rule("quiet", "bafyx", Some("example.org"), None).unwrap();
         sheet.model("bafym").unwrap();
         sheet.contract("token", "a \"b\".hex").unwrap();
         sheet.proof("token", "TokenQuiet.lean").unwrap();
@@ -335,7 +344,7 @@ mod tests {
         };
         let old = sheet.clone();
         // The line with a comment is not found, and the end of the file is another table.
-        let err = sheet.rule("quiet", "bafyx", None).unwrap_err().text;
+        let err = sheet.rule("quiet", "bafyx", None, None).unwrap_err().text;
         assert_eq!(err, "Cannot safely edit ethotype.toml. Add this yourself\nquiet = \"bafyx\"");
         assert_eq!(sheet, old);
         sheet.model("bafym").unwrap();
@@ -347,8 +356,10 @@ mod tests {
         assert!(sheet.text.ends_with("code = \"b.hex\"\n\n[contracts.c]\ncode = \"c.hex\"\n"));
         assert!(sheet.proof("absent", "New.lean").is_err());
         let mut bare = Sheet { text: "model = [\"M\"]\n".into() };
-        bare.rule("quiet", "bafyx", None).unwrap();
+        bare.rule("quiet", "bafyx", None, None).unwrap();
         assert_eq!(bare.text, "model = [\"M\"]\n\n[properties]\nquiet = \"bafyx\"\n");
+        bare.rule("named", "bafyy", None, Some("bafkn")).unwrap();
+        assert!(bare.text.ends_with("quiet = \"bafyx\"\nnamed = { cid = \"bafyy\", names = \"bafkn\" }\n"));
         let mut inline = Sheet { text: "contracts = { a = { code = \"a.hex\" } }\n[properties]\n".into() };
         assert!(inline.proof("a", "A.lean").unwrap_err().text.contains("to the proofs of [contracts.a] yourself"));
     }

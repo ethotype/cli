@@ -10,17 +10,34 @@ namespace Ethotype
 
 /-- What a published table says, as a term. It is a list of rows, and a row names earlier ones by their numbers. The
     types that a rule brings are declared under the name `main`, as `T1`, `T2` and so on, with the constructors `c0`,
-    `c1` and so on. The table has them under the names of their shapes. -/
-private def published (main : Name) (rows : List String) : MetaM Expr := do
+    `c1` and so on. The table has them under the names of their shapes.
+
+    With `names` these rows are a block of names. It says what the publisher calls his definitions, types, constructors
+    and variables, and all of that is declared under the name `main` as well. -/
+private def published (main : Name) (names : Bool) (rows : List String) : MetaM Expr := do
+  -- The shape of each type, its own name or `-`, its row, and for each constructor its own name or `-` and its row.
+  let family := fun (fields : List String) => (fields.splitOn "/").map fun type =>
+    let (own, type) := if names then (type.headD "-", type.drop 1) else ("-", type)
+    let rec ctors : List String → List (String × String)
+      | name :: row :: more => (name, row) :: ctors more
+      | _ => []
+    (Name.str `Rule ("t" ++ type.headD ""), own, (type.drop 1).headD "",
+      if names then ctors (type.drop 2) else (type.drop 2).map ("-", ·))
   let types := rows.flatMap fun row => match row.splitOn " " with
-    | "t" :: _ :: first => (first.splitOn "/").map fun type => Name.str `Rule ("t" ++ type.headD "")
+    | "t" :: _ :: fields => family fields
     | _ => []
+  let below := fun (own : String) =>
+    let own := own.toName
+    if main.isPrefixOf own && own != main then own else main ++ own
+  let shapes : List (Name × Name) := (types.zipIdx.flatMap fun ((shape, own, _, ctors), i) =>
+    let name := if own == "-" then main.str s!"T{i + 1}" else below own
+    (shape, name) :: ctors.zipIdx.map fun ((ctor, _), k) =>
+      (shape.str s!"c{k}", name.str (if ctor == "-" then s!"c{k}" else ctor)))
   let rec named : Name → Name
     | .anonymous => .anonymous
     | .num p i => .num (named p) i
-    | n@(.str p s) => match types.idxOf? n with
-      | some i => main.str s!"T{i + 1}"
-      | none => .str (named p) s
+    | n@(.str p s) => (shapes.lookup n).getD (.str (named p) s)
+  let variable? := fun (n : String) => if n == "-" then `x else .mkSimple n
   -- A constructor takes the parameters of its type as implicit arguments, like one that is written in Lean.
   let rec implicit : Nat → Expr → Expr
     | n + 1, .forallE x type body _ => .forallE x type (implicit n body) .implicit
@@ -36,19 +53,27 @@ private def published (main : Name) (rows : List String) : MetaM Expr := do
       | ["l", t, b] => pure <| mkLambda `x .default (← ref t) (← ref b)
       | ["p", t, b] => pure <| mkForall `x .default (← ref t) (← ref b)
       | ["d", t, v, b] => pure <| mkLet `x (← ref t) (← ref v) (← ref b)
+      | ["l", n, t, b] => pure <| mkLambda (variable? n) .default (← ref t) (← ref b)
+      | ["p", n, t, b] => pure <| mkForall (variable? n) .default (← ref t) (← ref b)
+      | ["d", n, t, v, b] => pure <| mkLet (variable? n) (← ref t) (← ref v) (← ref b)
+      | ["e", n, v] =>
+        let (name, value) := (below n, ← ref v)
+        -- Lean makes some definitions for a type by itself, such as `casesOn`.
+        if (← getEnv).contains name then pure value else
+          -- Only the kernel knows every recursor of a type that uses itself inside of another one.
+          let type ← ofExceptKernelException (Kernel.check (← getEnv) {} value)
+          addDecl <| .defnDecl { name, levelParams := [], type, value, hints := .abbrev, safety := .safe }
+          pure (mkConst name)
       | ["b", i] => pure (mkBVar i.toNat!)
       | ["n", n] => pure (mkRawNatLit n.toNat!)
       | ["s", i] => pure (mkSort (.ofNat i.toNat!))
       | ["j", n, i, x] => pure <| mkProj (named n.toName) i.toNat! (← ref x)
       | "c" :: n :: us => pure (mkConst (named n.toName) (us.map fun u => .ofNat u.toNat!))
-      | "t" :: params :: first =>
-        let family ← (first.splitOn "/").mapM fun
-          | digits :: type :: ctors => do
-            let name := named (.str `Rule ("t" ++ digits))
-            let ctors ← ctors.zipIdx.mapM fun (ctor, k) => 
-              return Constructor.mk (name.str s!"c{k}") (implicit params.toNat! (← ref ctor))
-            return InductiveType.mk name (← ref type) ctors
-          | _ => throwError "This is no table of a rule: {row}"
+      | "t" :: params :: fields =>
+        let family ← (family fields).mapM fun (shape, _, type, ctors) => do
+          let ctors ← ctors.zipIdx.mapM fun ((_, ctor), k) =>
+            return Constructor.mk (named (shape.str s!"c{k}")) (implicit params.toNat! (← ref ctor))
+          return InductiveType.mk (named shape) (← ref type) ctors
         addDecl (.inductDecl [] params.toNat! family false)
         for type in family do
           mkCasesOn type.name
@@ -59,10 +84,15 @@ private def published (main : Name) (rows : List String) : MetaM Expr := do
   let some last := terms.back? | throwError "This table is empty"
   return last
 
-/-- A rule by its table. -/
-elab "published% " rows:str : term => do
+private def rule (names : Bool) (rows : TSyntax `str) : TermElabM Expr := do
   let some main ← Term.getDeclName? | throwError "Expected the definition of a rule"
-  published main ((rows.getString.splitOn "\n").filter (!·.isEmpty))
+  published main names ((rows.getString.splitOn "\n").filter (!·.isEmpty))
+
+/-- A rule by its table. -/
+elab "published% " rows:str : term => rule false rows
+
+/-- A rule by its table with the names of its publisher. -/
+elab "named% " rows:str : term => rule true rows
 
 /-- A contract by its bytes in hex, as the term that a check has for it. -/
 elab "contract% " hex:str : term => do
