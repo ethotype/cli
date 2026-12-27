@@ -1,5 +1,7 @@
 """Publish a new Lean property, prove it and reject replay against another rule. Then check a contract that is known by
-nothing but a published root."""
+nothing but a published document."""
+from base64 import b64decode
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -27,7 +29,7 @@ def run_flow():
         def publish(bound):
             author.write(Small=f"def Small (code : ByteArray) : Prop := code.size < {bound}\n")
             key = author.publish()
-            assert valid(key)
+            assert valid(key, DAG)
             entries = json.loads(lab.wallet("list", key, "--json"))
             assert entries == json.loads(author.run("list", "--json", IPFS_PATH="/nonexistent"))
             assert set(entries) == {"small"} and valid(entries["small"], DAG)
@@ -59,7 +61,7 @@ def run_flow():
         # Recheck independently acquired code without RPC or provider discovery.
         supplied = Path(lab.client["HOME"]) / "account.hex"
         supplied.write_text(rpc(lab.url, "eth_getCode", addr, block))
-        direct = dict(lab.client, ETHOTYPE_INDEXES="disabled")
+        direct = dict(lab.client, ETHOTYPE_INDEXES="none")
         del direct["ETH_RPC_URL"]
         explicit = ("check", prop, supplied, "--proof", proof)
         result = cli(direct, lab.reader, *explicit)
@@ -86,9 +88,9 @@ def documented(heading):
 
 
 def run_code():
-    """A reader with a node of their own gets the CID of a root, and no file, address or chain. Everything else comes
+    """A reader with a node of their own gets the CID of a document, and no file, address or chain. Everything else comes
     from there: the rule, the proof and the bytes of the contract."""
-    with swarm(indexes=False) as (author, reader):
+    with swarm() as (author, reader):
         project, code = Project(author), bytes.fromhex("6001600201ff")
         project.settings('[properties]\nsmall = "Small.lean"\n')
         project.contract("vault", code.hex(), "Vault")
@@ -100,31 +102,39 @@ def run_code():
         (tools / "ethotype").symlink_to(PUBLISHER)
 
         def shell(commands, **names):
-            env = dict(reader, PATH=f"{tools}:{reader['PATH']}", **names)
+            env = dict(reader, PATH=f"{tools}:{reader['PATH']}", ETHOTYPE_INDEXES="none", **names)
             return run("bash", "-euo", "pipefail", "-c", commands, env=env, cwd=reader["HOME"], timeout=120)
 
         def has(env, key):
             return key in run("ipfs", "refs", "local", env=env).split()
 
+        def proved(document):
+            """The one proof that a document lists, with its links and the hash of the contract."""
+            row, = json.loads(shell('ipfs dag get "$document"', document=document))["proofs"]
+            digest = b64decode(row["contract"]["/"]["bytes"] + "==").hex()
+            return {name: value["/"] for name, value in row.items() if name in ("rule", "proof", "code")}, digest
+
         # Without the code, a reader finds out which rule holds for which hash, and no more.
-        root, block = project.publish("--without-code"), cid(code)
+        closed, block, digest = project.publish("--without-code"), cid(code), sha256(code).hexdigest()
         assert not has(author, block), "The code was sent"
         assert (project.folder / ".ethotype/blocks" / block).read_bytes() == code
-        index, = json.loads(shell('ethotype fetch --raw "$root"', root=root))["proofs"]
-        (rule, contracts), = json.loads(shell('ipfs dag get "$index"', index=index))["proofs"].items()
-        (digest, proof), = contracts.items()
+        links, about = proved(closed)
+        assert set(links) == {"rule", "proof"} and about == digest
 
         # With it, the documented commands lead from there to a verdict.
-        assert project.publish() == root and has(author, block) and not has(reader, block)
-        said = shell(documented("Get a contract by its hash"), index=index, property=rule, sha256=digest)
-        assert rule in shell('ethotype list "$root"', root=root)
-        expect_proof(said, "PASS", None, proof["/"], runtime_digest(project.folder / "vault.hex"))
-        print("From a root alone:", said)
+        document = project.publish()
+        assert document != closed and has(author, block) and not has(reader, block)
+        assert proved(document) == ({**links, "code": block}, digest)
+        said = shell(documented("Get a contract by its hash"), document=document, rule=links["rule"], code=block)
+        assert links["rule"] in shell('ethotype list "$document"', document=document)
+        expect_proof(said, "PASS", None, links["proof"], runtime_digest(project.folder / "vault.hex"))
+        print("From a document alone:", said)
 
-        # A mirror keeps the code as well.
-        shell(documented("Mirror a release"), root=root, index=index)
+        # A mirror has the rule, its model, the proof and the code with the one document that links them.
+        shell(documented("Mirror a release"), document=document)
+        assert document in run("ipfs", "pin", "ls", "--type=recursive", "--quiet", env=reader).split()
         pinned = run("ipfs", "pin", "ls", "--quiet", env=reader).split()
-        assert {root, index, rule, proof["/"], block} <= set(pinned), pinned
+        assert {document, *links.values(), cid(model_block(), DAG), block} <= set(pinned), pinned
 
 
 if __name__ == "__main__":

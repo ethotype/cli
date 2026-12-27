@@ -186,7 +186,9 @@ def publish(directory, publisher):
     cli("build")
     require(cli("id", "sole-signer") == wallet.PROPERTY, "Review the changed wallet property")
     print("Wallet property", wallet.PROPERTY, flush=True)
-    print("Published the root", cli("publish"), flush=True)
+    document = cli("publish")
+    publisher.publishes(document)
+    print("Published the document", document, flush=True)
     for proof in json.loads((directory / ".ethotype/build.json").read_text())["proofs"]:
         print(f"Published {proof['theorem']}  {proof['proof']}", flush=True)
 

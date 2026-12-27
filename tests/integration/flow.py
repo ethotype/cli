@@ -52,13 +52,15 @@ class Project:
 
     def publish(self, *options):
         """Build without IPFS, unless a published rule has to come first, and publish what was built. Returns the CID of
-        the root. For a domain that is the one with everything else that the domain publishes."""
+        the document. For a domain that is the one with everything else that the domain publishes. Without the code of the
+        contracts it has no links to it."""
         offline = {} if re.search('"bafy', (self.folder / "ethotype.toml").read_text()) else {"IPFS_PATH": "/nonexistent"}
         reviewed = self.run("build", **offline)
-        root = self.run("publish", "--expect", reviewed, *options)
-        if root != reviewed and "--domain" not in options:
-            raise RuntimeError("The published root differs from the build")
-        return root
+        document = self.run("publish", "--expect", reviewed, *options)
+        if document != reviewed and not {"--domain", "--without-code"} & set(options):
+            raise RuntimeError("The published document differs from the build")
+        self.env.publishes(document)
+        return document
 
     def note(self):
         return json.loads((self.folder / ".ethotype/build.json").read_text())

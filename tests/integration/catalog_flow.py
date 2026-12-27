@@ -1,8 +1,9 @@
 """Private test of the rules that a domain publishes. DNS responses are fixtures. IPFS, EVM and Lean are real."""
 from chain import rpc
 from e2e import prove_exits, publish_rule
-from flow import expect_proof, fetch, runtime_digest, scenario
-from formats import ROOT, unpack
+from flow import cli, expect_proof, fetch, runtime_digest, scenario
+from formats import ROOT, undag, unpack
+from local import get
 from names import Names
 
 
@@ -45,8 +46,16 @@ def run_flow():
             return result
 
         print("Whole-domain check:", check_all("example.org"))
+        # The domain of the rule lists no proof. That of the developer does, and a wallet can name it.
+        dns.answer("prover.example", f"signed {lab.developer.documents[-1]}")
+        for place, status in (("none", 2), ("prover.example", 0)):
+            result = cli(dict(lab.client, ETHOTYPE_INDEXES=place), lab.reader, "check", ref, addr, status=status)
+            assert result.startswith("UNKNOWN " if status else f"PASS block={block} proof={proof} "), result
         new, changed = publish("0")
         assert changed != snapshot
+        # The next document of the domain leads from the old rule to the new one.
+        row, = undag(get(lab.client, changed))["replaced"]
+        assert (row["old"], row["by"], row["kind"]) == (original, new, "outdated"), row
         assert lab.wallet("outdated") == f"{ref} {original} -> {new}"
         assert new in lab.wallet("show", ref)
         assert original in lab.wallet("show", snapshot + "/exit")
