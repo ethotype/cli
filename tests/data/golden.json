@@ -264,9 +264,13 @@
       "sole-spending-permission": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
     },
     "winterlock.app": {
+      "exact-transfer": "bafyreid3i7mbv4mq6qp6jdb4ypfswc5ve4w4ssqfbp6bbztng332htkghy",
+      "manager-only-entry": "bafyreicydwcoieddc65xd53gels4eqdrmoumpdy7owdehl473j2zdhephu",
+      "quiet-transfer": "bafyreiep2fzcoz7hr2ljh4kb6kqmuiv4xifvnywt6di6qdihiq6svfvcca",
       "restore-both-keys": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a",
       "right-to-exit": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe",
-      "safe-implementation": "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue"
+      "safe-implementation": "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue",
+      "signer-only-payment": "bafyreifcgdxacndgz6pujwrsrlreggumjwyfeqy3mkwn2j5bceysoo7pxe"
     }
   },
   "checks": {
