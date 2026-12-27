@@ -46,7 +46,7 @@ These synthetic inputs illustrate the decision. For actual recovery, [wallet.py]
 Use a built or fetched property, the deployed runtime hex and a proof with the claim `IFF`, without premises and libraries. Omit `--proof` to search the configured [proof indexes](ipfs.md#proof-indexes).
 
 ```sh
-pin=$(ethotype prepare sole-signer account.hex --proof account.pcc --out guard.json)
+pin=$(ethotype prepare sole-signer account.hex --out guard.json)
 ```
 
 Store the returned CID in trusted configuration for that property and runtime. A CID from the same untrusted source as the JSON file proves nothing about verification. The JSON file commits to the property CID (including its model), the ordered input sources, runtime SHA-256, proof CID, program and format. The prepared CID covers that whole file. No account-specific answers are cached.

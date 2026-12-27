@@ -54,30 +54,23 @@ Anvil changes the implementation slot directly for the test. The tiny proxy has 
 
 ## How to publish and check
 
-The demo performs these operations on separate nodes. Each publisher sets `ETHOTYPE_PUBLISH_INDEX` to their [index name](../../docs/ipfs.md#proof-indexes). The wallet sets `ETHOTYPE_INDEXES` to the comma-separated list of those names. The shell variables below stand for the CIDs and runtimes from that run.
+The demo performs these operations on separate nodes. The property author publishes the three rules. Each of the others has a project with these rules by their CIDs, one contract and one of the theorems above, and sets `ETHOTYPE_PUBLISH_INDEX` to their [index name](../../docs/ipfs.md#proof-indexes). The wallet sets `ETHOTYPE_INDEXES` to the comma-separated list of those names. The shell variables below stand for the CIDs and addresses from that run.
 
 ```sh
-# Property author, from this example directory with ethotype on PATH
+# Each publisher, in their own project
 ethotype build
 ethotype publish
-ethotype list
-
-# Independent developers
-ethotype publish proof "$delegates" Proxy.hex --lean Proxy.lean
-ethotype publish proof "$guarded" A.hex --lean A.lean
-ethotype publish proof "$guarded" B.hex --lean B.lean
-
-# Author of the composition theorem
-ethotype publish proof "$owner_only" Proxy.hex --lean Link.lean --using "0:$delegates" "1:$guarded"
 
 # Wallet
 ethotype check "$owner_only" "$account" --input owner="$alice"
 ethotype check "$owner_only" "$account" --also "$another" --input owner="$alice"
 ```
 
-The [resolver](../../src/resolver.rs) discovers the theorem in [Link.lean](Link.lean) by the final property CID and proxy runtime digest. Here the first line of its proof assigns the delegates property to the proxy (index 0) and the guarded property to the first code input (index 1). For each, the wallet discovers evidence by the observed runtime's digest. Providers never choose an implementation address. The [kernel checker](../../lean/Verify.lean) validates both premises independently, then checks the result of applying the link theorem to the observed implementation and both proof terms. The final goal comes from the wallet's original property.
+The [resolver](../../src/resolver.rs) discovers the theorem in [Link.lean](Link.lean) by the final property CID and proxy runtime digest. Its [two hypotheses](../../docs/authoring.md#compose-proofs) are the premises. The first line of its proof assigns the delegates property to the proxy (index 0) and the guarded property to the first code input (index 1). For each, the wallet discovers evidence by the observed runtime's digest. Providers never choose an implementation address. The [kernel checker](../../lean/Verify.lean) validates both premises independently, then checks the result of applying the link theorem to the observed implementation and both proof terms. The final goal comes from the wallet's original property.
 
 A batch uses one block hash, one pair of exact runtimes and one set of wallet expectations. Each proxy supplies its own observed inputs. A later check takes a fresh snapshot.
+
+This directory has all rules, contracts and theorems in one [ethotype.toml](ethotype.toml), so you can also run `ethotype build` here and check everything offline.
 
 ## Measured sizes
 

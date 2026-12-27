@@ -26,19 +26,18 @@ configuration only. It says nothing about owners, modules or singleton behavior.
 
 ## Reproduce the proof locally
 
-With curl and jq, run from the repository root.
+Run in this directory. The first command compares [the bytes in this directory](proxy.hex) with
+the release, and needs curl and jq.
 
 ```sh
-tmp=$(mktemp -d)
 curl -fsSL 'https://unpkg.com/@safe-global/safe-contracts@1.4.1/build/artifacts/contracts/proxies/SafeProxy.sol/SafeProxy.json' \
-  | jq -r '.deployedBytecode' > "$tmp/runtime.hex"
-ethotype lean-export --author examples/safe/SafeImplementation.lean "$tmp/safe.expr" chainid storage:0 wallet:implementation
-ethotype lean-export "$tmp/safe.expr" "$tmp/runtime.hex" examples/safe/Proof.lean "$tmp/safe.pcc"
-singleton=373389394463453170563902478002223176709740906010
-ethotype lean-check verify "$tmp/safe.expr" "$tmp/runtime.hex" "$tmp/safe.pcc" 1 "$singleton" "$singleton"
+  | jq -r '.deployedBytecode' | sed 's/^0x//' | diff - proxy.hex
+ethotype build
+ethotype check safe-implementation 0x4f29aA4c299e17176b48c41D67ee97aE673d29bC \
+  --input implementation=0x41675C099F32341bf84BFc5382aF534df5C7461a
 ```
 
-Expect `PASS` for this recorded Ethereum mainnet observation. At block 26,681,222
+Expect `PASS` while the account points at this implementation. At block 26,681,222
 (`0xd0f8800517132a5f3256f53d893671fb94e4c6ec098a06609694be9b8712c8f5`),
 slot 0 was `0x00000000000000000000000041675c099f32341bf84bfc5382af534df5c7461a`.
 The proxy and singleton runtimes both matched the [1.4.1 release artifacts](https://www.npmjs.com/package/@safe-global/safe-contracts/v/1.4.1)

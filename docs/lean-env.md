@@ -32,7 +32,7 @@ Compare the last line to the property CID above. A match identifies the same exp
 
 ## Run a trusted file offline
 
-**Lean files can execute code.** Use this command only on files you trust. No model comes with Ethotype. To explore the one of the exit rules, save the following as `Review.lean` in `examples/wallet-rules`, where [ethotype.toml](../examples/wallet-rules/ethotype.toml) names the model.
+**Lean files can execute code.** Use this command only on files you trust. No model comes with Ethotype. To explore the model of the exit rules, save the following as `Review.lean` in `examples/wallet-rules`, where [ethotype.toml](../examples/wallet-rules/ethotype.toml) names the model.
 
 ```lean
 import Exit
@@ -42,14 +42,15 @@ import Exit
 example : (ByteArray.mk #[0]).size = 1 := rfl
 ```
 
-Run it from that directory.
+Run it from that directory. Ethotype uses the Lean files of a project only after you have built it here once.
 
 ```sh
+ethotype build
 ethotype env lean Review.lean
 ```
 
-Ethotype compiles the [model of your project](authoring.md#bring-your-own-definitions) in a temporary directory, then runs Lean with that module path. Your default toolchain and editor configuration stay unchanged. The command ends with 0 if Lean accepts the file and with 2 if it reports an error, never with 1, which stands for FAIL. A file that uses only `Init` and `Std` needs no project.
+Ethotype compiles the [model of your project](authoring.md#bring-your-own-definitions) and the other files that yours imports, then runs Lean with their modules. That includes the files that it writes itself, such as `Ethotype.Stop` with the bytes of a contract. Your default toolchain and editor configuration stay unchanged. The command ends with 0 if Lean accepts the file and with 2 if it reports an error, never with 1, which stands for FAIL. A file that uses only `Init` and `Std` needs no project.
 
 Ethotype can reuse compiled copies of its own Lean modules in the user's private `~/.cache/ethotype-lean` directory. The cache key covers the sources and the toolchain. Ethotype checks the file digests before reuse. This cache also holds each [model and library that the kernel has checked](ipfs.md#checked-once-then-kept). Proofs and verdicts are checked on each run. Set `ETHOTYPE_NO_CACHE=1` to compile the modules afresh.
 
-This command accepts one local Lean file. It supplies the model of your project, independently of any selected property or runtime. It does not generate `Target` or export a portable predicate. Use [`ethotype build`](authoring.md#create-and-review-a-project-offline) to check whether a property can be exported and to compute its CID.
+This command accepts one local Lean file. Use [`ethotype build`](authoring.md#create-and-review-a-project-offline) to check whether a rule can be published and to compute its CID.

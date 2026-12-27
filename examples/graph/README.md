@@ -28,21 +28,16 @@ The demo checks the six proof CIDs against the online result, then passes the sa
 
 ## What the proof authors publish
 
-The examples use the [Guarded](../composition/Guarded.lean) property and [A](../composition/A.lean) and [B](../composition/B.lean) proofs from the proxy example. Each publisher sets `ETHOTYPE_PUBLISH_INDEX` to their [index name](../../docs/ipfs.md#proof-indexes). The wallet includes all those names in `ETHOTYPE_INDEXES`. Each shell variable below stands for a published property CID. The hex files contain the deployed runtime bytes.
+The examples use the [Guarded](../composition/Guarded.lean) property and [A](../composition/A.lean) and [B](../composition/B.lean) proofs from the proxy example. Each of the others has a project with the published rules and a theorem of their own. Each publisher sets `ETHOTYPE_PUBLISH_INDEX` to their [index name](../../docs/ipfs.md#proof-indexes) and runs `ethotype build` and `ethotype publish`. The wallet includes all those names in `ETHOTYPE_INDEXES`.
 
-```sh
-ethotype publish proof "$guarded" A.hex --lean ../composition/A.lean
-ethotype publish proof "$guarded" B.hex --lean ../composition/B.lean
+| Theorem | Its premises |
+| --- | --- |
+| [SafeA](SafeA.lean): A pays no outsider | A is guarded |
+| [PaidA](PaidA.lean): A attempts the full payment to its owner | A is guarded |
+| [SafeB](SafeB.lean): B pays no outsider | B is guarded |
+| [Link](Link.lean): the rule of the wallet | What the three theorems above say, about the first and the second code input |
 
-ethotype publish proof "$safe" A.hex --lean Safe.lean --using "0:$guarded"
-ethotype publish proof "$paid" A.hex --lean Paid.lean --using "0:$guarded"
-ethotype publish proof "$safe" B.hex --lean Safe.lean --using "0:$guarded"
-
-ethotype publish proof "$candidates" Account.hex --lean Link.lean \
-  --using "1:$safe" "1:$paid" "2:$safe"
-```
-
-Position 0 means the current proof's target. In the [final theorem](Link.lean), positions 1 and 2 mean the first and second code inputs. The wallet checks six proofs. [Safe](Safe.lean) and [Paid](Paid.lean) both use the same checked fact about A.
+The premises are [hypotheses of the theorem](../../docs/authoring.md#compose-proofs). The wallet checks six proofs. SafeA and PaidA both use the same checked fact about A.
 
 | Change | Wallet result |
 | --- | --- |

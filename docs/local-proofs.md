@@ -16,38 +16,41 @@ ethotype check size-limit stop.hex
 
 Expect **CHECKED** from `prove` and **PASS** from `check`. PASS is 0, FAIL is 1, and UNKNOWN is 2.
 
-`prove` compiles the rule in `SizeLimit.lean` if it changed. Then it creates `SizeLimit.proof.lean`, compiles it and checks the result with the same verifier as every wallet.
+`prove` adds the contract to `ethotype.toml` and compiles the rule in `SizeLimit.lean`. Then it creates `StopSizeLimit.lean`, compiles it and checks the result with the same verifier as every wallet.
 
 ```lean
-theorem certificate : Target.property Target.runtime := by
-  unfold Target.property
+import SizeLimit
+import Ethotype.Stop
+
+theorem Stop.size_limit : SizeLimit Stop.code := by
+  unfold SizeLimit
   decide +kernel
 ```
 
-`Target` is a temporary module that Ethotype assembles for each proof. `Target.property` is the selected rule. `Target.runtime` contains the exact bytes you supplied. The theorem claims that the rule holds for those bytes. The two tactics expand the rule and let Lean compute the answer. The proof does not expand `Target.runtime`. It is a list with a term for each byte, and only the kernel walks through it.
+`Stop.code` is the contract, from a Lean file that Ethotype writes into the folder `Ethotype`. It has the exact bytes of `stop.hex`. The theorem claims that the rule holds for those bytes. The two tactics expand the rule and let Lean compute the answer. The proof does not expand `Stop.code`. It is a list with a term for each byte, and only the kernel walks through it.
 
 As long as you leave this file as it is, `prove` also tries the opposite claim. So it gives CHECKED for a contract that breaks the rule too, and `check` answers **FAIL**. If neither works, the question stays open. Then write a better proof into the file and run `prove` again. `prove` never overwrites the file.
 
-The result is `stop.size-limit.pcc`, the same compressed proof block that is used for IPFS. `check` finds it in the current directory by the bytes that it is about. Whoever has the rule, the contract and this file can check it without your Lean source.
+The proof is a block in `.ethotype/blocks`, the same block that goes to IPFS. `check` finds it in the current directory by the bytes that it is about.
 
 If you rename the rule, keep the definition and the filename in sync. For example, `def TinyRuntime` goes in `TinyRuntime.lean`. Update the filename in `ethotype.toml`. The catalog name can still be `size-limit`.
 
 ## Replay from a separate directory
 
-After the one-byte example, save the rule with its local name. This works offline before publication.
+Whoever has the rule, the contract and the blocks can check the proof without your Lean files and without a network.
 
 ```sh
 ethotype id size-limit
 ethotype fetch size-limit --out reviewed
-cp stop.hex stop.size-limit.pcc reviewed/
+cp -r stop.hex .ethotype/blocks reviewed/
 (
   cd reviewed &&
   ethotype id size-limit &&
-  ethotype check size-limit stop.hex
+  ETHOTYPE_BLOCKS=blocks ethotype check size-limit stop.hex --proof "$proof"
 )
 ```
 
-The two IDs should match. A recipient with the same Ethotype installation can repeat the last two commands in the saved directory. Compare the ID with the one you reviewed separately. Changing the contract requires a new proof even if it still meets the size limit.
+Set `proof` to the CID after `proof=` in the output of `prove`. The two IDs should match. A recipient with the same Ethotype installation can repeat the last two commands in the saved directory. Compare the ID with the one you reviewed separately. Changing the contract requires a new proof even if it still meets the size limit.
 
 ## Use your Solidity build
 
@@ -67,12 +70,19 @@ ethotype prove size-limit "$runtime"
 ethotype check size-limit "$runtime"
 ```
 
-If the contract has at least 512 bytes, the claim is false and `check` answers **FAIL**. For more complex rules, `decide` may fail even though the claim holds. To refute one yourself, put `¬` before `Target.property`. Read the goal in the Lean diagnostic, then replace the starter tactics with a proof specific to the rule. See the [eight-case proof](../examples/restore/PhoneFirst.lean) and [single counterexample](../examples/restore/Backdoor.lean). Check [which compiled layouts the model supports](../examples/restore/README.md) before interpreting a refutation.
+If the contract has at least 512 bytes, the claim is false and `check` answers **FAIL**. For more complex rules, `decide` may fail even though the claim holds. To refute one yourself, put `¬` before the name of the rule, as in `¬ SizeLimit MyContract.code`. Read the goal in the Lean diagnostic, then replace the starter tactics with a proof specific to the rule. See the [eight-case proof](../examples/restore/PhoneFirst.lean) and [single counterexample](../examples/restore/Backdoor.lean). Check [which compiled layouts the model supports](../examples/restore/README.md) before interpreting a refutation.
 
 ## Choose a published rule
 
-Run `ethotype list DOMAIN` and `ethotype show DOMAIN/NAME` to inspect the rule and required inputs. A remote lookup needs IPFS. To work offline afterward, run `ethotype fetch DOMAIN/NAME --out reviewed`, enter `reviewed`, and use the local name from `ethotype list`. Compare its CID to the one you reviewed.
+Run `ethotype list DOMAIN` and `ethotype show DOMAIN/NAME` to inspect the rule and its inputs. Then [make a project for it](authoring.md#prove-somebody-elses-rule) in a new directory.
 
-- For scalar inputs, the first proof contains an evaluator and a theorem covering **all** input values in the declared order. Supply wallet values to `check` with `--input NAME=VALUE`. For chain inputs, give `check` the deployed address instead of a file. See the [Safe proof](../examples/safe/Proof.lean).
-- Properties with additional code inputs need [composition](authoring.md#compose-proofs). `prove` makes proofs without premises. The lower-level `ethotype lean-export` also makes the others.
-- To publish later, follow the [publisher instructions](authoring.md#prove-and-verify). The publication command compiles your trusted source again. The lower-level `ethotype lean-export` writes uncompressed evidence for `ethotype lean-check`. Use `ethotype prove` for files intended for `ethotype check`.
+```sh
+ethotype init DOMAIN/NAME
+ethotype prove NAME "$runtime"
+```
+
+`init` reads the rule and its model through IPFS. After that everything works offline. Compare the CID of the rule with the one you reviewed.
+
+- For a rule with values as inputs, the first theorem covers **all** values. Supply wallet values to `check` with `--input NAME=VALUE`. For chain inputs, give `check` the deployed address instead of a file. See the [Safe proof](../examples/safe/Proof.lean).
+- A rule that reads the code of further contracts needs [premises about them](authoring.md#compose-proofs).
+- To share the result, [publish the build](authoring.md#publish-the-build).

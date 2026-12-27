@@ -37,7 +37,8 @@ From the project root, choose a fresh filename for the catalog. These commands p
 
 ```sh
 (cd examples/wallet-rules && ethotype build)
-exit48=$(cd examples/wallet-rules && ethotype publish property right-to-exit)
+(cd examples/wallet-rules && ethotype publish)
+exit48=$(cd examples/wallet-rules && ethotype id right-to-exit)
 printf '[properties]\naccount-exit = "%s"\n' "$exit48" > wallet.toml
 snapshot=$(ethotype publish catalog wallet.toml --domain example.org)
 ethotype list "$snapshot"
@@ -118,7 +119,7 @@ Updates require the new property CID you reviewed. Run `ethotype update example.
 index=$(ethotype init --index)
 echo "$index"
 export ETHOTYPE_PUBLISH_INDEX="$index"
-ethotype publish proof example.org/account-exit runtime.hex --lean Proof.lean
+ethotype publish      # in the project with the proof
 
 # Wallet, if the catalog does not name the index
 export ETHOTYPE_INDEXES="$index"

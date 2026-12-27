@@ -12,15 +12,17 @@ needs no update to check it.
 
 ```sh
 cd examples/own-model
+ethotype build
 ethotype show own-code-only --print Opcodes.length
 
-echo 60f400 > data.hex                         # PUSH1 f4, STOP. Here f4 is data.
-ethotype prove own-code-only data.hex
+cat data.hex                                   # PUSH1 f4, STOP. Here f4 is data.
 ethotype check own-code-only data.hex          # PASS
 
-echo 60006000600060006000600af4 > proxy.hex    # Here f4 is DELEGATECALL.
-ethotype prove own-code-only proxy.hex
+cat proxy.hex                                  # Here f4 is DELEGATECALL.
 ethotype check own-code-only proxy.hex         # FAIL
+
+echo 5b00 > other.hex                          # Try your own.
+ethotype prove own-code-only other.hex
 ```
 
 The rule is strict. Compilers append data to the code, and the rule reads that data as

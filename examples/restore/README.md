@@ -22,31 +22,20 @@ ethotype check "$rule" tests/contracts/runtime/PhoneFirst.hex
 ethotype check "$rule" tests/contracts/runtime/Backdoor.hex
 ```
 
-The second command should exit with status 1 for a verified refutation. Unavailable evidence yields UNKNOWN (2). The demonstration uses [local runtime fixtures](../../tests/contracts/runtime/). For a deployed policy, supply the address in place of `--runtime FILE`.
+The second command should exit with status 1 for a verified refutation. Unavailable evidence yields UNKNOWN (2). The demonstration uses [local runtime fixtures](../../tests/contracts/runtime/). For a deployed policy, supply the address in place of the file.
 
 ## Reproduce the property and evidence
 
-Run from the repository root. Building and computing the CID work offline.
+Run in this directory. It works offline. `build` prints the CIDs of the rule and of both proofs, after it has checked them.
 
 ```sh
-(cd examples/restore && ethotype build)
-rule=$(cd examples/restore && ethotype id restore-both-keys)
-echo "$rule"
+ethotype build
+ethotype id restore-both-keys
+ethotype check restore-both-keys phone-first.hex
+ethotype check restore-both-keys backdoor.hex
 ```
 
-Use a running Kubo node and share the [index name](../../docs/ipfs.md#proof-indexes) with readers via `ETHOTYPE_INDEXES`. These commands publish to the configured IPFS network.
-
-```sh
-# Wallet rule author
-(cd examples/restore && ethotype publish property restore-both-keys)
-
-# Developer proving the rule, or a reviewer refuting it
-index=$(ethotype init --index)
-echo "$index"
-export ETHOTYPE_PUBLISH_INDEX="$index"
-ethotype publish proof "$rule" tests/contracts/runtime/PhoneFirst.hex --lean examples/restore/PhoneFirst.lean
-ethotype publish proof "$rule" tests/contracts/runtime/Backdoor.hex --lean examples/restore/Backdoor.lean
-```
+With a running Kubo node, `ethotype publish` sends the rule and both proofs to the configured IPFS network. A reviewer who only wants to refute the rule for some contract starts with `ethotype init` and the CID of the rule, see [Prove somebody else's rule](../../docs/authoring.md#prove-somebody-elses-rule).
 
 ## What this establishes
 

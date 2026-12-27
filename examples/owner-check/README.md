@@ -40,11 +40,11 @@ The [author](OwnerCheck.lean) specifies the order of the arguments in [ethotype.
 owner-check = { file = "OwnerCheck.lean", inputs = ["storage:0", "wallet:owner"] }
 ```
 
-The [developer](Proof.lean) supplies a Boolean function and proves it agrees with the property for every possible pair of values. This is the entire theorem statement.
+The [developer](Proof.lean) says which values fulfil the rule and proves it for every possible pair of values. This is the entire theorem statement.
 
 ```lean
-theorem certificate (owner expected : Nat) :
-    Target.property Target.runtime owner expected ↔ evaluate owner expected = true
+theorem ImmediateExit.owner_check (owner expected : Nat) :
+    OwnerCheck ImmediateExit.code owner expected ↔ evaluate owner expected = true
 ```
 
 The author and developer can publish before knowing the owner. The wallet checks the equivalence and uses Lean's kernel to reduce the comparison. A missing input, invalid proof or inconclusive reduction yields UNKNOWN.
@@ -54,16 +54,18 @@ The author and developer can publish before knowing the owner. The wallet checks
 Run the following commands on the respective machines with [Kubo running](../../docs/catalogs.md#publish-from-a-shared-node). The developer needs the property CID and its own compiled runtime. The wallet needs the property CID, a deployed address, a trusted RPC and the expected owner.
 
 ```sh
-# Author, in this directory
+# Author, in a project with the rule
 ethotype build
 ethotype show owner-check
-ethotype publish property owner-check
+rules=$(ethotype publish)
 
-# Developer, in the directory containing the proof
-proof=$(ethotype publish proof "$property" runtime.hex --lean Proof.lean)
+# Developer, in a new directory. Proof.lean says how a theorem about the rule can look.
+ethotype init "$rules/owner-check"
+ethotype prove owner-check runtime.hex
+proofs=$(ethotype publish)
 
 # Wallet
-ethotype check "$property" "$address" --proof "$proof" --input owner="$expected_owner"
+ethotype check "$proofs/owner-check" "$address" --input owner="$expected_owner"
 ```
 
-A wallet may combine this check with an independent [right-to-exit rule](../wallet-rules/RightToExit.lean) in a catalog. The two rules answer different questions about the selected deployment.
+This directory has both parts in one project, so `ethotype build` and `ethotype publish` do all of it here. A wallet may combine this check with an independent [right-to-exit rule](../wallet-rules/RightToExit.lean) in a catalog. The two rules answer different questions about the selected deployment.

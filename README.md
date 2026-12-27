@@ -48,7 +48,7 @@ ethotype prove size-limit contract.hex      # writes a first proof and checks it
 ethotype check size-limit contract.hex      # PASS
 ```
 
-Then [write a proof for a real contract](docs/local-proofs.md), [define your own rule](docs/authoring.md) or [publish the certificate](docs/ipfs.md) so that every wallet can check it.
+Then [write a proof for a real contract](docs/local-proofs.md), [prove a rule that somebody has published](docs/authoring.md#prove-somebody-elses-rule) or [define your own](docs/authoring.md). [`ethotype publish`](docs/authoring.md#publish-the-build) puts the rules and proofs on IPFS, so that every wallet can check them.
 
 ## Learn more
 

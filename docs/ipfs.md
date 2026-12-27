@@ -128,9 +128,9 @@ flowchart LR
     P --> V["Local Lean verifier"]
 ```
 
-**Share one proof.** Run `ethotype publish proof "$property" runtime.hex --lean Proof.lean` with `IPFS_PATH` set to any running Kubo node. The proof CID goes to stdout. Pass it to `ethotype check` with `--proof CID` to skip the top-level lookup. By default Ethotype also pins a one-entry index and prints its snapshot CID on stderr. No signing key is needed.
+**Publish a project.** Run `ethotype build` and `ethotype publish` in [your project](authoring.md#publish-the-build), with `IPFS_PATH` set to any running Kubo node. Ethotype pins the proofs, an index of them and a catalog that names this index. Whoever has the catalog CID finds the proofs. To name a proof directly, pass its CID, which `build` prints, to `ethotype check` with `--proof CID`. No signing key is needed.
 
-**Publish a collection.** Create a secondary [IPNS name](https://docs.ipfs.tech/concepts/ipns/) once. Keep the printed name for future updates and share it with readers. The Kubo node holds the signing key. Keep that key on a node you control if you need exclusive control of updates.
+**Collect proofs under one name.** The index of a project is a fixed snapshot, so its catalog has a new CID with each new proof. For an index that keeps its name, create a secondary [IPNS name](https://docs.ipfs.tech/concepts/ipns/) once. Keep the printed name for future updates and share it with readers. The Kubo node holds the signing key. Keep that key on a node you control if you need exclusive control of updates.
 
 ```sh
 # Publisher, once
@@ -139,7 +139,7 @@ echo "$index"
 
 # Publisher, for each release
 export ETHOTYPE_PUBLISH_INDEX="$index"
-ethotype publish proof "$property" runtime.hex --lean Proof.lean
+ethotype publish
 
 # Reader, using the public name or a fixed snapshot CID
 export ETHOTYPE_INDEXES="$index"
@@ -209,9 +209,9 @@ The proofs of one graph can name different libraries, as long as all of them res
 
 A table writes out every definition that a rule uses and its model lacks. A structure or an inductive type has no body that could be written out. So a rule that uses such a type of its own [brings it](format.md#types-that-a-rule-brings): a row of its table declares the type. The type is named by the SHA-256 of its shape, which covers what the type means and no name that its author chose. The CID of the rule is the same whatever the author called the type, its constructors and its fields.
 
-What the author called them is in no block. `lean-export --author` writes it to a file beside the table, `TABLE.names`, for programs that show a rule to a reader. It is no part of the rule, and nobody has to believe it: `ethotype show` prints the types of a rule under short names of its own, like `T1`, and says which shape each one stands for.
+What the author called them is in no block. `ethotype show` prints the types of a rule under short names of its own, like `T1`, and says which shape each one stands for.
 
-A library can declare the same types, so that its theorems can speak about them. It is written with `--for TABLE` after `--define-library`, see [authoring](authoring.md#rules-with-types-of-their-own).
+A library can declare the same types, so that its theorems can speak about them, see [authoring](authoring.md#rules-with-types-of-their-own).
 
 ### Checked once, then kept
 
@@ -280,20 +280,21 @@ ETHOTYPE_WALLET=/path/to/another/ethotype ./tools/examples ipfs
 
 [StrictExit](../examples/strict-exit/) accepts only a packed 20-byte replacement address. The same wallet checks the deployed controller before and after the developer publishes a proof. Its result changes from `UNKNOWN` to `PASS` without installing any new code.
 
-The developer uses the following command on a running Kubo node with the published property CID and compiled runtime. The [example proof](../examples/strict-exit/Proof.lean) imports the generated target and proves `Target.property Target.runtime`.
+The [project of the developer](../examples/strict-exit/ethotype.toml) names the published rule by its CID and has a [theorem about it](../examples/strict-exit/Proof.lean). These commands send the proof with a running Kubo node.
 
 ```sh
-ethotype publish proof "$property" runtime.hex --lean Proof.lean
+ethotype build
+ethotype publish
 ```
 
-Pass only trusted local source to `--lean`. The developer compiles it locally. The wallet checks proof data against the model that the rule pins without loading the developer's source.
+The developer compiles the Lean files locally. The wallet checks proof data against the model that the rule pins and never loads those files.
 
 ## What each participant does
 
 The [private harness](../tests/integration/local.py) starts ordinary Kubo nodes. It shares the public index names before any proof exists. Each participant uses its own blockstore.
 
 1. The community runs `ethotype build` and `ethotype publish --expect "$reviewed"` in its project. A catalog lists the property CIDs.
-2. The developer runs `ethotype publish proof "$property" runtime.hex --lean Proof.lean` with `ETHOTYPE_PUBLISH_INDEX` set. The new snapshot links the lookup key to the proof CID.
+2. The developer has a [project with the published rule](authoring.md#prove-somebody-elses-rule), and runs `ethotype build` and `ethotype publish` with `ETHOTYPE_PUBLISH_INDEX` set. The new snapshot of that index links the lookup key to the proof CID.
 3. The wallet selects the property, reads the deployed runtime, searches its configured indexes and verifies the returned evidence locally.
 
 ## What the result means
