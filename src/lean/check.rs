@@ -287,10 +287,11 @@ mod tests {
         for libraries in
             [&[top.clone(), low.clone()][..], std::slice::from_ref(&top), &[low.clone(), low.clone(), top.clone()]]
         {
-            let question = Question::Folder { action: "check", folder: folder.path(), model: &model, libraries };
-            // The first run of a new version compiles the checker.
-            let error = ask(question, &mut Log::quiet(), Limit::seconds(120)).unwrap_err().text;
+            // Every question gets its libraries through here before Lean starts, so this needs no Lean.
+            let found = below(folder.path(), None, &model, libraries, true, &mut Log::quiet(), Limit::seconds(1));
+            let error = found.expect_err("libraries out of order").text;
             assert!(error.contains("of this proof rests on"), "{error}");
+            assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
         }
     }
 }
