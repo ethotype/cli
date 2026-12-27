@@ -15,8 +15,9 @@ import time
 
 from chain import rpc
 from e2e import prove_exits, publish_rule
-from flow import PUBLISHER, cli, expect_proof, fetch, runtime_digest, scenario
+from flow import PUBLISHER, cli, expect_proof, runtime_digest, scenario
 from formats import undag
+from local import get
 from names import Names, record
 from services import DOWN, SILENT, answer, ethereum, named
 
@@ -90,7 +91,7 @@ class Lab:
         return done.stdout.strip(), done.stderr
 
     def document(self, key):
-        return undag(fetch(self.lab.client, self.lab.reader, key))
+        return undag(get(self.lab.community, key))
 
 
 def unread(err):
@@ -262,8 +263,7 @@ def run_flow():
         # The user can say it for a chain of his own, in the file of the directory from which he checks.
         own = Path(lab.lab.client["HOME"]) / "own"
         own.mkdir()
-        place = f'[[places]]\nchain = "eip155:{chain}"\nfrom = 0\nmodel = "{model}"\n'
-        (own / "ethotype.toml").write_text(place)
+        (own / "ethotype.toml").write_text(place(chain, 0, model))
         for setting in (other, "none"):
             out, err = lab.wallet("check", prop, addr, cwd=own, ETHOTYPE_NOTICES=setting)
             passes(out)

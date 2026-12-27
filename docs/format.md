@@ -773,7 +773,7 @@ So one query for each of the two events finds the candidates, and the names have
 
 ### Roots of version 0.3
 
-A record of version 0.3 names a raw block, a root, which leads to a catalog, a list of notices and indexes of proofs. Ethotype still reads these and writes none. [The description of version 0.3](https://github.com/winterlock-eth/ethotype/blob/v0.3.0/docs/format.md#proof-indexes) has their form. A notice that a model covers a chain until some time is read as a list of its own with two places, this model from 0 on and none from that time on. If that time is 0, the list withholds the verdict at any time. Every other notice is read as a row in `replaced` with the kind `wrong`. A root that names an index of proofs by its IPNS name is refused. Nobody has published one.
+A record of version 0.3 names a raw block, a root, which leads to a catalog, a list of notices and indexes of proofs. Ethotype still reads these and writes none. [The description of version 0.3](https://github.com/winterlock-eth/ethotype/blob/v0.3.0/docs/format.md#proof-indexes) has their form. A notice that a model covers a chain until some time is read as a list of its own with two places, this model from 0 on and none from that time on. If that time is 0, the list withholds the verdict at any time. Every other notice is read as a row in `replaced` with the kind `wrong`. A root that names an index of proofs by its IPNS name is refused.
 
 ## Names
 
