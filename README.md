@@ -25,13 +25,13 @@ ethotype check wallet.winterlock.app/expected-safe-implementation 0x4f29aA4c299e
 
 The last command asks about one Safe account on Ethereum mainnet: does it run the implementation that you expect? The expected address goes in `--input`, here the released Safe 1.4.1. Ethotype reads the account from the chain, finds the proof and checks it. The answer is PASS while the account points at that implementation. [More about this example](examples/safe/README.md)
 
-For a contract that is not on a chain, give a file with its runtime bytecode as hex in place of the address. Set `ETH_RPC_URL` to use your own node or another chain. There the answer can be UNKNOWN, because the [model of a rule describes certain chains](docs/notices.md#when-a-notice-speaks-against-a-check). Set [`ENS_RPC_URL`](docs/install.md#online-checks) to look up names with your own node. Add `--json` for scripts.
+For a contract that is not on a chain, give a file with its runtime bytecode as hex in place of the address. Set `ETH_RPC_URL` to use your own node or another chain. There the answer can be UNKNOWN, because the [model of a rule describes certain chains](docs/notices.md#does-the-model-describe-this-chain-now). Set [`ENS_RPC_URL`](docs/install.md#online-checks) to look up names with your own node. Add `--json` for scripts.
 
 | Verdict | Meaning | Exit code |
 |---|---|---|
 | PASS | The rule holds. This is proved. | 0 |
 | FAIL | The rule does not hold. This is proved too. | 1 |
-| UNKNOWN | No valid proof either way, or a [notice](docs/notices.md) against the model of the rule. Never treat this as a pass. | 2 |
+| UNKNOWN | No valid proof either way, or a [notice](docs/notices.md) against the rule, or nobody says that its model describes this chain now. Never treat this as a pass. | 2 |
 
 If the command line is wrong, nothing is checked. A check of a file that does not exist, for example, says so and ends with 64. Only 0 means that the rule holds.
 

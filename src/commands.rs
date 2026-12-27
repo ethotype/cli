@@ -15,7 +15,7 @@ const COLUMN: usize = 23;
 
 macro_rules! property {
     () => {
-        "DOMAIN/NAME, ROOT_CID/NAME, a property CID or a local name"
+        "DOMAIN/NAME, CID/NAME, a property CID or a local name"
     };
 }
 macro_rules! exits {
@@ -181,10 +181,10 @@ pub static COMMANDS: [Command; 15] = [
         usage: &["[SOURCE | --all] [--json]"],
         about: "Outside a project, browse the rules that you have read about and your fetched copies offline. \
                 Inside a project or fetched directory, list local names. \
-                Supply a domain or the CID of a root to read its rules via HTTPS, or through your own IPFS node if \
+                Supply a domain or the CID of a document to read its rules via HTTPS, or through your own IPFS node if \
                 IPFS_PATH is set. A listing alone does not download the rules.",
         args: &[
-            place("SOURCE", "DOMAIN or ROOT_CID, to read its rules online").optional().exclusive(),
+            place("SOURCE", "DOMAIN or the CID of a document, to read its rules online").optional().exclusive(),
             flag("--all", "Show the offline overview anywhere").exclusive(),
             flag("--json", "Print the selected view as JSON"),
         ],
@@ -197,9 +197,9 @@ pub static COMMANDS: [Command; 15] = [
         usage: &["[-h] [--print NAME] PROPERTY"],
         about: "Check and print the Lean expression, public inputs and property CID. \
                 Domain names use the network. A built or fetched short name works offline. \
-                A domain or the CID of a root alone lists its rules. Definitions is the CID of the \
+                A domain or the CID of a document alone lists its rules. Definitions is the CID of the \
                 model of the rule. A line that starts with Notice is what a publisher says \
-                against this model. See ethotype help check.",
+                about this rule or its model. See ethotype help check.",
         args: &[
             PROPERTY,
             option("--print", "NAME", "Show this definition or type too, of the model or of Init and Std"),
@@ -249,20 +249,21 @@ pub static COMMANDS: [Command; 15] = [
         ],
         about: concat!(
             "Check a contract on Ethereum mainnet or a file with its runtime bytecode. Proofs in this directory \
-             are tried first, then those in the indexes that the publisher of the rule names. Set \
-             ETHOTYPE_INDEXES to search your own list of index CIDs or IPNS names before them. A rule given as a \
-             CID alone has no publisher. Then Ethotype looks in all indexes that it has read about. Set \
+             are tried first, then those that the publisher of the rule lists, then those of the other publishers \
+             that you have read, and in the end the indexers that ethotype.eth names. Set ETHOTYPE_INDEXES to look \
+             at domains, documents and indexers of your choice. Set \
              ETH_RPC_URL to read contracts from your own RPC endpoint or another chain, and ENS_RPC_URL to look up \
              names at your own. Rules that read storage need an address. \
-             A proof holds in the model of its rule. The publisher of the rule and ethotype.eth can publish \
-             a notice that a model is wrong, or that it describes a chain only before a time. Then PASS and \
-             FAIL become UNKNOWN with the notice as the reason, unless --accept-model names the model. Set \
-             ETHOTYPE_NOTICES to domains or CIDs of roots to read their notices and no others, or to none. ",
+             A proof holds in the model of its rule. The publisher of the rule and ethotype.eth say which \
+             model describes a chain now, and whether a rule, a model or a version of Lean is wrong. PASS and FAIL \
+             become UNKNOWN if one is wrong, or if nobody says that the model describes the chain. --accept-model \
+             lets a verdict on that model stand. Set ETHOTYPE_NOTICES to domains or CIDs of documents to ask them \
+             and no others, or to none. ",
             exits!()
         ),
-        more: "PROPERTY is DOMAIN/NAME, ROOT_CID/NAME, a CID or a local name.\n\
+        more: "PROPERTY is DOMAIN/NAME, CID/NAME, a CID or a local name.\n\
                TARGET is an address or a runtime file. OPTIONS are --input, --proof\n\
-               and --accept-model. RULES is DOMAIN, ROOT_CID or --local.",
+               and --accept-model. RULES is DOMAIN, CID or --local.",
         args: &[
             place("inputs", "").optional().takes(Takes::Several).hidden(),
             flag("--local", "Check all rules in ethotype.toml").exclusive(),
@@ -272,7 +273,7 @@ pub static COMMANDS: [Command; 15] = [
                 .takes(Takes::Each),
             option("--also", "ADDRESS", "Repeat for matching deployments, up to 100 addresses in total")
                 .takes(Takes::Each),
-            option("--accept-model", "CID", "Let verdicts stand in spite of the notices against this model")
+            option("--accept-model", "CID", "Let verdicts on this model stand, whatever is said against it")
                 .takes(Takes::Each),
         ],
         examples: "ethotype check size-limit runtime.hex\n\
@@ -287,8 +288,8 @@ pub static COMMANDS: [Command; 15] = [
         usage: &["[-h] [RULE]"],
         about: "In a new directory, create ethotype.toml and SizeLimit.lean. Edit the rule, then run ethotype prove. \
                 With RULE, create a project for proofs about a published rule. It gets the rule, the model that \
-                the rule is about, and the library that other proofs of the rule share if an index of its \
-                publisher leads to one. Theorems can import the library, and proofs that name it stay small.",
+                the rule is about, and the library that other proofs of the rule share if its \
+                publisher lists one. Theorems can import the library, and proofs that name it stay small.",
         args: &[place("RULE", "Published rule as DOMAIN/NAME, CID/NAME or property CID").optional()],
         examples: "ethotype init\nethotype init wallet.winterlock.app/sole-exit-permission-48h",
         ..EMPTY
@@ -345,7 +346,7 @@ pub static COMMANDS: [Command; 15] = [
         summary: "Pin a published rule in ethotype.toml",
         usage: &["[-h] [--expect CID] DOMAIN/NAME"],
         about: "Resolve DOMAIN/NAME online, check the rule and save its CID and update source. \
-                Only the reference is saved. Use ethotype fetch for an offline copy. ROOT_CID/NAME works too, but \
+                Only the reference is saved. Use ethotype fetch for an offline copy. CID/NAME works too, but \
                 then neither updates nor later notices of the publisher reach you.",
         args: &[TRACKED, REVIEWED],
         examples: "ethotype add wallet.winterlock.app/sole-exit-permission-48h\nethotype show sole-exit-permission-48h",
@@ -429,11 +430,11 @@ pub static COMMANDS: [Command; 15] = [
     },
     Command {
         name: "publish catalog",
-        summary: "Publish a list of rules, proofs or warnings",
+        summary: "Publish a list of rules, proofs or notices",
         usage: &["[-h] [--domain DOMAIN [--first]] [--on CID]
                                  [FILE]"],
         about: concat!(
-            "For a collection of what others have published, or for warnings alone. Read a TOML file with rules, \
+            "For a collection of what others have published, or for notices alone. Read a TOML file with rules, \
              fetch and check them, pin them with one document on IPFS and print its CID. It needs no project and no \
              build. The file can also have proofs, [[replaced]], [[places]] and indexers, see ethotype help publish. \
              Its rules and its places are the whole list, so what is no longer in the file is gone. A row of \

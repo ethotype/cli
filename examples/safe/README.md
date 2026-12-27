@@ -6,7 +6,7 @@ The wallet chooses the expected address independently of what it reads from the 
 
 ## Check the live account
 
-Run from the repository root. Ethotype discovers the proof over HTTPS by default. The catalog of the
+Run from the repository root. Ethotype discovers the proof over HTTPS by default. The document of the
 publisher says where the proofs are, so read it once.
 
 ```sh

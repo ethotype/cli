@@ -75,16 +75,11 @@ Use ethotype help publish catalog for a nested command.
          Two names can refer to the same property.",
     );
     page.paragraph(
-        "Root",
+        "Document",
         "The one block that a domain names, in a DNSLink at _dnslink.etho.DOMAIN or in the text record \
-         eth.ethotype of an ENS name. It names the catalog of the rules, the notices about models and the indexes \
-         of proofs of a publisher. The CID of a root is a snapshot of all of them, and a domain can change its root.",
-    );
-    page.paragraph(
-        "Catalog",
-        "A map from names to property CIDs. \
-         No catalog comes with Ethotype. It remembers the ones that you read, and these cached lists \
-         are browsing aids. Checks never use a cached domain selection.",
+         eth.ethotype of an ENS name. It gives the rules of a publisher their names, lists proofs, and says what is \
+         replaced and which model describes a chain. The CID of a document stands for the same for ever, and a domain \
+         can name a new one.",
     );
     page.paragraph(
         "Evidence",
@@ -94,21 +89,26 @@ Use ethotype help publish catalog for a nested command.
     );
     page.paragraph(
         "Notice",
-        "What a publisher says against a model: that it is wrong, or that it describes a chain only \
-         before some time. Lean checks proofs and nothing checks a model, and a published model cannot \
-         be corrected. The publisher of a rule and ethotype.eth can each publish a list of notices. \
-         ethotype check answers UNKNOWN where a notice speaks against the model of its rule, and \
-         --accept-model lets the verdict stand. A notice never makes a PASS or a FAIL.",
+        "What a publisher says against a rule, a model or a program that checks: that it is outdated or wrong. Lean \
+         checks proofs and nothing checks a rule or a model, and a published one cannot be corrected. The author of a \
+         rule speaks about the rule and its model, and ethotype.eth about every model, Lean and the checker. \
+         ethotype check answers UNKNOWN if one of them is wrong. A notice never makes a PASS or a FAIL.",
+    );
+    page.paragraph(
+        "Place",
+        "What a publisher says about a chain: from this time on, this model describes it. A check of an address needs \
+         one if the rule is on a model of the EVM, so after a fork that nobody has described yet the answer is \
+         UNKNOWN. In a project, places can also be in ethotype.toml. --accept-model lets a verdict stand without one.",
     );
     page.raw(".SH PROPERTY REFERENCES");
     page.paragraph(
         "DOMAIN/NAME",
-        "Look up the root that the domain names now with DNSLink or ENS, and read a rule via IPFS. \
+        "Look up the document that the domain names now with DNSLink or ENS, and read a rule via IPFS. \
          Browsing can show an unsigned DNS answer with a warning. Checking and pinning by DNS require DNSSEC.",
     );
     page.paragraph(
-        "ROOT_CID/NAME",
-        "Use one fixed root without resolving a domain. What its publisher changes later, notices too, does not \
+        "CID/NAME",
+        "Use one fixed document without resolving a domain. What its publisher changes later, notices too, does not \
          reach you.",
     );
     page.paragraph(
@@ -129,7 +129,7 @@ Use ethotype help publish catalog for a nested command.
         r".SH VERIFICATION
 Use ethotype show to inspect the exact rule and the order of its inputs. A PASS covers only that rule, in the model that it pins. Obtain expected values independently of the deployment being checked.
 .PP
-ethotype show prints the CID of the model as Definitions, and each notice against it. A notice that a model is wrong speaks against every check. A notice that a model describes a chain only before some time speaks against a check of an address on that chain, at a block of that time or later, and not against a check of a file. A check uses the last copy of a list for a day. If a list cannot be read and the copy is older than a week, or there is none, the check says so in one line and gives its verdict. So whoever can block the lookup can hide a new notice.
+ethotype show prints the CID of the model as Definitions, and what publishers say about the rule and its model. A notice that one of them is wrong speaks against every check. A place speaks against a check of an address on its chain if a later fork has begun or the service reports another fork, and not against a check of a file. A check uses the last copy of a document for a day. If it cannot be read and the copy is older than a week, or there is none, the check says so in one line and gives its verdict. So whoever can block the lookup can hide a new notice.
 .PP
 Use a 20-byte hex address starting with 0x to check a deployment. Ethotype reads runtime code and required state at one block from one RPC provider. The result depends on the accuracy of those observations.
 .PP
@@ -137,11 +137,11 @@ For a file, supply deployed runtime bytes as pairs of hex digits with an optiona
 .SH OUTPUT
 Progress and diagnostics go to standard error. Redirect standard output to save data. Raw exports print a receipt on a terminal and write bytes when redirected.
 .PP
-ethotype list \-\-all \-\-json returns catalogs and fetched paths. A single publisher or project returns a name-to-CID map.
+ethotype list \-\-all \-\-json returns catalogs, the rules of each domain, and fetched paths. A single publisher or project returns a name-to-CID map.
 .PP
 ethotype check \-\-json accepts one property and one target. A verified result records verdict, property, target, runtime_sha256, proof, checker, inputs and any block details. UNKNOWN includes a reason and may omit unavailable fields. Usage errors leave standard output empty.
 .PP
-If a list has a notice about the model of the rule, the result also has model and notices, each notice with its source and with applies, which says whether it speaks against this check. accepted_model names the model if \-\-accept\-model let the verdict stand against a notice, and the line for scripts then ends with accepted_model=CID. unread_notice_lists names the sources whose list could not be read, with copy_age in seconds if an older copy was used, or null if its age is not known.
+If a publisher says something about the rule, its model or its chain, the result also has model and notices, each notice with its source and with applies, which says whether it speaks against this check. unknown_place says why nobody describes this chain now, and fork_confirmed is false if a verdict counts by time alone. accepted_model names the model if \-\-accept\-model let the verdict stand, and the line for scripts then ends with accepted_model=CID. unread_notice_lists names the sources that could not be read, with copy_age in seconds if an older copy was used, or null if its age is not known.
 .SH EXIT STATUS",
     );
     page.paragraph("0", "PASS for a check, success for other commands.");
@@ -167,7 +167,7 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
         "Up to four comma-separated HTTPS origins serving raw blocks. \
          Defaults to https://ipfs.winterlock.app, https://ipfs.filebase.io, \
          https://gateway.pinata.cloud and https://trustless-gateway.link. The next one is asked after an error or \
-         one second. Gateways see requested IDs. Ethotype checks each CID. IPNS lookups are untrusted hints. \
+         one second. Gateways see requested IDs. Ethotype checks each CID. \
          Set to none to ask no gateway. A block that is neither in the folder of ETHOTYPE_BLOCKS nor among \
          the downloaded blocks then ends the command at once.",
     );
@@ -186,18 +186,18 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
     );
     page.paragraph(
         "ETHOTYPE_INDEXES",
-        "Comma-separated list of up to 32 proof index CIDs or IPNS names. \
-         Searched before the indexes that the publisher of the rule names. Without it, Ethotype also searches \
-         the indexes of every root that it has read. No index comes with Ethotype, so a check that knows none \
-         answers UNKNOWN. Include the indexes that hold the proofs of premises. \
+        "Comma-separated list of up to 32 places to look for proofs: domains, CIDs of documents, and addresses of \
+         indexers such as https://index.example.org. They are asked first, then the document that the rule comes from. \
+         Without it, a check asks that document, the others that it has read before, and the indexers that \
+         ethotype.eth names. Set to none to ask only the document of the rule. \
          A reader can always supply a specific top-level proof with --proof.",
     );
     page.paragraph(
         "ETHOTYPE_NOTICES",
-        "Comma-separated list of up to 8 domains or CIDs of roots whose notices about models count. A check \
-         reads these and no others. Without it, a check reads the notices of the domain or the root that the \
-         rule was read through or saved from, and those of ethotype.eth, whose record is on Ethereum. The record of \
-         a domain, _dnslink.etho.DOMAIN in DNS, needs DNSSEC for that. Set to none to read no list. A root that \
+        "Comma-separated list of up to 8 domains or CIDs of documents whose notices and places count. A check \
+         reads these and no others. Without it, a check reads the document of the domain or the one that the \
+         rule was read through or saved from, and that of ethotype.eth, whose record is on Ethereum. The record of \
+         a domain, _dnslink.etho.DOMAIN in DNS, needs DNSSEC for that. Set to none to ask nobody. A document that \
          is named by its CID can be a block in the folder of ETHOTYPE_BLOCKS.",
     );
     page.paragraph(
@@ -205,7 +205,7 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
         "Resolver IP, used instead of any other. By default the system resolver \
          comes first, then 1.1.1.1 if the answer has no verifiable DNSSEC data. For the notices of a domain \
          1.1.1.1 is also asked if there is no answer after one second. Signatures are checked \
-         locally. Reading through Kubo turns off 1.1.1.1. The CID of a root bypasses DNS.",
+         locally. Reading through Kubo turns off 1.1.1.1. The CID of a document bypasses DNS.",
     );
     let services: Vec<_> = ethereum::PUBLIC.iter().filter_map(|url| url.split('/').nth(2)).collect();
     page.paragraph(
@@ -227,8 +227,8 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
     );
     page.paragraph(
         "ETHOTYPE_NO_CACHE",
-        "Set to 1 to skip browsing history, downloaded blocks, the copies of lists of notices and the \
-         compiled Lean module cache. Ethotype still notes which projects you have built and which roots you have \
+        "Set to 1 to skip browsing history, downloaded blocks, the copies of notices and the \
+         compiled Lean module cache. Ethotype still notes which projects you have built and which document you have \
          published for a domain.",
     );
     page.raw(".SH FILES");
@@ -254,18 +254,18 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
     );
     page.paragraph(
         "$XDG_CACHE_HOME/ethotype/library",
-        "The last root and catalog of each domain, and absolute paths of fetched copies. \
+        "The last document of each domain, and absolute paths of fetched copies. \
          Defaults to ~/.cache/ethotype/library. Run ethotype list inside a moved copy to remember it again.",
     );
     page.paragraph(
         "$XDG_CACHE_HOME/ethotype/notices",
-        "The last list of notices that each domain published, with the time when it was read. \
+        "What the last document of each domain says about rules, models and chains, with the time when it was read. \
          Defaults to ~/.cache/ethotype/notices. A copy serves for a day. Delete the folder to ask again.",
     );
     page.paragraph(
-        "$XDG_CACHE_HOME/ethotype/roots",
-        "The roots that ethotype publish --domain has printed a record for. It warns if a new root lacks something \
-         of one that the domain does not name yet. Defaults to ~/.cache/ethotype/roots.",
+        "$XDG_CACHE_HOME/ethotype/documents",
+        "The last document that ethotype publish --domain has printed a record for. The next publication starts from \
+         it until the domain names it. Defaults to ~/.cache/ethotype/documents.",
     );
     page.paragraph(
         "~/.cache/ethotype-lean",
@@ -290,12 +290,12 @@ This makes the rules and proofs available on the configured IPFS network. Review
     );
     page.literal(
         r#"ethotype build
-root=$(ethotype publish --domain example.org)
-ethotype check "$root/size-limit" stop.hex"#,
+document=$(ethotype publish --domain example.org)
+ethotype check "$document/size-limit" stop.hex"#,
     );
     page.raw(
         r".PP
-Replace example.org with a domain you control, and set the one record that the command prints. The root names your rules, your notices and the index of your proofs, so readers need nothing but the domain or the CID of the root. If the command cannot prove that the domain has no record yet, it refuses and says when to add \-\-first.",
+Replace example.org with a domain you control, and set the one record that the command prints. The document names your rules and proofs, so readers need nothing but the domain or the CID of the document. If the command cannot prove that the domain has no record yet, it refuses and says when to add \-\-first.",
     );
     page.raw(".SH SEE ALSO\n.BR man (1)");
     page.0

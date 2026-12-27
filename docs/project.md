@@ -20,7 +20,7 @@ A whole `ethotype.toml` can look like this:
 ```toml
 model = ["Opcodes"]             # modules, or the CID of a published model
 library = ["Lemmas"]            # modules, or the CID of a published library
-indexes = ["k51…"]              # more indexes of proofs for the root of this project
+proofs = ["bafk…"]              # what others have proved, for the document of this project
 
 [properties]
 size-limit = "SizeLimit.lean"                                    # yours
@@ -31,6 +31,8 @@ account-exit = { cid = "bafy…", source = "example.org" }         # published b
 code = "token.hex"
 proofs = ["TokenSizeLimit.lean"]
 ```
+
+`[[replaced]]`, `[[places]]` and `indexers` say more in the document that you publish. [Publish under a domain](catalogs.md#say-what-is-replaced) explains them. The places also count for every check in this folder, so a project can have a model of its own for a local chain.
 
 ## What Ethotype writes
 
@@ -49,16 +51,16 @@ Ethotype also keeps files of its own outside of projects. Nobody else can read t
 | `~/.cache/ethotype/projects`, `builds` | Which projects you have built yourself on this computer. Compiling Lean runs code, so only `build` and `prove` do that in a project that is not among them. |
 | `~/.cache/ethotype/modules`, `texts`, `author` | Compiled files and results of earlier steps. |
 | `~/.cache/ethotype/library`, `notices`, `blocks` | What you have read: [domains](saving.md#find-saved-copies-and-domains), [notices](notices.md#how-old-a-list-can-be) and [blocks](ipfs.md#reading-through-https). |
-| `~/.cache/ethotype/roots` | The roots that you have published for each domain and that it may not name yet. `publish --domain` [warns](catalogs.md#what-a-command-replaces-and-what-it-keeps) if a new one lacks something of them. |
+| `~/.cache/ethotype/documents` | The last document that you have published for each domain. Until the domain names it, the next `publish --domain` [starts from it](catalogs.md#what-a-command-changes-and-what-it-keeps). |
+| `~/.cache/ethotype/indexers` | The last document of each [indexer](ipfs.md#where-a-check-looks-for-proofs) that a check has asked. |
 | `~/.cache/ethotype-lean` | The compiled checker, and [models and libraries that Lean's kernel has checked](ipfs.md#checked-once-then-kept). |
 | `~/.local/share/ethotype` | The pinned Lean, if Ethotype has installed it. |
-| `~/.local/state/pcc` | A lock for each [index with an IPNS name](ipfs.md#proof-indexes) that you publish to. Its key is in your Kubo node. |
 
-Deleting them costs time, and after that you have to run `ethotype build` in each project once more. `XDG_CACHE_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME` move all of them but `~/.cache/ethotype-lean`.
+Deleting them costs time, and after that you have to run `ethotype build` in each project once more. `XDG_CACHE_HOME` and `XDG_DATA_HOME` move all of them but `~/.cache/ethotype-lean`.
 
 ## Three rules
 
-**An entry with a `cid` is a saved rule, and one with a `file` is yours.** `show`, `id`, `check`, `outdated` and `update` treat a saved rule in a project with contracts as they do in a folder that has nothing else. Nothing has to be built for its name, and the [notices](notices.md#where-the-lists-come-from) of its `source` count. A rule of yours is compiled from its file, and nobody warns you about it. `list`, `check --local` and `publish` are about all entries, so they need the build of yours.
+**An entry with a `cid` is a saved rule, and one with a `file` is yours.** `show`, `id`, `check`, `outdated` and `update` treat a saved rule in a project with contracts as they do in a folder that has nothing else. Nothing has to be built for its name, and the [notices](notices.md#which-documents-are-read) of its `source` count. A rule of yours is compiled from its file, and nobody warns you about it. `list`, `check --local` and `publish` are about all entries, so they need the build of yours.
 
 **Each module name has one source.** `Ethotype.…` is always what Ethotype writes, and it replaces no file there that you wrote. If `ethotype.toml` names a published model or library, `Model` or `Library` is that one, except in a project with Lake. `Init`, `Std` and `Lean` belong to Lean. A file of yours that has one of these names, or the name of a module of the checker, is an error and is never ignored. So is a rule and a contract with the same name. In a project with Lake, Lake decides which package a module comes from.
 

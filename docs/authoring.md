@@ -8,7 +8,7 @@ An organization can publish a rule from its own repository. The developer of an 
 flowchart LR
     L["Lean files and ethotype.toml"] --> B["ethotype build"]
     B --> C["ethotype publish"]
-    C --> I["Root, rules and proofs on IPFS"]
+    C --> I["Document, rules and proofs on IPFS"]
     I --> D["ethotype init RULE<br>Somebody else proves it"]
     D -->|proof via IPFS| W
     I --> W["Wallet checks it"]
@@ -47,9 +47,9 @@ ethotype show size-limit
 ethotype id size-limit
 ```
 
-`build` compiles what `ethotype.toml` names, writes each rule as a [table of its terms](format.md#rules) and lets the installed kernel check it. It prints every rule that is new or has changed as its table says it, then the CIDs and sizes, and on stdout the CID of the [root](catalogs.md) that `publish` would send. It refuses unfinished terms and further axioms. Review what the rule really says. Lean also accepts a rule that is always true. Notation can hide something too, for example an unusual meaning of `<`. `show` then prints the rule a second time with everything spelled out.
+`build` compiles what `ethotype.toml` names, writes each rule as a [table of its terms](format.md#rules) and lets the installed kernel check it. It prints every rule that is new or has changed as its table says it, then the CIDs and sizes, and on stdout the CID of the [document](catalogs.md) that `publish` would send. It refuses unfinished terms and further axioms. Review what the rule really says. Lean also accepts a rule that is always true. Notation can hide something too, for example an unusual meaning of `<`. `show` then prints the rule a second time with everything spelled out.
 
-Keep one file per rule. Put small helper definitions in that file. They are written out in the rule, so their names are not part of it. `build` puts the names into [a block of their own](format.md#names), which the catalog names beside the rule. So `ethotype show` prints your definitions as you wrote them, for you and for everybody who reads it from your domain or root, and another name changes no CID but those of the catalog and the root. Only names of ASCII letters are shown. A rule can name everything that Lean's own `Init` and `Std` declare. If one theorem imports several of your rules, and two of these files have a helper of the same name, make the helpers `private`. That changes no CID.
+Keep one file per rule. Put small helper definitions in that file. They are written out in the rule, so their names are not part of it. `build` puts the names into [a block of their own](format.md#names), which the document names beside the rule. So `ethotype show` prints your definitions as you wrote them, for you and for everybody who reads it from your domain or document, and another name changes no CID but those of the catalog and the root. Only names of ASCII letters are shown. A rule can name everything that Lean's own `Init` and `Std` declare. If one theorem imports several of your rules, and two of these files have a helper of the same name, make the helpers `private`. That changes no CID.
 
 A folder that you have cloned or got from somebody else is not built until you run `ethotype build` or `ethotype prove` there yourself. `show`, `check`, `id` and `publish` stop with a message until then.
 
@@ -153,25 +153,25 @@ Files then `import Model` and `import Library`. This is how [`ethotype init RULE
 Use a [running Kubo node](catalogs.md#publish-from-a-shared-node). In the project, run
 
 ```sh
-root=$(ethotype publish --expect "$reviewed" --domain example.org)
-ethotype list "$root"
+document=$(ethotype publish --expect "$reviewed" --domain example.org)
+ethotype list "$document"
 ```
 
-Replace the example domain with yours or omit `--domain`. `publish` sends what the last build has checked: rules, model, libraries, proofs, an index of the proofs, the catalog and a root that names both. It compiles nothing. If a file has changed since the build, or a proof has not passed, it sends nothing and says so. `--expect` refuses a build other than the one you reviewed.
+Replace the example domain with yours or omit `--domain`. `publish` sends what the last build has checked: rules, model, libraries, proofs and one [document](catalogs.md) that lists them. It compiles nothing. If a file has changed since the build, or a proof has not passed, it sends nothing and says so. `--expect` refuses a build other than the one you reviewed.
 
-The runtime code of each contract with a proof goes along. An index and a proof name a contract by its hash alone, so [whoever finds the proof can check it](ipfs.md#get-a-contract-by-its-hash) without an address. Before anything is sent, `publish` prints the name, the size and the CID of each one. The code of a contract without a proof stays with you.
+The runtime code of each contract with a proof goes along. A document and a proof name a contract by its hash, so [whoever finds the proof can check it](ipfs.md#get-a-contract-by-its-hash) without an address. Before anything is sent, `publish` prints the name, the size and the CID of each one. The code of a contract without a proof stays with you.
 
 For a contract that is not released yet, `ethotype publish --without-code` leaves the code out. This hides less than its name says. A library and a proof are about the code, so they can contain it all the same, in whole or in part. From the published library of WETH9, for example, one definition gives all 3,124 bytes back. Nothing that is published can be taken back. If nobody may see the code yet, publish nothing about it before the release.
 
-With `--domain`, the new root also keeps what else the domain publishes, such as [notices](notices.md), and the command prints [the one record to set](catalogs.md#name-the-root-in-your-domain). It then prints the CID of this root, which differs from that of the build if the domain has more. The first publication for a domain can need [`--first`](catalogs.md#what-a-command-replaces-and-what-it-keeps).
+With `--domain`, the new document also keeps [what else the domain publishes](catalogs.md#what-a-command-changes-and-what-it-keeps), and the command prints [the one record to set](catalogs.md#name-the-document-in-your-domain). It then prints the CID of this document, which differs from that of the build if the domain has more. The first publication for a domain can need `--first`.
 
-Anybody can now check the contracts of the project with the root alone.
+Anybody can now check the contracts of the project with the document alone.
 
 ```sh
-ethotype check "$root/size-limit" stop.hex
+ethotype check "$document/size-limit" stop.hex
 ```
 
-The root names the index of the proofs. So a new proof gives a new root, although the rules and the catalog keep their CIDs. If the record of your domain should not change with every proof, collect the proofs in [an index with a stable name](ipfs.md#proof-indexes): set `ETHOTYPE_PUBLISH_INDEX` and publish the project without `--domain`. The root for the record then comes from [a list of your rules](catalogs.md#describe-the-rules-and-point-to-the-proofs) with `indexes = ["NAME"]` and `ethotype publish catalog`, and it changes only when the rules do.
+A new rule or a new proof gives a new document and a new record. Without a domain, or if the record should not change for each proof, [send the proofs to an indexer](ipfs.md#list-your-proofs).
 
 Commit the Lean files, the runtime files and `ethotype.toml`. The folders `.ethotype` and `Ethotype` can be built again at any time, and Git ignores them. File names stay local. The published terms reveal the logic of the rules, and a library has the names of its lemmas. A library or a proof can also contain the code of a contract, and without `--without-code` the code itself is published.
 
@@ -184,11 +184,11 @@ ethotype init example.org/size-limit
 ethotype prove size-limit runtime.hex
 ```
 
-`init` takes DOMAIN/NAME, ROOT_CID/NAME or the CID of a rule. It fetches the rule, its model and the library that other proofs of this rule share, if the root leads to one, and names all of them in `ethotype.toml` by their CIDs. `ethotype show` prints the rule. `prove` writes a first theorem. If Lean cannot compute the answer, it says which file to edit. In your theorem, `import Ethotype.SizeLimit` gives you the rule, `import Model` its definitions and `import Library` the lemmas. If the catalog has [names](format.md#names) for the rule, the entry in `ethotype.toml` has their CID, and a helper `small` of the author is `SizeLimit.small` in your theorem.
+`init` takes DOMAIN/NAME, CID/NAME with the CID of a document, or the CID of a rule. It fetches the rule, its model and the library that other proofs of this rule share, if the document leads to one, and names all of them in `ethotype.toml` by their CIDs. `ethotype show` prints the rule. `prove` writes a first theorem. If Lean cannot compute the answer, it says which file to edit. In your theorem, `import Ethotype.SizeLimit` gives you the rule, `import Model` its definitions and `import Library` the lemmas. If the publisher has [names](format.md#names) for the rule, the entry in `ethotype.toml` has their CID, and a helper `small` of the author is `SizeLimit.small` in your theorem.
 
-A project of your own can have such a rule beside others: `ethotype prove example.org/size-limit runtime.hex` adds it. Its entry in `ethotype.toml` names the domain as its `source`, so [`outdated` and `update`](catalogs.md#inspect-and-adopt) work for it, and the [notices](notices.md#where-the-lists-come-from) of the domain count.
+A project of your own can have such a rule beside others: `ethotype prove example.org/size-limit runtime.hex` adds it. Its entry in `ethotype.toml` names the domain as its `source`, so [`outdated` and `update`](catalogs.md#inspect-and-adopt) work for it, and the [notices](notices.md#which-documents-are-read) of the domain count.
 
-`ethotype publish` sends your proof and the code of your contract with a root of your own. Whoever wants to check your contract can use that root, or [the index](ipfs.md#proof-indexes) that you share. The author of the rule can name your index in theirs.
+`ethotype publish` sends your proof and the code of your contract with a document of your own. Whoever wants to check your contract can use that document. So that everybody finds the proof, [send it to an indexer](ipfs.md#list-your-proofs) with `ethotype publish --to ADDRESS`, or ask the author of the rule to add its CID to their `proofs`.
 
 The wallet builds the statement from the rule that it has chosen and the bytes that it has read from Ethereum. It never compiles a Lean file of yours or of the author of the rule. Evidence that is missing or refused gives UNKNOWN.
 
@@ -255,7 +255,7 @@ owner-check = { file = "OwnerCheck.lean", inputs = ["storage:0", "wallet:owner"]
 | `address` | The deployed address being checked |
 | `chainid` | The chain ID reported by the configured RPC |
 
-The CID of the rule commits to the source list and its order. Concrete values stay out of IPFS discovery and publication. A check of a file can only take wallet inputs. Chain inputs require a deployed address. Supply each wallet label once. For catalog checks supply the union of the required wallet labels.
+The CID of the rule commits to the source list and its order. Concrete values stay out of IPFS discovery and publication. A check of a file can only take wallet inputs. Chain inputs require a deployed address. Supply each wallet label once. For checks of all rules supply the union of the required wallet labels.
 
 The theorem has one `Nat` argument for each scalar source, and says for which values the rule holds.
 
@@ -337,7 +337,7 @@ theorem Proxy.owner_only (impl : ByteArray)
     OwnerOnly Proxy.code impl owner expected ↔ owner = expected := by
 ```
 
-A premise is a rule of `ethotype.toml` about the target or one of the code inputs. Its proof can come from your project or from somebody else: a wallet finds it through the [indexes](ipfs.md#proof-indexes) by the rule and by the bytes that it has read. So the theorem above holds for every implementation that is `Guarded`, also for a later one.
+A premise is a rule of `ethotype.toml` about the target or one of the code inputs. Its proof can come from your project or from somebody else: a wallet finds it in [the documents that it knows](ipfs.md#where-a-check-looks-for-proofs) by the rule and by the bytes that it has read. So the theorem above holds for every implementation that is `Guarded`, also for a later one.
 
 A premise on the first code input with its own `code:2` input needs the path `code:7/2` in the example above. Ethotype derives that mapping automatically. A delegate call using the original target's storage needs a path from the target.
 
@@ -349,6 +349,6 @@ From the full checkout, run `tools/test flow/author` with the [local demo depend
 
 ## Identity
 
-The CID of a rule is the CID of a small [DAG-CBOR block](format.md#rules) that links the model and the table of the rule. The label belongs to the catalog. Changing the label preserves the CID of the rule and changes those of the catalog and the root. Two rules that produce different expression tables have different CIDs, even if they are mathematically equivalent.
+The CID of a rule is the CID of a small [DAG-CBOR block](format.md#rules) that links the model and the table of the rule. The label belongs to the document. Changing the label preserves the CID of the rule and changes that of the document. Two rules that produce different expression tables have different CIDs, even if they are mathematically equivalent.
 
 For a real example, see [RightToExit.lean](../examples/wallet-rules/RightToExit.lean). The time limit is part of the predicate. The wallet applies every predicate to the deployed bytes in exactly the same way. See [the assumptions shared by all rules](assumptions.md).

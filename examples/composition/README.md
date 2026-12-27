@@ -54,7 +54,7 @@ Anvil changes the implementation slot directly for the test. The tiny proxy has 
 
 ## How to publish and check
 
-The demo performs these operations on separate nodes. The property author publishes the three rules. Each of the others has a project with these rules by their CIDs, one contract and one of the theorems above, and sets `ETHOTYPE_PUBLISH_INDEX` to their [index name](../../docs/ipfs.md#proof-indexes). The wallet sets `ETHOTYPE_INDEXES` to the comma-separated list of those names. The shell variables below stand for the CIDs and addresses from that run.
+The demo performs these operations on separate nodes. The property author publishes the three rules. Each of the others has a project with these rules by their CIDs, one contract and one of the theorems above, and publishes a [document](../../docs/catalogs.md) of their own. The wallet sets [`ETHOTYPE_INDEXES`](../../docs/ipfs.md#where-a-check-looks-for-proofs) to the comma-separated list of those documents. The shell variables below stand for the CIDs and addresses from that run.
 
 ```sh
 # Each publisher, in their own project
