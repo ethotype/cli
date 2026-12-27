@@ -28,7 +28,7 @@ Ethotype requests [raw IPFS blocks](https://docs.ipfs.tech/reference/http/gatewa
 
 Gateway operators can see your IP address and requested identifiers. Configure up to four comma-separated HTTPS origins with `ETHOTYPE_GATEWAYS` to replace the defaults, or `none` to [ask no gateway](#blocks-from-a-folder). Each origin must serve `/ipfs/<cid>?format=raw` directly. Ethotype keeps up to 64 MiB of downloaded blocks in `$XDG_CACHE_HOME/ethotype/blocks`, normally `~/.cache/ethotype/blocks`, and checks each one against its CID again before use. IPNS lookups are never stored. The folder shows which rules and proofs you looked at. You can delete it at any time, or set `ETHOTYPE_NO_CACHE=1` to disable reuse.
 
-For local or private data, set `IPFS_PATH` to the Kubo repository before running Ethotype. This setting and `LIBP2P_FORCE_PNET=1` disable all gateway requests, including fallback on a miss, and leave the block folder unused. Publishing always uses the node you configure this way.
+For local or private data, set `IPFS_PATH` to the Kubo repository before running Ethotype. This setting and `LIBP2P_FORCE_PNET=1` disable all gateway requests, including fallback on a miss, and leave the block folder unused. Publishing always uses the node you configure this way. Both settings are about IPFS alone. A check still asks [Ethereum services](install.md#online-checks) for the notices of `ethotype.eth`, unless you set `ETHOTYPE_NOTICES`.
 
 ## Blocks from a folder
 
@@ -43,7 +43,7 @@ Ethotype looks in this folder first for every block that it reads by a CID: a pr
 
 If the folder lacks a block, or the file under that name holds other bytes, Ethotype goes on as it does without the setting: to its downloaded blocks and then to the gateways, or to Kubo if `IPFS_PATH` is set. Kubo still looks up the IPNS name of a proof index. A setting that names no folder is an error, and never a reason to ask a gateway.
 
-A check also reads [notices about the model](notices.md) of its rule, by default from DNS. A service without a network names a [root](format.md#roots) by its CID, puts this block and the list of notices that it names into the same folder, and gets new ones when the publisher changes them. `ETHOTYPE_NOTICES=none` reads no list.
+A check also reads [notices about the model](notices.md) of its rule. By default one list comes from `ethotype.eth`, whose record is on Ethereum. A service without a network names a [root](format.md#roots) by its CID, puts this block and the list of notices that it names into the same folder, and gets new ones when the publisher changes them. `ETHOTYPE_NOTICES=none` reads no list.
 
 ```sh
 export ETHOTYPE_BLOCKS=/srv/blocks ETHOTYPE_GATEWAYS=none ETHOTYPE_NOTICES="$root"
@@ -301,7 +301,7 @@ The [private harness](../tests/integration/local.py) starts ordinary Kubo nodes.
 
 **PASS (0)** proves the selected property in its model, for this contract and these inputs. **FAIL (1)** proves its negation. **UNKNOWN (2)** means the check could not establish either result. Missing, invalid or unavailable evidence must never count as approval. A [one-way proof](#two-kinds-of-proof-for-a-rule-with-inputs) can prove PASS and never FAIL. For inputs that it does not cover, the answer is UNKNOWN.
 
-A proof says nothing about whether the model is right. The domain of the rule and `winterlock.app` can publish a [notice](notices.md) that a model is wrong, or that it describes a chain only before some time. A check that reads such a notice answers UNKNOWN in place of PASS or FAIL, and names the notice. A notice never turns anything into PASS or FAIL.
+A proof says nothing about whether the model is right. The domain of the rule and `ethotype.eth` can publish a [notice](notices.md) that a model is wrong, or that it describes a chain only before some time. A check that reads such a notice answers UNKNOWN in place of PASS or FAIL, and names the notice. A notice never turns anything into PASS or FAIL.
 
 The wallet trusts its installed [Lean toolchain](assumptions.md#versions-of-lean), [proof checker](../lean/Verify.lean), the rule with its model and the Ethereum RPC endpoint. The checker requires an exact match to the expected property encoding and checks the installed toolchain file against a recorded hash. The kernel checks the proof against the exact statement the wallet builds from the runtime and policy. No downloaded Lean source runs. Providers can withhold evidence or delay discovery. A block number alone does not establish finality or authenticate chain data.
 

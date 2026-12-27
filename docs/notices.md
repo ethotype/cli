@@ -80,18 +80,20 @@ The line of a verdict that stands against a notice ends with `accepted_model=`, 
 
 | The rule is named as | Lists that count |
 |---|---|
-| `DOMAIN/NAME`, or `DOMAIN` for all of its rules | The list of that domain and the list of `winterlock.app`. |
-| `ROOT_CID/NAME`, or `ROOT_CID` for all of its rules | The list in that root and the list of `winterlock.app`. |
-| A name in `ethotype.toml` that `ethotype add`, `init` or `prove` saved from a domain or a root, so its entry has a `source` | The list of that domain or root and the list of `winterlock.app`, also in a project with contracts and rules of its own. |
-| A property CID, a fetched copy, or a rule of your own project | The list of `winterlock.app`. |
+| `DOMAIN/NAME`, or `DOMAIN` for all of its rules | The list of that domain and the list of `ethotype.eth`. For a rule from `winterlock.app` these are the lists of `winterlock.app` and `ethotype.eth`. |
+| `ROOT_CID/NAME`, or `ROOT_CID` for all of its rules | The list in that root and the list of `ethotype.eth`. |
+| A name in `ethotype.toml` that `ethotype add`, `init` or `prove` saved from a domain or a root, so its entry has a `source` | The list of that domain or root and the list of `ethotype.eth`, also in a project with contracts and rules of its own. |
+| A property CID, a fetched copy, or a rule of your own project | The list of `ethotype.eth`. |
 
 **A root with a CID never changes, and neither do its notices.** If the publisher warns about the model later, a rule that you read or saved by the CID of a root never hears of it. `add`, `init` and `prove` say so. Use DOMAIN/NAME if the publisher has a domain.
 
-`ethotype check --local` gives a rule that the folder saved under several names one answer, so the lists of all domains and roots that it was saved from count for it. One command asks up to 16 of them and `winterlock.app`. If a folder names more, it says which list it has not read, and the next command asks for that one.
+`ethotype check --local` gives a rule that the folder saved under several names one answer, so the lists of all domains and roots that it was saved from count for it. One command asks up to 16 of them and `ethotype.eth`. If a folder names more, it says which list it has not read, and the next command asks for that one.
 
 A domain has [one record](catalogs.md#name-the-root-in-your-domain), and it names the root that has its rules, its notices and its proofs. A root that can be read and names no list says that this publisher has no notices. Then there is nothing to warn about.
 
-Only a DNS answer with a valid DNSSEC signature counts here. Ethotype never reads a list by an unsigned answer, also not with a warning. For ENS the Ethereum service is trusted for the answer, as it is for the rules. `winterlock.app` is the one source that comes with the program. Its list is published like every other one, and nothing else about notices is built in.
+`ethotype.eth` is the one source that comes with the program. It is the home of the protocol and publishes notices only, no rules and no proofs. Its list is published like every other one, and nothing else about notices is built in. **It always has a list, which can be empty.** So an empty record, a name without a resolver or a root without a list is no answer there, but a lookup that failed. The last list keeps counting. This also holds if you name `ethotype.eth` in `ETHOTYPE_NOTICES`.
+
+Only a DNS answer with a valid DNSSEC signature counts here. Ethotype never reads a list by an unsigned answer, also not with a warning. ENS has no signatures that a wallet could check without a node of its own. So [two public Ethereum services](install.md#online-checks) have to give the same answer, also that there is no record. If you have set your own service, Ethotype asks only that one and trusts it.
 
 `ETHOTYPE_NOTICES` replaces all of these sources, for every rule:
 
@@ -102,7 +104,7 @@ export ETHOTYPE_NOTICES=none                   # read no list
 
 A value that is neither is an error, and the check answers UNKNOWN. A service on a machine without a network gets the root and its list as blocks in the [folder of `ETHOTYPE_BLOCKS`](ipfs.md#blocks-from-a-folder) and names the CID of the root in `ETHOTYPE_NOTICES`. Somebody has to bring it new ones when there are any.
 
-Ethotype downloads a whole list and looks for the model on your machine. So a resolver sees the name `_dnslink.etho.<domain>.`, and a gateway sees the CIDs of the root and the list. Neither learns which rule or model you check. Your own resolver is asked first. If it gives no signed answer, or none after one second, Ethotype asks 1.1.1.1 too, which then sees the name. With `IPFS_PATH` or `ETHOTYPE_DNS_SERVER` set, 1.1.1.1 is never asked. With `IPFS_PATH` set, the blocks also come through your own node.
+Ethotype downloads a whole list and looks for the model on your machine. So a resolver sees the name `_dnslink.etho.<domain>.`, the Ethereum services see that your address asks for `ethotype.eth` or another name in ENS, and a gateway sees the CIDs of the root and the list. None of them learns from this which rule or model you check. Your own resolver is asked first. If it gives no signed answer, or none after one second, Ethotype asks 1.1.1.1 too, which then sees the name. With `IPFS_PATH` or `ETHOTYPE_DNS_SERVER` set, 1.1.1.1 is never asked. With `IPFS_PATH` set, the blocks also come through your own node. The Ethereum services are asked all the same, because no node of IPFS knows the record. To ask no public one, set `ENS_RPC_URL`, or `ETH_RPC_URL` if that is mainnet.
 
 ## How old a list can be
 
@@ -116,7 +118,7 @@ A check must not get slow or fail because of a list. So Ethotype keeps the last 
 - If the clock of the machine was set back after a copy was read, nobody knows how old the copy is. It keeps counting. Ethotype asks at once, and if that fails, the check says that the copy is of unknown age until the domain answers.
 
 ```
-The list of notices of winterlock.app could not be read. No validated DNS response for _dnslink.etho.winterlock.app. The copy in use is 8 days old, so a notice about a model can go unseen.
+The list of notices of ethotype.eth could not be read. No public Ethereum service gave the text record eth.ethotype of ethotype.eth. Set ENS_RPC_URL to use your own. The copy in use is 8 days old, so a notice about a model can go unseen.
 ```
 
 The time of a copy is the time at which the domain named the list. Commands can run side by side, and one can come to its answer late. It then uses what another one has read after that, and never puts an older list back.
@@ -126,10 +128,12 @@ A list from a root that is named by its CID is read each time and has no copy. T
 This has a price, and you should know it:
 
 - **A new notice reaches a machine up to a day late.**
-- **Whoever can block the lookup can hide a new notice.** That is somebody who controls your network, your resolver or the gateways. For a week after the last read nothing shows this. After that every check says that the list could not be read, for as long as the lookup is blocked, and still gives its verdict. A script that does not read stderr or `unread_notice_lists` never notices.
+- **Whoever can block the lookup can hide a new notice.** That is somebody who controls your network, your resolver or the gateways. For a name in ENS one of the two Ethereum services is enough, with an answer that differs. For a week after the last read nothing shows this. After that every check says that the list could not be read, for as long as the lookup is blocked, and still gives its verdict. A script that does not read stderr or `unread_notice_lists` never notices.
 - **Whoever can answer DNS in place of the domain can repeat an old signed answer.** It names the old root, and the machine takes that for a fresh read. So a new notice stays hidden without a sign until the old signature expires. The zone decides when that is, often after days or weeks. Then the week above begins.
-- Nobody can add a notice without the signature of the domain. A notice that your machine has read keeps counting while the list cannot be read, however long.
-- An answer "no such record" counts only with a proof. For DNS that is a DNSSEC signature, and only BIND `delv` can check one here, because the validator that is part of Ethotype verifies records and not their absence. For ENS it is an empty text record from the Ethereum service. Without a proof the lookup has failed, and the check says so like in every other case. So nobody can hide a list by saying that there is none.
+- **Two Ethereum services that lie in the same way can replace the list of `ethotype.eth`**, or of another name in ENS. They can name an old root, which hides a new notice for as long as they do. They can also name a root of their own, with notices that nobody has published, or without one that your machine has read before.
+- **Whoever controls the name `ethotype.eth` can turn a PASS into UNKNOWN for everybody**, with a notice against the model, and can take a notice back. He can never turn anything into a PASS or a FAIL this way, and neither can those services. You can [accept the model](#accept-a-model-in-spite-of-a-notice) or name other sources.
+- Nobody can add a notice for a domain in DNS without its signature. A notice that your machine has read keeps counting while the list cannot be read, however long.
+- An answer "no such record" counts only with a proof. For DNS that is a DNSSEC signature, and only BIND `delv` can check one here, because the validator that is part of Ethotype verifies records and not their absence. For ENS it is an empty text record from two Ethereum services or from your own, and for `ethotype.eth` nothing counts as one. Without a proof the lookup has failed, and the check says so like in every other case. So nobody can hide a list by saying that there is none.
 - Whoever can write into the folder of copies can hide notices. Ethotype uses the folder only if it and the folders above it are yours and nobody else can write to them. With `ETHOTYPE_NO_CACHE=1` there are no copies and every check asks.
 
 If a verdict must not stand on an old list, treat a result with `unread_notice_lists` as UNKNOWN in your own code.
@@ -183,7 +187,7 @@ The reason is the publisher's word. Nobody verifies it, and Ethotype prints it o
 
 ## Run it locally
 
-The unit tests try every state of both sources with every verdict and compare each answer with the same check without notices. The [black-box test](../tests/lean/test-notices) checks real proofs with lists from a folder of blocks. The [private flow](../tests/integration/notices_flow.py) uses fixture DNS responses, real isolated Kubo nodes, Anvil and Lean.
+The unit tests try every state of both sources with every verdict and compare each answer with the same check without notices. The [black-box test](../tests/lean/test-notices) checks real proofs with lists from a folder of blocks. The [private flow](../tests/integration/notices_flow.py) uses fixture answers for DNS and ENS, real isolated Kubo nodes, Anvil and Lean.
 
 ```sh
 cargo test notice

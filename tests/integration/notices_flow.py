@@ -1,7 +1,7 @@
-"""Private test of notices about models. DNS responses are fixtures. IPFS, EVM and Lean are real.
+"""Private test of notices about models. The answers of DNS and ENS are fixtures. IPFS, EVM and Lean are real.
 
 A domain publishes a rule, and later a list of notices in the same root. A wallet that checks a contract by that rule
-reads the list of the domain and the list of winterlock.app, which here is a fixture like every other name. A notice
+reads the list of the domain and the list of ethotype.eth, which here is a fixture like every other name. A notice
 turns a verdict into UNKNOWN from the time that it names, the wallet keeps a copy of each list for a day, and nobody who
 answers without a signature can add a notice or take one away. Whoever publishes rules for the domain after that keeps
 its notices, and publishes nothing if he cannot read them.
@@ -16,18 +16,35 @@ from chain import rpc
 from e2e import prove_exits, publish_rule
 from flow import PUBLISHER, cli, expect_proof, fetch, runtime_digest, scenario
 from names import Names, record
+from services import DOWN, SILENT, answer, ethereum, named
 
-DOMAIN, DEFAULT = "example.org", "winterlock.app"
+DOMAIN, DEFAULT = "example.org", "ethotype.eth"
 DAY = 86400
 
 
 class Lab:
-    def __init__(self, lab):
+    def __init__(self, lab, records, heard, url):
+        """records and heard are those of the Ethereum service at this URL, which knows the default."""
         self.lab, self.names = lab, Names(lab.work, lab.community, lab.developer, lab.client)
-        self.answer, self.asked = self.names.answer, self.names.asked
+        self.records, self.heard = records, heard
+        for env in (lab.community, lab.developer, lab.client):
+            env["ENS_RPC_URL"] = url
         # The wallet reads notices the way every user does: from the domain of the rule and the default.
         del lab.client["ETHOTYPE_NOTICES"]
         self.copies = Path(lab.client["HOME"]) / ".cache/ethotype/notices"
+
+    def answer(self, name, text=None):
+        """Let a name say this, or be unreachable. The words are those of the resolver. ENS has no signatures."""
+        if name != DEFAULT:
+            return self.names.answer(name, text)
+        words = {None: DOWN, "silent": SILENT, "": answer(b"")}
+        self.records[name] = words[text] if text in words else named(text.split()[1])
+
+    def asked(self):
+        """The records that DNS and ENS were asked for since the last call."""
+        names = self.names.asked() + [name for name in self.heard if name != "eth_chainId"]
+        self.heard.clear()
+        return names
 
     def wallet(self, *args, status=0, cwd=None, **settings):
         """Run the wallet. Returns stdout and stderr."""
@@ -66,11 +83,12 @@ def unread(err):
 
 
 def run_flow():
-    with scenario() as flow:
+    records, heard = {}, []
+    with scenario() as flow, ethereum(records, note=heard.append) as url:
         if "--accept-model" not in cli(flow.client, flow.reader, "help", "check"):
             print("SKIPPED The wallet of this run is a version without notices.")
             return
-        lab = Lab(flow)
+        lab = Lab(flow, records, heard, url)
         addr, runtime = flow.addresses["DelayedExit"], flow.build / "DelayedExit.hex"
         lab.answer(DOMAIN, "")
         prop, first = publish_rule(flow.community, "48", domain=DOMAIN)
@@ -92,7 +110,7 @@ def run_flow():
         assert f"The list of notices of {DEFAULT} could not be read." in err, err
         # One lookup is for the rule and one for the notices. Where nobody answers, the wallet may ask again.
         asked = lab.asked()
-        assert set(asked) == {record(DOMAIN), record(DEFAULT)} and asked.count(record(DOMAIN)) == 2, asked
+        assert set(asked) == {record(DOMAIN), DEFAULT} and asked.count(record(DOMAIN)) == 2, asked
         print(f"A check without any list took {time.monotonic() - started:.1f}s and said so.")
         # A lookup that failed is not tried again for an hour, so the next check does not wait for it.
         out, err = lab.wallet("check", ref, addr)
@@ -100,15 +118,26 @@ def run_flow():
         assert len(unread(err)) == 1 and "is tried again after an hour" in err, err
         assert lab.asked() == [record(DOMAIN)]
 
-        # A signed answer says that the other domain has no root. Then there is nothing to say about that one either. What
-        # the first domain has said counts for a day, so one lookup is only for the rule.
+        # The default always has a list. An empty record is no answer there, and neither is a root without notices.
+        for said in ("", f"signed {first}"):
+            lab.answer(DEFAULT, said)
+            lab.later(3600)
+            out, err = lab.wallet("check", ref, addr)
+            passes(out)
+            assert len(unread(err)) == 1 and f"but {DEFAULT} always has one. There is no earlier copy" in err, err
+        # A list without notices is an answer, and then there is nothing to say. What the first domain has said counts for
+        # a day, so one lookup is only for the rule.
         lab.answer(DEFAULT, "")
+        none, err = lab.publish("notices = []\n", DEFAULT)
+        assert f"The first root of {DEFAULT}: notices new." in err and set(lab.root(none)) == {"format", "notices"}, err
+        lab.answer(DEFAULT, f"signed {none}")
+        lab.asked()
         lab.later(3600)
         out, err = lab.wallet("check", ref, addr)
         passes(out)
         assert not unread(err) and "otice" not in err, err
         asked = sorted(lab.asked())
-        assert asked == [record(DOMAIN), record(DEFAULT)], asked
+        assert asked == [record(DOMAIN), DEFAULT], asked
 
         # The domain says that its model describes this chain only before a time that is still to come.
         shown, _ = lab.wallet("show", ref)
@@ -147,7 +176,7 @@ def run_flow():
         about = f"{DOMAIN}: The model describes chain {chain} only before {date}. The next fork changes the EVM."
         assert f"Notice from {about} It does not speak against this check." in err.splitlines(), err
         asked = sorted(lab.asked())
-        assert asked == [record(DOMAIN), record(DOMAIN), record(DEFAULT)], asked
+        assert asked == [record(DOMAIN), record(DOMAIN), DEFAULT], asked
         shown, _ = lab.wallet("show", ref)
         assert f"Definitions  {model}\nNotice       {about}\nNotice       {DOMAIN}: " in shown, shown
 
@@ -217,7 +246,7 @@ def run_flow():
         # The default source finds the model wrong. That counts for every way to name the rule, and for a file.
         wrong = f'[[notices]]\nmodel = "{model}"\nkind = "wrong"\nreason = "A storage write is missing."\n'
         found, err = lab.publish(wrong, DEFAULT)
-        assert f"The first root of {DEFAULT}: notices new." in err and set(lab.root(found)) == {"format", "notices"}, err
+        assert f"Compared with {none}, the present root of {DEFAULT}: notices replaced." in err, err
         lab.answer(DEFAULT, f"signed {found}")
         lab.later(DAY)
         for args in ((prop, addr), (ref, addr), (prop, str(runtime))):
@@ -226,8 +255,8 @@ def run_flow():
         out, _ = lab.wallet("check", prop, addr, "--accept-model", model)
         passes(out.rsplit(" ", 1)[0])
 
-        # Now nobody can be reached, or the resolver never answers, or somebody names a root without notices and has no
-        # signature. The copies of the wallet keep counting for the rule that it has saved.
+        # Now nobody can be reached, or nobody ever answers, or somebody names a root without notices: for the domain
+        # without a signature, and for the default. The copies of the wallet keep counting for the rule that it has saved.
         empty, _ = lab.publish("notices = []\n")
 
         def saved(*options, status):
@@ -246,9 +275,9 @@ def run_flow():
         lab.later(2 * DAY)
         out, err = saved(status=2)
         assert len(unread(err)) == 2 and all("The copy in use is 8 days old" in line for line in unread(err)), err
-        assert "is not signed and may be forged" in err, err
+        assert "is not signed and may be forged" in err and f"but {DEFAULT} always has one" in err, err
         answer = json.loads(saved("--json", status=2)[0])
-        assert sorted(entry["source"] for entry in answer["unread_notice_lists"]) == [DOMAIN, DEFAULT], answer
+        assert {entry["source"] for entry in answer["unread_notice_lists"]} == {DOMAIN, DEFAULT}, answer
         assert all(entry["copy_age"] >= 8 * DAY for entry in answer["unread_notice_lists"]), answer
         # The clock was ahead when the lists were read, and somebody has set it right. The copies keep counting, and
         # the wallet asks at once, because it does not know how old they are.
@@ -257,11 +286,11 @@ def run_flow():
         out, err = saved(status=2)
         assert f"{DEFAULT}: The model is known to be wrong." in out and f"{about} This block" in out, out
         assert len(unread(err)) == 2 and all("of unknown age" in line for line in unread(err)), err
-        assert {record(DOMAIN), record(DEFAULT)} <= set(lab.asked())
+        assert {record(DOMAIN), DEFAULT} <= set(lab.asked())
 
-        # Both publishers withdraw their notices with a signature. A day later at most, the verdict is back.
+        # Both publishers withdraw their notices. A day later at most, the verdict is back.
         lab.answer(DOMAIN, f"signed {empty}")
-        lab.answer(DEFAULT, "")
+        lab.answer(DEFAULT, f"signed {none}")
         lab.later(3600)
         out, err = lab.wallet("check", ref, addr)
         passes(out)

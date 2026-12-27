@@ -35,7 +35,7 @@ For a contract that is not on a chain, give a file with its runtime bytecode as 
 
 If the command line is wrong, nothing is checked. A check of a file that does not exist, for example, says so and ends with 64. Only 0 means that the rule holds.
 
-A PASS covers that rule, for those bytes, in the rule's own model of the EVM. If the publisher of the rule or winterlock.app says that this model is wrong, or that the chain has moved past it, the answer is UNKNOWN. [What you still have to trust](docs/assumptions.md)
+A PASS covers that rule, for those bytes, in the rule's own model of the EVM. If the publisher of the rule or `ethotype.eth` says that this model is wrong, or that the chain has moved past it, the answer is UNKNOWN. [What you still have to trust](docs/assumptions.md)
 
 ## Prove your own contract
 

@@ -96,7 +96,7 @@ Use ethotype help publish catalog for a nested command.
         "Notice",
         "What a publisher says against a model: that it is wrong, or that it describes a chain only \
          before some time. Lean checks proofs and nothing checks a model, and a published model cannot \
-         be corrected. The publisher of a rule and winterlock.app can each publish a list of notices. \
+         be corrected. The publisher of a rule and ethotype.eth can each publish a list of notices. \
          ethotype check answers UNKNOWN where a notice speaks against the model of its rule, and \
          --accept-model lets the verdict stand. A notice never makes a PASS or a FAIL.",
     );
@@ -195,9 +195,9 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
         "ETHOTYPE_NOTICES",
         "Comma-separated list of up to 8 domains or CIDs of roots whose notices about models count. A check \
          reads these and no others. Without it, a check reads the notices of the domain or the root that the \
-         rule was read through or saved from, and those of winterlock.app. The record of a domain, \
-         _dnslink.etho.DOMAIN in DNS, needs DNSSEC for that. Set to none to read no list. A root that is named by its \
-         CID can be a block in the folder of ETHOTYPE_BLOCKS.",
+         rule was read through or saved from, and those of ethotype.eth, whose record is on Ethereum. The record of \
+         a domain, _dnslink.etho.DOMAIN in DNS, needs DNSSEC for that. Set to none to read no list. A root that \
+         is named by its CID can be a block in the folder of ETHOTYPE_BLOCKS.",
     );
     page.paragraph(
         "ETHOTYPE_PUBLISH_INDEX",
@@ -223,7 +223,7 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
     );
     page.paragraph(
         "ENS_RPC_URL",
-        "Ethereum mainnet RPC endpoint for the text records of ENS names. \
+        "Ethereum mainnet RPC endpoint for the text records of ENS names, also for the notices of ethotype.eth. \
          Defaults to ETH_RPC_URL if that is mainnet. Without either, Ethotype asks two of the public services at the \
          same time, and only what both say counts. The next one takes the place of one that fails or is silent for a \
          second.",

@@ -261,7 +261,8 @@ def trial(image=None):
         home = Path(temp).resolve() / "home"
         (home / "work").mkdir(parents=True)
         env = {k: v for k, v in os.environ.items() if k in ("PATH", "ELAN_HOME", "XDG_DATA_HOME", "TERM", "LANG", "TMPDIR")}
-        env.update(HOME=str(home), npm_config_prefix=str(home / "npm"), npm_config_cache=str(home / "npm-cache"))
+        # A trial reads real rules and proofs. Whether a list of notices can be read does not matter to it.
+        env.update(HOME=str(home), ETHOTYPE_NOTICES="none", npm_config_prefix=str(home / "npm"), npm_config_cache=str(home / "npm-cache"))
         env["PATH"] = f"{home / 'npm/bin'}{os.pathsep}{env['PATH']}"
         inside = []
         if image:

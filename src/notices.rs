@@ -46,8 +46,9 @@ const REASON: usize = 160;
 const KIND: usize = 32;
 /// 9999-12-31T23:59:59Z. A later time has no date that every reader writes alike.
 const LAST_TIME: u64 = 253_402_300_799;
-/// The one source that comes with the program. Its root is published like every other one.
-pub const DEFAULT: &str = "winterlock.app";
+/// The one source that comes with the program. Its root is published like every other one. It always names a list, so an
+/// answer that there is none is no answer: whoever could give it would hide every notice from everybody.
+pub const DEFAULT: &str = "ethotype.eth";
 /// The value of ETHOTYPE_NOTICES that lets a command read no list at all.
 const NONE: &str = "none";
 const MAX_SOURCES: usize = 8;
@@ -290,6 +291,10 @@ impl Source {
     fn new(name: &str) -> Self {
         if valid(name, Codec::Raw) { Self::Cid(name.into()) } else { Self::Domain(name.into()) }
     }
+
+    fn is_default(&self) -> bool {
+        matches!(self, Self::Domain(name) if name == DEFAULT)
+    }
 }
 
 impl fmt::Display for Source {
@@ -478,7 +483,9 @@ fn load(domain: &str, now: u64) -> Option<Kept> {
     if !sys::regular(&path) {
         return None;
     }
-    Kept::parse(&sys::read_limited(&path, 4 * LIMIT).ok()??, now)
+    // Version 0.2 can have kept that the default has no list, when that name was like every other.
+    let known = |kept: &Kept| domain != DEFAULT || kept.read.as_ref().is_none_or(|read| read.list.is_some());
+    Kept::parse(&sys::read_limited(&path, 4 * LIMIT).ok()??, now).filter(known)
 }
 
 /// A cache that cannot be written must not break a check.
@@ -538,6 +545,9 @@ fn settle(source: &Source, kept: &mut Kept, answer: Answer, now: u64) -> Got {
     let at = answer.at.min(now);
     let read = answer.said.and_then(|said| match said {
         Published::List(raw) => decode(&raw).map(Some),
+        Published::Nothing if source.is_default() => {
+            Err(invalid!("The answer says that there is none, but {DEFAULT} always has one"))
+        }
         Published::Nothing => Ok(None),
     });
     kept.asked = kept.asked.max(Some(at));
@@ -661,7 +671,7 @@ impl<'a> Watch<'a> {
         let now = world.now();
         let (mut asked, mut got, mut others) = (vec![], vec![], 0);
         for source in sources(chosen.clone(), from) {
-            let default = source == Source::Domain(DEFAULT.into());
+            let default = source.is_default();
             let copy = match &source {
                 Source::Domain(domain) => load(domain, now).unwrap_or_default(),
                 Source::Cid(_) => Kept::default(),
@@ -1338,7 +1348,7 @@ mod tests {
             lines,
             [
                 "Notice       example.org: The model is known to be wrong. SSTORE refunds are wrong.",
-                "Notice       winterlock.app: The model describes chain 1 only before 1970-01-01T00:00:05Z. \
+                "Notice       ethotype.eth: The model describes chain 1 only before 1970-01-01T00:00:05Z. \
                  Amsterdam changes the EVM.",
             ]
         );
@@ -1370,7 +1380,7 @@ mod tests {
 
     #[test]
     fn a_copy_serves_for_a_day_and_warns_after_a_week() {
-        let (mut world, _folder) = world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, None)]);
+        let (mut world, _folder) = world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, Some(&List::default()))]);
         assert_eq!(shown(&world, Some(ORG)).2, 2);
         // For a day nobody is asked, whatever happens to the network.
         let online = std::mem::take(&mut world.lists);
@@ -1397,7 +1407,7 @@ mod tests {
             err,
             "The list of notices of example.org could not be read. offline. The copy in use is 7 days old, so a \
              notice about a model can go unseen.\n\
-             The list of notices of winterlock.app could not be read. offline. The copy in use is 7 days old, so a \
+             The list of notices of ethotype.eth could not be read. offline. The copy in use is 7 days old, so a \
              notice about a model can go unseen.\n"
         );
         // Between two tries the user reads the same.
@@ -1422,7 +1432,7 @@ mod tests {
             err,
             "The list of notices of example.org could not be read. offline. There is no earlier copy, so a notice \
              about a model can go unseen.\n\
-             The list of notices of winterlock.app could not be read. offline. There is no earlier copy, so a notice \
+             The list of notices of ethotype.eth could not be read. offline. There is no earlier copy, so a notice \
              about a model can go unseen.\n"
         );
         // A block that is no list, or that nobody has, is the same.
@@ -1445,7 +1455,7 @@ mod tests {
     #[test]
     fn nobody_can_take_a_list_away_without_proof() {
         // Without a signature anybody on the way can say that a domain has no record.
-        let (mut world, _folder) = world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, None)]);
+        let (mut world, _folder) = world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, Some(&List::default()))]);
         assert_eq!(shown(&world, Some(ORG)).0.len(), 1);
         world.lists.clear();
         world.unproved = vec![ORG.into(), DEFAULT.into(), "other.org".into(), "third.org".into()];
@@ -1456,7 +1466,7 @@ mod tests {
         let (lines, err, _) = shown(&world, Some(ORG));
         assert_eq!(lines.len(), 1);
         assert!(err.contains("example.org could not be read. No record was found, and nothing proves that"), "{err}");
-        assert!(err.contains("winterlock.app could not be read. No record was found") && err.lines().count() == 2);
+        assert!(err.contains("ethotype.eth could not be read. No record was found") && err.lines().count() == 2);
         // Nor is it an answer about a domain that this machine has never read, or that the user names.
         for (domain, setting) in [("other.org", None), ("third.org", Some("third.org"))] {
             world.notices = setting.map(String::from);
@@ -1492,7 +1502,7 @@ mod tests {
 
     #[test]
     fn a_slow_source_does_not_hold_up_a_command() {
-        let (mut world, _folder) = world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, None)]);
+        let (mut world, _folder) = world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, Some(&List::default()))]);
         world.silent = vec![ORG.into()];
         let started = Instant::now();
         let watch = Watch::start(&world, &[ORG], vec![]).unwrap();
@@ -1510,20 +1520,20 @@ mod tests {
         assert_eq!(shown(&world, Some(ORG)), (shown(&world, Some(ORG)).0, String::new(), 0));
         assert_eq!(shown(&world, Some(ORG)).0.len(), 1);
         // Without a late answer the next command does not wait again within the hour.
-        let (mut world, _folder) = self::world(&[(DEFAULT, None)]);
+        let (mut world, _folder) = self::world(&[(DEFAULT, Some(&List::default()))]);
         world.silent = vec![ORG.into()];
         assert_eq!(shown(&world, Some(ORG)).2, 2);
         let (_, err, asked) = shown(&world, Some(ORG));
         assert!(asked == 0 && err.contains("The lookup failed 0 minutes ago"), "{err}");
         // A lookup that no result needed is not waited for at all, and what it found is kept.
-        let (world, _folder) = self::world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, None)]);
+        let (world, _folder) = self::world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, Some(&List::default()))]);
         drop(Watch::start(&world, &[ORG], vec![]).unwrap());
         assert_eq!((world.called("notices"), shown(&world, Some(ORG)).2), (2, 0));
     }
 
     #[test]
     fn a_late_list_counts_for_the_rules_that_follow() {
-        let (mut world, _folder) = world(&[(DEFAULT, None)]);
+        let (mut world, _folder) = world(&[(DEFAULT, Some(&List::default()))]);
         world.silent = vec![ORG.into()];
         let watch = Watch::start(&world, &[ORG], vec![]).unwrap();
         let lines = || watch.scope(&[ORG]).lines(&rule()).unwrap().len();
@@ -1535,7 +1545,7 @@ mod tests {
 
     #[test]
     fn a_clock_that_was_set_back_takes_no_notice_away() {
-        let (mut world, _folder) = world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, None)]);
+        let (mut world, _folder) = world(&[(ORG, Some(&list(&[wrong()]))), (DEFAULT, Some(&List::default()))]);
         assert_eq!(shown(&world, Some(ORG)).0.len(), 1);
         let online = std::mem::take(&mut world.lists);
         world.clock.set(1_000_000 - 3 * DAY);
@@ -1567,13 +1577,14 @@ mod tests {
         let mut other = Fake { notices: None, ..Fake::default() };
         other.clock.set(world.clock.get());
         let key = other.block(&list.raw(), Codec::Raw);
-        other.lists = BTreeMap::from([(ORG.into(), Some(key)), (DEFAULT.into(), None)]);
+        let empty = other.block(&List::default().raw(), Codec::Raw);
+        other.lists = BTreeMap::from([(ORG.into(), Some(key)), (DEFAULT.into(), Some(empty))]);
         other
     }
 
     #[test]
     fn an_answer_that_waited_does_not_replace_a_later_one() {
-        let (world, _folder) = world(&[(ORG, Some(&List::default())), (DEFAULT, None)]);
+        let (world, _folder) = world(&[(ORG, Some(&List::default())), (DEFAULT, Some(&List::default()))]);
         // The answer comes at once, but this command works for minutes before it needs the list.
         let slow = Watch::start(&world, &[ORG], vec![]).unwrap();
         // It does not even need this one.
@@ -1596,7 +1607,7 @@ mod tests {
 
     #[test]
     fn two_commands_do_not_write_a_copy_at_once() {
-        let (world, _folder) = world(&[(ORG, Some(&List::default())), (DEFAULT, None)]);
+        let (world, _folder) = world(&[(ORG, Some(&List::default())), (DEFAULT, Some(&List::default()))]);
         let watch = Watch::start(&world, &[ORG], vec![]).unwrap();
         // Another command is about to write the copy that it has read a moment after this one.
         let turn = turn().unwrap();
@@ -1623,7 +1634,7 @@ mod tests {
 
     #[test]
     fn a_slow_network_gets_more_time_at_the_next_try() {
-        let (mut world, _folder) = world(&[(DEFAULT, None)]);
+        let (mut world, _folder) = world(&[(DEFAULT, Some(&List::default()))]);
         world.silent = vec![ORG.into()];
         let waited = |world: &Fake| {
             let (_, err, asked) = shown(world, Some(ORG));
@@ -1654,7 +1665,7 @@ mod tests {
     /// A root without notices is an answer like a list, and so is the proof that there is no root.
     #[test]
     fn a_domain_without_notices_is_no_reason_for_a_warning() {
-        let (mut world, _folder) = world(&[(ORG, None), (DEFAULT, None)]);
+        let (mut world, _folder) = world(&[(ORG, None), (DEFAULT, Some(&List::default()))]);
         world.absent = vec!["other.org".into()];
         for (domain, notices) in [(ORG, None), ("other.org", None), ("other.org", Some("other.org"))] {
             world.notices = notices.map(String::from);
@@ -1671,6 +1682,59 @@ mod tests {
         assert!(
             shown(&world, Some(ORG)).1.contains("example.org could not be read. offline. The copy in use is 7 days")
         );
+    }
+
+    /// Whoever can say that the default has no list could hide its notices from everybody, so nobody can.
+    #[test]
+    fn the_default_always_has_a_list() {
+        for setting in [None, Some(DEFAULT)] {
+            for record in [false, true] {
+                let (mut world, _folder) = world(&[]);
+                let gone = |world: &mut Fake| {
+                    if record {
+                        // A root without notices.
+                        world.lists.insert(DEFAULT.into(), None);
+                    } else {
+                        // An empty record, or a name without a resolver.
+                        world.lists.clear();
+                        world.absent = vec![DEFAULT.into()];
+                    }
+                };
+                world.notices = setting.map(String::from);
+                gone(&mut world);
+                let said = |copy: &str| {
+                    format!(
+                        "The list of notices of ethotype.eth could not be read. The answer says that there is none, but \
+                         ethotype.eth always has one. {copy}, so a notice about a model can go unseen.\n"
+                    )
+                };
+                assert_eq!(shown(&world, None), (vec![], said("There is no earlier copy"), 1));
+                // It is a lookup that failed, so it is not tried again for an hour.
+                let (_, err, asked) = shown(&world, None);
+                assert!(asked == 0 && err.contains("The lookup failed 0 minutes ago"), "{err}");
+                // A list without notices is an answer. So is one with a notice, and that one keeps counting.
+                for (list, lines) in [(List::default(), 0), (list(&[wrong()]), 1)] {
+                    let key = world.block(&list.raw(), Codec::Raw);
+                    world.lists.insert(DEFAULT.into(), Some(key));
+                    world.absent.clear();
+                    later(&world, FRESH);
+                    let (shown, err, asked) = shown(&world, None);
+                    assert_eq!((shown.len(), err.as_str(), asked), (lines, "", 1));
+                }
+                gone(&mut world);
+                later(&world, FRESH);
+                let (lines, err, asked) = shown(&world, None);
+                assert_eq!((lines.len(), err.as_str(), asked), (1, "", 1));
+                later(&world, OLD);
+                let (lines, err, asked) = shown(&world, None);
+                assert_eq!((lines.len(), err, asked), (1, said("The copy in use is 8 days old"), 1));
+            }
+        }
+        // An earlier version can have kept that there is none.
+        let (world, _folder) = world(&[(DEFAULT, Some(&list(&[wrong()])))]);
+        store(DEFAULT, &copy(999_999, 999_999, None));
+        let (lines, err, asked) = shown(&world, None);
+        assert_eq!((lines.len(), err.as_str(), asked), (1, "", 1));
     }
 
     #[test]
@@ -1690,7 +1754,7 @@ mod tests {
     fn a_failed_lookup_keeps_what_another_command_read_meanwhile() {
         // Checks can run side by side. The one that reaches nobody must not hide what another one has read.
         for silent in [false, true] {
-            let (mut world, _folder) = world(&[(ORG, Some(&List::default())), (DEFAULT, None)]);
+            let (mut world, _folder) = world(&[(ORG, Some(&List::default())), (DEFAULT, Some(&List::default()))]);
             assert_eq!(shown(&world, Some(ORG)), (vec![], String::new(), 2));
             later(&world, FRESH);
             world.lists.clear();
@@ -1711,7 +1775,7 @@ mod tests {
 
     #[test]
     fn many_domains_are_not_all_asked() {
-        let (mut world, _folder) = world(&[(DEFAULT, None)]);
+        let (mut world, _folder) = world(&[(DEFAULT, Some(&List::default()))]);
         let names: Vec<_> = (0..MAX_DOMAINS + 2).map(|at| format!("a{at:02}.org")).collect();
         world.lists.extend(names.iter().map(|name| (name.clone(), None)));
         let others = names.iter().map(String::as_str);
@@ -1754,9 +1818,10 @@ mod tests {
         // A copy that somebody else wrote is no copy.
         let (world, folder) = self::world(&[(DEFAULT, Some(&list(&[wrong()])))]);
         let root = folder.path().join("notices");
-        cache::write(&root, &format!("{DEFAULT}.json"), b"{\"asked\":999999,\"read\":999999}").unwrap();
+        let kept = |at| copy(at, at, Some(&List::default())).raw();
+        cache::write(&root, &format!("{DEFAULT}.json"), &kept(999_999)).unwrap();
         assert_eq!(shown(&world, None), (vec![], String::new(), 0));
-        cache::write(&root, &format!("{DEFAULT}.json"), b"{\"asked\":1000001,\"read\":1000001}").unwrap();
+        cache::write(&root, &format!("{DEFAULT}.json"), &kept(1_000_001)).unwrap();
         assert_eq!(shown(&world, None).2, 1);
         cache::write(&root, &format!("{DEFAULT}.json"), b"PASS").unwrap();
         assert_eq!(shown(&world, None).2, 1);
@@ -2273,7 +2338,7 @@ mod tests {
             world.domains.insert(DOMAIN.into(), world.root(&catalog(&[("a", &a), ("b", &b), ("c", &a)]), &[]));
             world.notices = None;
             world.lists.insert(DOMAIN.into(), Some(listed(&world, &model(), vec![wrong()])));
-            world.lists.insert(DEFAULT.into(), None);
+            world.lists.insert(DEFAULT.into(), Some(world.block(&List::default().raw(), Codec::Raw)));
             let words = |out: &str| {
                 out.lines().map(|line| line.split(' ').take(2).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>()
             };
@@ -2355,7 +2420,7 @@ mod tests {
             let more = "mine = \"Mine.lean\"\nbounded = { file = \"Bounded.lean\", inputs = [\"wallet:a\"] }\n\
                         [contracts.token]\ncode = \"code.hex\"\nproofs = [\"Token.lean\"]\n";
             world.lists.insert(DOMAIN.into(), Some(listed(&world, &model(), vec![wrong()])));
-            world.lists.insert(DEFAULT.into(), None);
+            world.lists.insert(DEFAULT.into(), Some(world.block(&List::default().raw(), Codec::Raw)));
             world.notices = None;
             for project in [false, true] {
                 world.file(catalog::FILE, format!("[properties]\n{choice}{}", if project { more } else { "" }));
@@ -2401,7 +2466,7 @@ mod tests {
             let rule = format!("{DOMAIN}/rule");
             let notice = |applies: bool| {
                 json!({"applies": applies, "chain": 1, "kind": "covers", "reason": "Amsterdam changes the EVM.",
-                       "source": "winterlock.app", "until": 1000})
+                       "source": "ethotype.eth", "until": 1000})
             };
             let fields = |world: &Fake, args: &[&str]| {
                 let (exit, out, err) = checked(world, Pass, args);
@@ -2420,7 +2485,7 @@ mod tests {
                 record["reason"],
                 format!(
                     "Lean accepted a proof, but its verdict does not count, because a notice speaks against the model of \
-                     this rule. winterlock.app: The model describes chain 1 only before 1970-01-01T00:16:40Z. Amsterdam \
+                     this rule. ethotype.eth: The model describes chain 1 only before 1970-01-01T00:16:40Z. Amsterdam \
                      changes the EVM. This block has the time 1970-01-01T00:16:40Z. To let the verdict count anyway, add \
                      --accept-model {}",
                     model()
@@ -2442,7 +2507,7 @@ mod tests {
             );
             // Without notices and with every list read, a result has none of these fields.
             world.lists.insert(DOMAIN.into(), None);
-            world.lists.insert(DEFAULT.into(), None);
+            world.lists.insert(DEFAULT.into(), Some(world.block(&List::default().raw(), Codec::Raw)));
             let (exit, named, ..) = fields(&world, &["check", &rule, FIRST, "--json"]);
             assert_eq!((exit, named), (0, [json!("PASS"), Value::Null, Value::Null, Value::Null, Value::Null]));
             // A notice of a later version has no text here. It counts.
@@ -2468,7 +2533,7 @@ mod tests {
             );
             assert!(out.starts_with(&answer) && !out.contains("This is proved") && !out.contains("\nProof"), "{out}");
             // The notice that does not count for this block is in a row of its own.
-            let row = "Notice     winterlock.app: The model describes chain 1 only before 1970-01-01T00:16:40Z. Amsterdam \
+            let row = "Notice     ethotype.eth: The model describes chain 1 only before 1970-01-01T00:16:40Z. Amsterdam \
                        changes the EVM. It does not speak against this check.";
             assert_eq!(out.lines().last(), Some(row));
             assert!(!err.contains("Notice"), "{err}");
@@ -2558,11 +2623,11 @@ mod tests {
             assert_eq!(exit, 0);
             assert_eq!(
                 err.lines().last().unwrap(),
-                "The list of notices of winterlock.app could not be read. offline. The copy in use is 7 days old, so a \
+                "The list of notices of ethotype.eth could not be read. offline. The copy in use is 7 days old, so a \
                  notice about a model can go unseen."
             );
             let record = json::parse(out.as_bytes()).unwrap();
-            assert_eq!(record["unread_notice_lists"], json!([{"copy_age": 608_401, "source": "winterlock.app"}]));
+            assert_eq!(record["unread_notice_lists"], json!([{"copy_age": 608_401, "source": "ethotype.eth"}]));
             assert_eq!(record["verdict"], "PASS");
             // With the lookup back the notice counts at once.
             world.lists.insert(DEFAULT.into(), Some(key));

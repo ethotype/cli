@@ -6,13 +6,15 @@ that failed: a call that reverts, a service that is down, an answer that is no t
 nobody can read a rule by this name, a check says that the notices of the name could not be read, and nothing is
 published for it, whatever the publisher says. No message repeats what is in the record.
 
-Without a service of the user, two public ones have to say the same. That holds for rules, for notices and
-before a publication.
+Without a service of the user, two public ones have to say the same. That holds for rules, for the notices of a name and
+of the default, and before a publication. The default always has a list, so there an answer that it has none is a lookup
+that failed too.
 """
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import time
@@ -54,9 +56,10 @@ def two_services(reader, work, root, rule, wrong, bare):
         records, why, hosts = states[name]
         domain, failed = f"{name}.eth", bool(why)
         with public(work / f"public-{name}") as services:
-            services.say(domain, *records)
+            for known in (domain, "ethotype.eth"):
+                services.say(known, *records)
 
-            def user(notices="none", kept=False, **settings):
+            def user(notices=None, kept=False, **settings):
                 """Somebody with the usual settings, and with a list from eight days ago or none."""
                 home = work / f"user-{name}-{notices}-{kept}"
                 folder = home / "ethotype/notices"
@@ -65,11 +68,13 @@ def two_services(reader, work, root, rule, wrong, bare):
                 if kept:
                     time_then = int(time.time()) - 8 * 86400
                     copied = canonical({"asked": time_then, "read": time_then, "list": wrong.decode()})
-                    (folder / f"{notices}.json").write_bytes(copied)
-                    (folder / f"{notices}.json").chmod(0o600)
+                    (folder / f"{notices or 'ethotype.eth'}.json").write_bytes(copied)
+                    (folder / f"{notices or 'ethotype.eth'}.json").chmod(0o600)
                 found = copy(reader)
                 found.env = dict(reader.env, XDG_CACHE_HOME=str(home), **services.settings, **settings)
-                found.env["ETHOTYPE_NOTICES"] = notices
+                found.env.pop("ETHOTYPE_NOTICES")
+                if notices:
+                    found.env["ETHOTYPE_NOTICES"] = notices
                 return found
 
             def reason(name, text):
@@ -95,24 +100,30 @@ def two_services(reader, work, root, rule, wrong, bare):
             if name in ("agree", "empty", "differ"):
                 assert sorted(host for host, _ in asked) == sorted(PUBLIC[:2]), asked
 
-            # The notices of the name, for a user without and with an old list.
-            for kept in (False, True):
-                counts = kept if failed else why is None
-                said = user(domain, kept).run("check", "always", "token.hex", status=2 if counts else 0)
-                assert said.stdout.startswith("UNKNOWN " if counts else "PASS "), said
-                assert (f"{domain}: The model is known to be wrong. A test." in said.stdout) == counts, said
-                lines = [line for line in said.stderr.splitlines() if "otice" in line]
-                if not failed:
-                    assert not lines, said
-                    continue
-                line, = lines
-                assert line.startswith(f"The list of notices of {domain} could not be read. "), line
-                instead = "The copy in use is 8 days old" if kept else "There is no earlier copy"
-                assert line.endswith(f". {instead}, so a notice about a model can go unseen."), line
-                if name == "silent":
-                    assert " No answer within 4 seconds. " in line, line
-                else:
-                    reason(domain, line)
+            # The notices of the name and of the default, for a user without and with an old list.
+            for source in (domain, "ethotype.eth"):
+                for kept in (False, True):
+                    absent = why == "" and source == "ethotype.eth"
+                    unread = failed or absent
+                    counts = kept if unread else why is None
+                    said = user(None if source == "ethotype.eth" else source, kept).run(
+                        "check", "always", "token.hex", status=2 if counts else 0)
+                    assert said.stdout.startswith("UNKNOWN " if counts else "PASS "), said
+                    assert (f"{source}: The model is known to be wrong. A test." in said.stdout) == counts, said
+                    lines = [line for line in said.stderr.splitlines() if "otice" in line]
+                    if not unread:
+                        assert not lines, said
+                        continue
+                    line, = lines
+                    assert line.startswith(f"The list of notices of {source} could not be read. "), line
+                    instead = "The copy in use is 8 days old" if kept else "There is no earlier copy"
+                    assert line.endswith(f". {instead}, so a notice about a model can go unseen."), line
+                    if absent:
+                        assert " The answer says that there is none, but ethotype.eth always has one. " in line, line
+                    elif name == "silent":
+                        assert " No answer within 4 seconds. " in line, line
+                    else:
+                        reason(source, line)
 
             # Whoever publishes needs to know what is there.
             publisher = user("none")
@@ -248,9 +259,11 @@ def main():
             assert said.stdout.startswith("PASS ") and "otice" not in said.stderr, said
             said, sent = reader.publish(work / "node", *publish, "empty.eth")
             assert "The first root of empty.eth: notices new." in said.stderr and sent[-1] == said.stdout.strip(), said
+        print(f"A name in ENS has a root, or none, or a lookup that failed in one of {len(failures)} ways")
+        if not shutil.which("openssl"):
+            return print("SKIPPED The public services. Install openssl to play them.")
         count = two_services(reader, work, root, rule, listed, keep(root_block(rules=rules)))
-    print(f"A name in ENS has a root, or none, or a lookup that failed in one of {len(failures)} ways")
-    print(f"The public services were in {count} states, and only what two of them said alike counted")
+        print(f"The public services were in {count} states, and only what two of them said alike counted")
 
 
 if __name__ == "__main__":
