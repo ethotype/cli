@@ -740,7 +740,8 @@ fn end<'a>(list: &'a [Place], row: &Place) -> Option<&'a Place> {
 /// What a row says about its model, with the row that ends it: in sentences, and as fields for JSON.
 fn covered(list: &[Place], row: &Place, end: Option<&Place>) -> (String, Value) {
     // A notice of version 0.3 can say that the model has never described the chain. See `document::covers`.
-    let never = list.iter().find(|other| row.from == LAST_TIME && other.chain == row.chain && other.from == 0);
+    let empty = |other: &&Place| other.chain == row.chain && other.from == 0 && other.model.is_none();
+    let never = list.iter().find(empty).filter(|_| row.from == LAST_TIME);
     let (from, end) = if never.is_some() { (0, never) } else { (row.from, end) };
     let mut fields = json!({"chain": row.chain, "from": from, "kind": "covers"});
     let mut text = format!("The model describes {}", row.chain);

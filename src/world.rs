@@ -207,7 +207,7 @@ impl World for Real {}
 pub mod fake {
     use super::*;
     use crate::{
-        content::{cid, hex, sha256},
+        content::{cid, hex, sha256, valid},
         error::{Error, Kind},
         identity, invalid,
         root::Root,
@@ -577,7 +577,7 @@ pub mod fake {
                 return receive;
             }
             let block = |list: &Option<String>| {
-                let document = list.clone().filter(|key| crate::content::valid(key, Codec::Dag));
+                let document = list.clone().filter(|key| valid(key, Codec::Dag));
                 document.unwrap_or_else(|| self.noted(list.as_deref()))
             };
             let lookup = |domain: &str| self.record(domain, self.lists.get(domain).map(block));
