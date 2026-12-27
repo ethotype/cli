@@ -5,6 +5,7 @@
 //! withdraws it by name.
 use crate::{
     catalog::Catalog,
+    composition,
     content::{Codec, cid},
     document::{self, Document, Page, Place, Proof, Replaced, Row, Rule},
     error::Result,
@@ -80,6 +81,7 @@ pub fn make(old: Document, part: &Part, get: Get) -> Result<Whole> {
     name(&mut new, &before, part, &mut said)?;
     place(&mut new, &before, part, &mut said)?;
     prove(&mut new, part, &mut said);
+    said.extend(lacking(&new, part, get));
     if let Some(indexers) = &part.indexers
         && *indexers != new.indexers
     {
@@ -254,8 +256,8 @@ fn gaps(places: &[Place]) -> Vec<String> {
 
 /// Add the proofs. The new ones come first if there is no room for all that answer the same question.
 fn prove(new: &mut Document, part: &Part, said: &mut Vec<String>) {
-    let known: BTreeSet<_> = new.proofs.iter().map(Row::order).collect();
-    let fresh = part.proofs.iter().filter(|proof| !known.contains(&proof.order())).count();
+    let known: BTreeMap<_, _> = new.proofs.iter().map(|proof| (proof.order(), proof.code.clone())).collect();
+    let fresh = part.proofs.iter().filter(|proof| !known.contains_key(&proof.order())).count();
     let mut count: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut seen = BTreeSet::new();
     let (mut kept, mut left) = (vec![], 0);
@@ -269,7 +271,9 @@ fn prove(new: &mut Document, part: &Part, said: &mut Vec<String>) {
             left += 1;
             continue;
         }
-        kept.push(proof.clone());
+        // The code that is there already stays, also if this command does not send it.
+        let code = proof.code.clone().or_else(|| known.get(&proof.order()).cloned().flatten());
+        kept.push(Proof { code, ..proof.clone() });
     }
     new.proofs = kept;
     match fresh {
@@ -281,6 +285,23 @@ fn prove(new: &mut Document, part: &Part, said: &mut Vec<String>) {
         let most = document::TRIES;
         said.push(format!("{left} proofs left out, because there are {most} others about the same rule and contract"));
     }
+}
+
+/// Rules that a new proof takes for granted and that no proof here shows. A reader has to find such a proof elsewhere.
+fn lacking(new: &Document, part: &Part, get: Get) -> Vec<String> {
+    let premises = |proof: &Proof| {
+        let block = get(&proof.proof, limits::BLOCK).ok()?;
+        Some(composition::about(&composition::unpack(&block).ok()?)?.premises)
+    };
+    let mut lines = vec![];
+    for proof in &part.proofs {
+        for rule in premises(proof).unwrap_or_default() {
+            if new.older.is_empty() && !new.proofs.iter().any(|proof| proof.rule == rule) {
+                lines.push(format!("{} needs a proof of {rule}, and none is listed here", proof.proof));
+            }
+        }
+    }
+    lines
 }
 
 /// The small blocks that a reader asks for next: the rules with what they link, and the proofs with their libraries. What
@@ -319,7 +340,7 @@ fn beside(document: &Document, old: &[Vec<u8>], mine: &dyn Fn(&str) -> bool, get
 mod tests {
     use super::*;
     use crate::{
-        composition::Claim,
+        composition::{Claim, Header},
         content::{hex, sha256},
         identity, models,
         world::{World, fake::Fake},
@@ -473,6 +494,11 @@ mod tests {
         let old = add(&Document::default(), &["1", "2", "3"]);
         assert_eq!((old.document.proofs.len(), &old.said[..]), (3, &["3 new proofs".to_string()][..]));
         assert!(add(&old.document, &["2"]).said.is_empty());
+        // Whoever lists a proof again does not take away the code that its author has shared.
+        let code = crate::content::cid_of(&proof("9").contract);
+        let shared = Part { proofs: vec![Proof { code: code.clone(), ..proof("9") }], ..Part::default() };
+        let again = add(&put(&Document::default(), &shared).document, &["9"]);
+        assert_eq!((&again.document.proofs[0].code, again.said.len()), (&code, 0));
         let full = add(&old.document, &["4", "5"]);
         assert_eq!(full.document.proofs.len(), document::TRIES);
         for name in ["4", "5"] {
@@ -480,6 +506,30 @@ mod tests {
         }
         assert_eq!(full.said[0], "2 new proofs");
         assert!(full.said[1].starts_with("1 proofs left out, because there are 4 others"), "{:?}", full.said);
+    }
+
+    /// Whoever cannot find the proof of a premise gets no verdict, so the publisher should know.
+    #[test]
+    fn a_proof_that_rests_on_another_rule() {
+        let block = |rule: &str, premises: &[&str]| {
+            let premises = premises.iter().map(|rule| (vec![0], key(rule))).collect();
+            let header = Header { premises, ..Header::new(Claim::Pass) };
+            models::deflate(format!("{}\n", header.line(&key(rule), b"\x07")).as_bytes(), 6)
+        };
+        let blocks = [block("upper", &["lower", "other"]), block("lower", &[])];
+        let rows = blocks.each_ref().map(|block| Proof::of(block).unwrap());
+        let get = |key: &str, _: usize| {
+            let found = blocks.iter().find(|block| cid(block, Codec::Raw) == key);
+            found.cloned().ok_or_else(|| crate::invalid!("offline"))
+        };
+        let said = |rows: &[Proof]| {
+            let part = Part { proofs: rows.to_vec(), ..Part::default() };
+            make(Document::default(), &part, &get).unwrap().said
+        };
+        let line = |rule: &str| format!("{} needs a proof of {}, and none is listed here", rows[0].proof, key(rule));
+        assert_eq!(said(&rows[..1])[1..], [line("lower"), line("other")]);
+        assert_eq!(said(&rows)[1..], [line("other")]);
+        assert_eq!(said(&rows[1..]).len(), 1);
     }
 
     #[test]

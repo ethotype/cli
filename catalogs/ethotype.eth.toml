@@ -1,15 +1,40 @@
-# Source of the notices at ethotype.eth, which every check reads. Publish them with
-#   ethotype publish notices catalogs/ethotype.eth.toml --domain ethotype.eth
-# This name has notices only. Keep the list there also when it is empty, with the single line: notices = []
+# Source of ethotype.eth, which every check reads. Publish it with
+#   ethotype publish catalog catalogs/ethotype.eth.toml --domain ethotype.eth
+# This name has no rules and no proofs. It says which model describes a chain from when on, and warns about models and
+# about versions of the checker. Every list that knows a model has to agree before a verdict about a chain counts.
 
-# The four rules of examples/full-model cover Prague, Osaka, BPO1 and BPO2. Their model has Amsterdam too, so the reason
-# below, as it is published, says too much. The notice goes when rules that cover Amsterdam replace them.
-# Amsterdam starts on mainnet at slot
-# 16179200, epoch 505600 in https://github.com/ethereum/consensus-specs/blob/master/configs/mainnet.yaml.
-# That is 1606824023 + 12 * 16179200 = 1800974423, or 2027-01-26T14:40:23Z.
-[[notices]]
+# The model of the four full-model rules: Prague, Osaka, BPO1 and BPO2. A mainnet node reports the last two rows with
+# eth_config. Each ID follows from the one before it and the time (EIP-2124), and publish warns if one does not.
+# Amsterdam starts at slot 16179200, epoch 505600 in
+# https://github.com/ethereum/consensus-specs/blob/master/configs/mainnet.yaml. That is
+# 1606824023 + 12 * 16179200 = 1800974423, or 2027-01-26T14:40:23Z.
+
+[[places]]
+chain = "eip155:1"
+from = 1746612311
+fork = "0xc376cf8b"
 model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
-kind = "covers"
-chain = 1
-until = 1800974423
-reason = "Amsterdam changes the EVM, and this model ends with BPO2."
+
+[[places]]
+chain = "eip155:1"
+from = 1764798551
+fork = "0x5167e2a6"
+model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+[[places]]
+chain = "eip155:1"
+from = 1765290071
+fork = "0xcba2a1c0"
+model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+[[places]]
+chain = "eip155:1"
+from = 1767747671
+fork = "0x07c9462e"
+model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+[[places]]
+chain = "eip155:1"
+from = 1800974423
+fork = "0xb58019c7"
+reason = "Amsterdam changes the EVM."
