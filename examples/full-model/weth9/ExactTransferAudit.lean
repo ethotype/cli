@@ -1,9 +1,9 @@
-import lib.Audit
+import kit.Audit
 import weth9.ExactTransfer
 
 /-!
 What the theorem about WETH9 and exact-transfer rests on, and what its rule refers to. See
-`lib/Audit.lean` for what the walk reports and when it fails.
+`kit/Audit.lean` for what the walk reports and when it fails.
 -/
 
 -- The theorem. `Weth9.from_start` names `lift_prefix_spine` only inside its proof.

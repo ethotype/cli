@@ -1,9 +1,9 @@
-import lib.Audit
+import kit.Audit
 import dai.Lifted
 import dai.QuietTransfer
 
 /-!
-What the theorems about DAI rest on. See `lib/Audit.lean` for what the walk reports and when
+What the theorems about DAI rest on. See `kit/Audit.lean` for what the walk reports and when
 it fails.
 -/
 

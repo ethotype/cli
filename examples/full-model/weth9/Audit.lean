@@ -1,9 +1,9 @@
-import lib.Audit
+import kit.Audit
 import weth9.Lifted
 import weth9.QuietTransfer
 
 /-!
-What the theorems about WETH9 rest on. See `lib/Audit.lean` for what the walk reports and
+What the theorems about WETH9 rest on. See `kit/Audit.lean` for what the walk reports and
 when it fails.
 -/
 

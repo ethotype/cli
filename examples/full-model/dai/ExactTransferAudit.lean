@@ -1,8 +1,8 @@
-import lib.Audit
+import kit.Audit
 import dai.ExactTransfer
 
 /-!
-What the theorems about DAI and exact-transfer rest on. See `lib/Audit.lean` for what the walk
+What the theorems about DAI and exact-transfer rest on. See `kit/Audit.lean` for what the walk
 reports and when it fails.
 -/
 

@@ -105,13 +105,3 @@ def ManagerOnlyEntry (code : ByteArray) (manager : Nat) : Prop :=
     start.context.code = code → Covered start.context.block.fork →
     start.context.calldata.length < 2 ^ 256 → Selected start.context.calldata →
     start.context.caller.toNat = manager
-
-/-- Uniswap v4's pool manager on Ethereum mainnet,
-`0x000000000004444c5dc75cB358380D2e3dE08A90`. -/
-def ManagerOnlyEntry.mainnetManager : Nat := 0x000000000004444c5dc75cB358380D2e3dE08A90
-
-/-- **manager-only-entry on Ethereum mainnet.** The rule without an input: every successful
-call of a callback comes from `0x000000000004444c5dc75cB358380D2e3dE08A90`. Another chain
-has another pool manager and so another rule of this form. -/
-def ManagerOnlyEntryMainnet (code : ByteArray) : Prop :=
-  ManagerOnlyEntry code ManagerOnlyEntry.mainnetManager

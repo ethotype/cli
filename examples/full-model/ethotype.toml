@@ -1,0 +1,47 @@
+# The EVM of Jaune: what a rule about running code can name. A proof can use far more than that.
+model = ["Jaune.FrameRun.Views", "Jaune.MessageCall.Frame", "Jaune.Types"]
+
+# What the proofs about all contracts share. The rest of a proof goes into a library of its contract.
+library = ["kit", "Blanc.Lift.SpinePrefixRun", "Blanc.Lift.SpinePrefixStep"]
+
+[properties.quiet-transfer]
+file = "rules/QuietTransfer.lean"
+summary = "Do transfer and transferFrom run without starting any call or contract creation?"
+fail = "Some execution of transfer or transferFrom starts a call or a contract creation."
+details = "Asked of a token, for example by a lending market that must not be re-entered. For every message whose calldata begins with the selector of transfer(address,uint256) or transferFrom(address,address,uint256), and for every execution of it, whatever its outcome: no instruction starts a message. That covers CALL, CALLCODE, DELEGATECALL, STATICCALL, CREATE and CREATE2, to any address. Caller, value, gas, state and block are arbitrary. The rule says nothing about what a transfer does to balances, and nothing about other functions. Model: the EVM of Jaune for the forks Prague, Osaka, BPO1 and BPO2. It says nothing about later forks such as Amsterdam."
+
+[properties.exact-transfer]
+file = "rules/ExactTransfer.lean"
+summary = "Does a successful transfer take exactly the amount from the caller, add it to the recipient if it fits below 2^256, and change nothing else?"
+fail = "No mapping of balances fits: balanceOf does not read it, or some successful transfer moves another amount or changes something else."
+details = "Asked of a token by a lending market or by a wallet that shows a transfer before the user signs. The token keeps its balances in a Solidity mapping at some slot, and balanceOf answers from it. After every successful transfer(address,uint256): the balance of the caller is lower by exactly the amount. The balance of the recipient is higher by exactly the amount, when the sum stays below 2^256. A transfer to oneself leaves the balance as it was. No other word of the token's storage has changed, no storage of another account, no ether balance, nonce or code of any account and no transient storage. No account is marked for deletion. The rule says nothing about transferFrom, about events or about the value that transfer returns. Model: the EVM of Jaune for the forks Prague, Osaka, BPO1 and BPO2. It says nothing about later forks such as Amsterdam."
+
+[properties.manager-only-entry]
+file = "rules/ManagerOnlyEntry.lean"
+inputs = ["wallet:manager"]
+summary = "Can only the pool manager that you name make a callback of this Uniswap v4 hook succeed?"
+fail = "Some message from another account than this pool manager makes a callback of the hook succeed."
+details = "Asked of a Uniswap v4 hook, for example by a router before it trades through a pool with that hook. Name the pool manager of the chain with --input manager=ADDRESS. For every message whose calldata begins with the selector of one of the ten callbacks of IHooks, and for every execution of it that succeeds, that is, neither reverts nor stops with an error: the caller is this address. Value, gas, state and block are arbitrary. The rule does not say that a callback can succeed at all, and nothing about what a callback does. Model: the EVM of Jaune for the forks Prague, Osaka, BPO1 and BPO2. It says nothing about later forks such as Amsterdam."
+
+[properties.signer-only-payment]
+file = "rules/SignerOnlyPayment.lean"
+inputs = ["storage:0", "wallet:signer"]
+summary = "Does every successful call with calldata to this account need a signature of your signer over the recipient and the amount?"
+fail = "Storage slot 0 of the account does not hold your signer, or some call with calldata succeeds without such a signature."
+details = "Asked by a wallet of a single-signer account before it shows the account as the user's own. Name your signer with --input signer=ADDRESS. The rule holds when storage slot 0 of the account holds that address, the address is not zero, and this is true of every message that runs the code for the account and of every execution of it that succeeds: With empty calldata, no account of the world has changed. With calldata, the calldata has 160 bytes: recipient, amount, v, r, s, and ECRECOVER resolves the signature to your signer, over 0x19 0x00, the account, the chain id, the nonce in slot 2, the recipient and the amount. About what such a call then does the rule says little: the accounts at the end are those that a successful message of that amount to the recipient leaves, from some state in which slot 2 holds the next nonce. It does not say that the call was in that state, or that nothing else changed. It assumes that address 1 holds no EIP-7702 delegation. Model: the EVM of Jaune for the forks Prague, Osaka, BPO1 and BPO2. It says nothing about later forks such as Amsterdam."
+
+[contracts.weth9]
+code = "weth9/weth9.hex"
+proofs = ["weth9/QuietTransfer.lean", "weth9/ExactTransfer.lean"]
+
+[contracts.dai]
+code = "dai/dai.hex"
+proofs = ["dai/QuietTransfer.lean", "dai/ExactTransfer.lean"]
+
+[contracts.wethhook]
+code = "wethhook/wethhook.hex"
+proofs = ["wethhook/ManagerOnlyEntry.lean"]
+
+[contracts.account]
+code = "account/account.hex"
+proofs = ["account/SignerOnlyPayment.lean"]

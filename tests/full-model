@@ -1,0 +1,197 @@
+#!/usr/bin/env -S python3 -IB
+"""The proofs of examples/full-model, from the Lean files to what a wallet answers.
+
+  tests/full-model              build the project, then check
+  tests/full-model --built      check what an earlier build has left in the project
+  tests/full-model ... FOLDER   the same with a copy of the project
+
+The project needs Lake, and the built packages that its lake-manifest.json names in .lake/packages. tools/test does not
+run this. It needs 3 GB of memory and some minutes, and the first build of the packages takes much longer.
+
+The build has to end with the CIDs that are written here. Then a wallet with a fresh home, without a network and with
+nothing but the blocks checks all six proofs. A contract with one changed byte, and a library with one changed byte,
+have to end with UNKNOWN. So does a block that is not the one of its CID. The rule about the signer has to answer FAIL
+for another signer, and the rule about the pool manager UNKNOWN for another manager. ETHOTYPE names another program.
+"""
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tomllib
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests/integration"))
+from formats import DAG, Link, cid, library_block, text_blocks, undag, unpack  # noqa: E402
+
+ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
+PROOFS = {("account", "signer-only-payment"): "IFF", ("dai", "exact-transfer"): "PASS", ("dai", "quiet-transfer"): "PASS",
+          ("weth9", "exact-transfer"): "PASS", ("weth9", "quiet-transfer"): "PASS", ("wethhook", "manager-only-entry"): "IF"}
+# Whoever changes a definition, a rule or the exporter gets other ones, and writes them here if that is meant.
+CATALOG = "bafkreice2wounvxgsl6ojcyoasooyeodbaglgx3wu3gbr7kvcmsjzctuja"
+MANAGER, OTHER = "0x000000000004444c5dc75cB358380D2e3dE08A90", "0x498581fF718922c3f8e6A244956aF099B2652b2b"
+SIGNER, THIEF = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8", "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"
+ACCOUNT, CHANGED = "0x00000000000000000000000000000000000acc01", "0x00000000000000000000000000000000000acc02"
+
+
+@contextmanager
+def chain(codes, slot):
+    """A chain with these contracts, each with this word in storage slot 0. Yields its URL."""
+    block = {"number": "0x1", "hash": "0x" + "11" * 32, "timestamp": "0x69000000"}
+    answers = {"eth_chainId": lambda *_: "0x1", "eth_getBlockByNumber": lambda *_: block,
+               "eth_getCode": lambda address, *_: "0x" + codes[address.lower()].hex(),
+               "eth_getStorageAt": lambda _, at, *__: "0x" + (slot if int(at, 16) == 0 else 0).to_bytes(32, "big").hex()}
+
+    class Node(BaseHTTPRequestHandler):
+        def do_POST(self):
+            asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            data = json.dumps({"jsonrpc": "2.0", "id": asked["id"],
+                               "result": answers[asked["method"]](*asked.get("params", []))}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Node)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+
+
+class Wallet:
+    """A home that is new, and blocks from a folder. No gateway, no node and no notices."""
+
+    def __init__(self, folder, blocks):
+        self.folder = folder
+        folder.mkdir()
+        (folder / "home").mkdir(mode=0o700)
+        self.env = {name: os.environ[name] for name in ("PATH", "LANG") if name in os.environ}
+        # Only Lean stays where it is installed.
+        for name, place in (("ELAN_HOME", ".elan"), ("XDG_DATA_HOME", ".local/share")):
+            self.env[name] = os.environ.get(name, str(Path.home() / place))
+        self.env |= {"HOME": str(folder / "home"), "ETHOTYPE_BLOCKS": str(blocks), "ETHOTYPE_GATEWAYS": "none",
+                     "ETHOTYPE_NOTICES": "none"}
+
+    def ask(self, rule, target, proof, *values, url=None):
+        """The verdict, and the seconds that it took."""
+        env = self.env | ({"ETH_RPC_URL": url} if url else {})
+        inputs = [word for value in values for word in ("--input", value)]
+        started = time.monotonic()
+        done = subprocess.run([ETHOTYPE, "check", rule, str(target), "--proof", proof, *inputs], cwd=self.folder, env=env,
+                              capture_output=True, text=True, timeout=1800)
+        verdict = done.stdout.split(" ")[0].strip()
+        assert ("PASS", "FAIL", "UNKNOWN").index(verdict) == done.returncode, done
+        return verdict, time.monotonic() - started, done.stdout + done.stderr
+
+
+def build(project):
+    started = time.monotonic()
+    done = subprocess.run([ETHOTYPE, "build"], cwd=project, env=dict(os.environ, ETHOTYPE_NOTICES="none"),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert done.returncode == 0, done.stderr[-4000:]
+    # Every figure has its limit beside it.
+    for line in re.findall(r"^(?:model|library) .*\n.*|^[a-z0-9]+, [0-9,]+ bytes|^  .* of [0-9,]+ steps .*|^  [a-z-]+: .*",
+                           done.stderr, re.M):
+        print(line)
+    print(f"built in {time.monotonic() - started:.0f} s", flush=True)
+
+
+def changed(code):
+    return code[:-1] + bytes([code[-1] ^ 1])
+
+
+def other_library(blocks, folder, proof):
+    """The blocks and a proof on a library with another number in its text. All of them are valid, and only the kernel
+    can see what is wrong."""
+    folder.mkdir()
+    for path in blocks.iterdir():
+        (folder / path.name).symlink_to(path)
+    table = unpack((blocks / proof).read_bytes())
+    key = table.split(b" ")[4].decode()
+    listed = undag((blocks / key).read_bytes())
+    text = b"".join(unpack((blocks / part).read_bytes()) for part in listed["parts"])
+    number = re.search(rb'"natVal":"([0-9]+)"', text)
+    at = number.end(1) - 1
+    parts = text_blocks(text[:at] + bytes([text[at] ^ 1]) + text[at + 1:])
+    index = library_block(Link(listed["base"]), parts)
+    new = cid(index, DAG)
+    (folder / new).write_bytes(index)
+    for part in parts:
+        if not (folder / cid(part)).exists():
+            (folder / cid(part)).write_bytes(part)
+    packed = zlib.compress(table.replace(key.encode(), new.encode(), 1), 9)
+    (folder / cid(packed)).write_bytes(packed)
+    return cid(packed)
+
+
+def main(work, project, built):
+    if not built:
+        build(project)
+    note = json.loads((project / ".ethotype/build.json").read_text())
+    proofs = {(proof["contract"], proof["rule"]): proof for proof in note["proofs"]}
+    assert {key: proof["claim"] for key, proof in proofs.items()} == PROOFS, proofs
+    assert note["rules"]["catalog"] == CATALOG, f"the catalog is {note['rules']['catalog']} and not {CATALOG}"
+    contracts = tomllib.loads((project / "ethotype.toml").read_text())["contracts"]
+    codes = {name: bytes.fromhex((project / spec["code"]).read_text().strip().removeprefix("0x"))
+             for name, spec in contracts.items()}
+    blocks = project / ".ethotype/blocks"
+
+    def ask(wallet, key, expected, code, *values, proof=None):
+        """One answer about one of the contracts, or about other bytes."""
+        contract, rule = key
+        if rule == "signer-only-payment":
+            target, url = ACCOUNT if code == codes[contract] else CHANGED, node
+        else:
+            target, url = wallet.folder / f"{contract}-{len(list(wallet.folder.iterdir()))}.hex", None
+            target.write_text(code.hex())
+        verdict, seconds, said = wallet.ask(proofs[key]["property"], target, proof or proofs[key]["proof"], *values, url=url)
+        assert verdict == expected, (key, expected, said[-3000:])
+        return seconds
+
+    good = {"signer-only-payment": [f"signer={SIGNER}"], "manager-only-entry": [f"manager={MANAGER}"]}
+    with chain({ACCOUNT: codes["account"], CHANGED: changed(codes["account"])}, int(SIGNER, 16)) as node:
+        wallet = Wallet(work / "wallet", blocks)
+        for key in proofs:
+            values = good.get(key[1], [])
+            first = ask(wallet, key, "PASS", codes[key[0]], *values)
+            later = ask(wallet, key, "PASS", codes[key[0]], *values)
+            ask(wallet, key, "UNKNOWN", changed(codes[key[0]]), *values)
+            print(f"{key[1]} for {key[0]}: PASS in {first:.1f} s, then in {later:.1f} s. UNKNOWN with a changed byte", flush=True)
+        ask(wallet, ("account", "signer-only-payment"), "FAIL", codes["account"], f"signer={THIEF}")
+        ask(wallet, ("wethhook", "manager-only-entry"), "UNKNOWN", codes["wethhook"], f"manager={OTHER}")
+        print("FAIL for another signer, UNKNOWN for another pool manager", flush=True)
+    key = ("weth9", "quiet-transfer")
+    proof = other_library(blocks, work / "other", proofs[key]["proof"])
+    ask(Wallet(work / "second", work / "other"), key, "UNKNOWN", codes["weth9"], proof=proof)
+    # A block with other bytes than its CID says is no block at all.
+    (work / "damaged").mkdir()
+    for path in blocks.iterdir():
+        (work / "damaged" / path.name).symlink_to(path)
+    part = undag((blocks / unpack((blocks / proofs[key]["proof"]).read_bytes()).split(b" ")[4].decode()).read_bytes())["parts"][0]
+    (work / "damaged" / part).unlink()
+    (work / "damaged" / part).write_bytes(changed((blocks / part).read_bytes()))
+    ask(Wallet(work / "third", work / "damaged"), key, "UNKNOWN", codes["weth9"])
+    memory = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1e6
+    print(f"UNKNOWN with a changed byte in a library. No process had more than {memory:.1f} GB")
+
+
+if __name__ == "__main__":
+    folders = [arg for arg in sys.argv[1:] if arg != "--built"]
+    if len(folders) > 1 or any(arg.startswith("-") for arg in folders):
+        sys.exit(__doc__)
+    with tempfile.TemporaryDirectory(prefix="ethotype-full-model-") as folder:
+        main(Path(folder), Path(folders[0] if folders else ROOT / "examples/full-model").resolve(), "--built" in sys.argv)

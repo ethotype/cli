@@ -1,0 +1,12 @@
+name = "evm-rules"
+# Mathlib has the new module system of Lean, and these files do not. Lake warns about that without this line.
+allowNonModules = true
+
+[[require]]
+name = "blanc"
+git = "https://github.com/skbaek/blanc.git"
+rev = "3771ad108f4f272e378066c6079f0047f90f23c6"
+
+[[lean_lib]]
+name = "Rules"
+globs = ["rules.+", "kit.+", "weth9.+", "dai.+", "wethhook.+", "account.+", "irm.+"]

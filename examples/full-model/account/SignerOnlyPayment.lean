@@ -1,11 +1,11 @@
 import account.Lifted
 import account.Message
-import lib.Calls
-import lib.Certificate
-import lib.Ends
-import lib.Signed
-import lib.Steps
-import lib.Walk
+import kit.Calls
+import kit.Certificate
+import kit.Ends
+import kit.Signed
+import kit.Steps
+import kit.Walk
 
 /-!
 # signer-only-payment for the account
@@ -230,7 +230,7 @@ theorem good {frame : Frame} {output : Bytes} {post : Frame.State}
   rfl
 
 /-- **The account satisfies signer-only-payment** for exactly the inputs that the evaluator of
-`lib/Signed.lean` accepts: the word in storage slot 0 and the wallet's signer, when they are
+`kit/Signed.lean` accepts: the word in storage slot 0 and the wallet's signer, when they are
 one number that is not zero. -/
 theorem signer_only_payment (primary expected : Nat) :
     SignerOnlyPayment Account.code primary expected ↔

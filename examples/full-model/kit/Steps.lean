@@ -1,9 +1,9 @@
-import lib.Ends
+import kit.Ends
 
 /-!
 # Five instructions that Blanc's walking tactic leaves out
 
-ADDRESS, CHAINID, GAS, MSTORE8 and CALLDATACOPY, in the form of the lemmas in `lib/Ends.lean`.
+ADDRESS, CHAINID, GAS, MSTORE8 and CALLDATACOPY, in the form of the lemmas in `kit/Ends.lean`.
 What CHAINID and MSTORE8 do is proved here from the model. For the others Blanc has the fact
 (`Blanc/Lift/StepFacts.lean`).
 -/

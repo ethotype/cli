@@ -1,8 +1,8 @@
-import lib.Audit
+import kit.Audit
 import account.SignerOnlyPayment
 
 /-!
-What the theorem about the account rests on. See `lib/Audit.lean` for what the walk reports and
+What the theorem about the account rests on. See `kit/Audit.lean` for what the walk reports and
 when it fails.
 -/
 

@@ -1,8 +1,8 @@
 import weth9.QuietTransfer
-import lib.Ends
-import lib.Paid
-import lib.Scratch
-import lib.Walk
+import kit.Ends
+import kit.Paid
+import kit.Scratch
+import kit.Walk
 
 /-!
 # WETH9 satisfies exact-transfer
@@ -20,7 +20,7 @@ instructions. Two walks go from the first instruction to the RETURN:
   lowers an allowance does not run. Entries 4 and 5 hold the rest: the two writes and the log.
 
 Each step of a walk is a lemma of Blanc about one instruction of the model. The property that a
-walk carries is `Ends P` of `lib/Ends.lean`: if the frame ends without an error, then `P`. The
+walk carries is `Ends P` of `kit/Ends.lean`: if the frame ends without an error, then `P`. The
 arms that revert or run out of gas are done with it at once.
 
 That the frame marks no account for removal needs no walk of its own. It follows from

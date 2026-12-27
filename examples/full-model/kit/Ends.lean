@@ -1,5 +1,5 @@
-import lib.Region
-import lib.Stored
+import kit.Region
+import kit.Stored
 import Blanc.Lift.SpinePrefixStep
 
 /-!

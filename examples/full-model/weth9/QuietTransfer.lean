@@ -1,7 +1,7 @@
 import weth9.Check
-import lib.Certificate
-import lib.Selector
-import lib.Route
+import kit.Certificate
+import kit.Selector
+import kit.Route
 
 /-!
 # WETH9 satisfies quiet-transfer

@@ -1,11 +1,11 @@
 import rules.ExactTransfer
-import lib.Stored
+import kit.Stored
 
 /-!
 # From two writes to exact-transfer
 
 The step from a walk to the rule. A walk of a `transfer` ends in a world that `Moved` describes
-in the terms of `lib/Stored.lean`: the word of the caller covers the amount, one write lowers it
+in the terms of `kit/Stored.lean`: the word of the caller covers the amount, one write lowers it
 by the amount, and one write raises the word of the recipient by the amount. `paid_of_moved`
 turns that into what the rule says about the frame, for the case that the two words differ and
 for the case that they are one word.

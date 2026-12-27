@@ -18,7 +18,7 @@ What is written, from the bottom up:
   rules     one table for each rule: the rule as one term over the model, and before it the types
             that the rule declares itself.
   general   a library on the model: what the names in general.roots need from Mathlib, Jaune,
-            Blanc, `lib/` and `rules/`, with the proofs of the theorems. It names no contract and
+            Blanc, `kit/` and `rules/`, with the proofs of the theorems. It names no contract and
             is written from modules that import none. See `ROOTS_PROGRAM` for which names they are.
   CONTRACT-certificate   a library on the general one for each contract: its bytes, its lifting
             certificate and the kernel's check of it. It starts from `cert_check` alone, which
@@ -64,7 +64,7 @@ LIBRARY_LIMITS = ["100663296", "120000000"]
 # Nat input of the rule from, Lean options that the proof of such a rule needs)
 RULES = {
     "quiet-transfer": ("rules.QuietTransfer", "QuietTransfer", [], []),
-    "manager-only-entry": ("rules.ManagerOnlyEntry", "ManagerOnlyEntryMainnet", [], []),
+    "manager-only-entry": ("rules.ManagerOnlyEntry", "ManagerOnlyEntry", ["wallet:manager"], []),
     # This rule declares two structures, so its table begins with predicate-v3.
     "exact-transfer": ("rules.ExactTransfer", "ExactTransfer", [], []),
     # The term of this rule has a `match`. The elaborator unfolds it only without smart unfolding.
@@ -78,7 +78,8 @@ RULES = {
 CONTRACTS = {
     "weth9": [("quiet-transfer", "weth9.QuietTransfer", "Weth9.quiet_transfer"),
               ("exact-transfer", "weth9.ExactTransfer", "Weth9.exact_transfer")],
-    "wethhook": [("manager-only-entry", "wethhook.ManagerOnlyEntry", "Wethhook.manager_only_entry")],
+    # Its proof is one-way. `ethotype build` writes it, and this script does not.
+    "wethhook": [],
     "dai": [("quiet-transfer", "dai.QuietTransfer", "Dai.quiet_transfer"),
             ("exact-transfer", "dai.ExactTransfer", "Dai.exact_transfer")],
     "account": [("signer-only-payment", "account.SignerOnlyPayment", "Account.signer_only_payment",
@@ -88,16 +89,16 @@ CONTRACTS = {
 # In the order of their imports.
 CHECKER = ["Bytecode", "ExitModel", "PccCodec", "Predicate", "PccModel", "PccPack"]
 # What the general library is written from. None of these modules imports a contract.
-CERTIFICATES = "lib.CheckNat"
+CERTIFICATES = "kit.CheckNat"
 KIT = ["Blanc.Lift.SpinePrefixStep",
-       *(f"lib.{name}" for name in ["Calls", "Certificate", "Ends", "OwnChain", "Paid", "Region", "Route", "Scratch",
+       *(f"kit.{name}" for name in ["Calls", "Certificate", "Ends", "OwnChain", "Paid", "Region", "Route", "Scratch",
                                     "Selector", "Signed", "Steps", "Stored"])]
 
 # Chooses the names in general.roots, for `--roots`. The general library stays as it is when a
 # contract is added, so it should have what the next contract needs, too. These names go in:
 #   - what the check of a certificate uses from outside the folder of its contract,
 #   - every theorem that a file of the kit states: Blanc's lemmas that walk one instruction, and
-#     the files in `lib/` that proofs share. The test support in `lib/Start.lean` and the audit are
+#     the files in `kit/` that proofs share. The test support in `kit/Start.lean` and the audit are
 #     not in the kit,
 #   - whatever else the proofs of at least two contracts use from outside their folders.
 # A name that only one contract uses is left to the library of that contract. So are the words of

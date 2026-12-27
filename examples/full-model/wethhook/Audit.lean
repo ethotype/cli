@@ -1,9 +1,9 @@
-import lib.Audit
+import kit.Audit
 import wethhook.Lifted
 import wethhook.ManagerOnlyEntry
 
 /-!
-What the theorems about WETHHook rest on. See `lib/Audit.lean` for what the walk reports and
+What the theorems about WETHHook rest on. See `kit/Audit.lean` for what the walk reports and
 when it fails.
 -/
 
@@ -15,7 +15,7 @@ when it fails.
 #audit Wethhook.manager_only_entry through Blanc.Lift.node_prefix_spine
 
 -- The rule: what its statement refers to, and what its module imports.
-#audit ManagerOnlyEntryMainnet
+#audit ManagerOnlyEntry
 #imports rules.ManagerOnlyEntry
 
 #imports wethhook.ManagerOnlyEntry

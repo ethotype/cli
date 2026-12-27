@@ -1,8 +1,8 @@
 import dai.QuietTransfer
-import lib.Ends
-import lib.Paid
-import lib.Scratch
-import lib.Walk
+import kit.Ends
+import kit.Paid
+import kit.Scratch
+import kit.Walk
 
 /-!
 # DAI satisfies exact-transfer
@@ -22,7 +22,7 @@ instructions. Two walks go from the first instruction to the RETURN:
 DAI adds and subtracts with a check: entries 36 and 37 revert when the result wraps. The proof
 does not need the check. It takes from them that they leave the difference and the sum.
 
-The property that a walk carries is `Ends P` of `lib/Ends.lean`: if the frame ends without an
+The property that a walk carries is `Ends P` of `kit/Ends.lean`: if the frame ends without an
 error, then `P`. The arms that revert or run out of gas are done with it at once.
 -/
 

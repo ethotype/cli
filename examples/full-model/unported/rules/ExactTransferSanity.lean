@@ -1,8 +1,8 @@
 import rules.ExactTransferCandidates
-import lib.Selector
+import kit.Selector
 import lib.CutRoute
 import lib.Success
-import lib.Paid
+import kit.Paid
 
 /-!
 # exact-transfer: checks of the statement

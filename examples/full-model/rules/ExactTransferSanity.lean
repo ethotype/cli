@@ -1,5 +1,5 @@
 import rules.ExactTransfer
-import lib.Start
+import kit.Start
 
 /-!
 # Sanity of the exact-transfer statement

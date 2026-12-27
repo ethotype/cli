@@ -1,16 +1,16 @@
 import wethhook.Lifted
 import rules.ManagerOnlyEntry
-import lib.Certificate
-import lib.Ends
-import lib.Selector
-import lib.Route
+import kit.Certificate
+import kit.Ends
+import kit.Selector
+import kit.Route
 import Blanc.Chain.AddrWords
 
 /-!
 # WETHHook satisfies manager-only-entry
 
-`Wethhook.manager_only_entry : ManagerOnlyEntryMainnet Wethhook.code`, for the 6,257 bytes in
-`wethhook/Code.lean`: every successful call of one of the ten callbacks of `IHooks` has
+`Wethhook.manager_only_entry : ManagerOnlyEntry Wethhook.code manager` for the pool manager of Ethereum mainnet,
+and for the 6,257 bytes in `wethhook/Code.lean`: every successful call of one of the ten callbacks of `IHooks` has
 `0x000000000004444c5dc75cB358380D2e3dE08A90` as caller.
 
 The certificate in `wethhook/Cert.lean` gives the bytes as 54 trees. Lean's kernel has checked
@@ -43,9 +43,12 @@ namespace Wethhook
 
 open PccWethhook
 
+/-- Uniswap v4's pool manager on Ethereum mainnet, `0x000000000004444c5dc75cB358380D2e3dE08A90`. -/
+def mainnetManager : Nat := 0x000000000004444c5dc75cB358380D2e3dE08A90
+
 /-- If the frame ends without an error, `caller` is the manager. -/
 abbrev Guarded (caller : Address) : Frame.Run.Node → Option Frame.Run.Node → Prop :=
-  Ends fun _ _ => caller.toNat = ManagerOnlyEntry.mainnetManager
+  Ends fun _ _ => caller.toNat = mainnetManager
 
 /-! ## What the kernel computes from the certificate -/
 
@@ -85,12 +88,12 @@ abbrev managerWord : U256 :=
 /-- A caller whose word minus that constant is zero is the pool manager of Ethereum
 mainnet. -/
 theorem manager_of_sub {caller : Address} (zero : caller.toU256 - managerWord = 0) :
-    caller.toNat = ManagerOnlyEntry.mainnetManager := by
+    caller.toNat = mainnetManager := by
   rw [← addressWord_toNat, WordBits.U256.sub_eq_zero_iff'.mp zero]
   decide +kernel
 
 /-- Once the caller is known to be the manager, nothing more is asked of the walk. -/
-theorem guarded_of_manager (manager : caller.toNat = ManagerOnlyEntry.mainnetManager) :
+theorem guarded_of_manager (manager : caller.toNat = mainnetManager) :
     Guarded caller nd none :=
   fun _ _ _ => manager
 
@@ -318,8 +321,11 @@ theorem guarded {ctx : CallContext} (size : ctx.calldata.length < 2 ^ 256)
 
 /-! ## The theorem -/
 
-/-- **WETHHook satisfies manager-only-entry on Ethereum mainnet.** -/
-theorem manager_only_entry : ManagerOnlyEntryMainnet Wethhook.code := by
+/-- **WETHHook satisfies manager-only-entry for the pool manager of Ethereum mainnet.** The theorem is one-way: about
+another address it says nothing. -/
+theorem manager_only_entry (manager : Nat) (mainnet : manager = mainnetManager) :
+    ManagerOnlyEntry Wethhook.code manager := by
+  subst mainnet
   intro frame start output post run entered image _ size selected
   obtain ⟨pc, -, stack, -⟩ := Frame.start_of_enter entered
   obtain ⟨f, first, tree⟩ := lifted_prefix image pc run
@@ -329,7 +335,3 @@ theorem manager_only_entry : ManagerOnlyEntryMainnet Wethhook.code := by
 #print axioms manager_only_entry
 
 end Wethhook
-
--- The statement is the rule of `rules/ManagerOnlyEntry.lean` for the bytes of
--- `wethhook/Code.lean`.
-example : ManagerOnlyEntryMainnet Wethhook.code := Wethhook.manager_only_entry

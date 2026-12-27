@@ -1,4 +1,4 @@
-import lib.Signed
+import kit.Signed
 import Blanc.Lift.WalkKitSupport
 
 /-!
@@ -27,7 +27,7 @@ is meant to say:
 * that the rule fails for some code (`open_not_rule`) and holds for other code only because
   no call succeeds (`shut_iff`).
 
-`lib/Signed.lean` holds what a proof for an account uses too: that the rule's own forks,
+`kit/Signed.lean` holds what a proof for an account uses too: that the rule's own forks,
 calldata words and answer of ECRECOVER are Blanc's (`covered_iff`, `word_eq`, `recovered_eq`),
 that the answer is no bytes or one address word (`recovered_spectrum`) and is what the
 model's precompiled contract answers on any machine that holds the input and the charge

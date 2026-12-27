@@ -1,5 +1,5 @@
-import lib.OwnChain
-import lib.Region
+import kit.OwnChain
+import kit.Region
 import Jaune.FrameRun.Entered
 import Blanc.Lift.SpinePrefixStep
 import Blanc.Chain.StepRecords

@@ -1,5 +1,5 @@
-import lib.OwnChain
-import lib.Start
+import kit.OwnChain
+import kit.Start
 
 /-!
 # Sanity of the quiet-transfer statement

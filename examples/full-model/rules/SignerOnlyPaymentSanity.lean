@@ -1,5 +1,5 @@
-import lib.Signed
-import lib.Start
+import kit.Signed
+import kit.Start
 
 /-!
 # Sanity of the signer-only-payment statement

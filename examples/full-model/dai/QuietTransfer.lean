@@ -1,7 +1,7 @@
 import dai.Check
-import lib.Certificate
-import lib.Selector
-import lib.Route
+import kit.Certificate
+import kit.Selector
+import kit.Route
 
 /-!
 # DAI satisfies quiet-transfer

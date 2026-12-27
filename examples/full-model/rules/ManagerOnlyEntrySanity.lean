@@ -1,5 +1,5 @@
 import rules.ManagerOnlyEntry
-import lib.Start
+import kit.Start
 
 /-!
 # Sanity of the manager-only-entry statement
