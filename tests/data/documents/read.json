@@ -1,0 +1,393 @@
+{
+ "dex.winterlock.app.cbor": {
+  "blocks": [
+   "0f623fcf6da27105bbc39ac8c231a768b9469519049c6ae4924063d10b11b2e4",
+   "65fc86bc16b5a063e927b3846c6959cd726b77fb77f38eee42012a17dfe92bf1",
+   "581d84e4106317bb71f76622e5c2407163a8c78f1f758643af9fda75919c8f3d",
+   "77b888b31cca6069d6e682b6aa60cf754a2575b7406eba640d2207f45277bef1",
+   "d9d30072f8a6785dbaf22f1cab8959eb0e2823aab773746681999c05d4d47f74"
+  ],
+  "places": [
+   {
+    "chain": "eip155:1",
+    "fork": "0xc376cf8b",
+    "from": 1746612311,
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+   },
+   {
+    "chain": "eip155:1",
+    "fork": "0x5167e2a6",
+    "from": 1764798551,
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+   },
+   {
+    "chain": "eip155:1",
+    "fork": "0xcba2a1c0",
+    "from": 1765290071,
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+   },
+   {
+    "chain": "eip155:1",
+    "fork": "0x07c9462e",
+    "from": 1767747671,
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+   },
+   {
+    "chain": "eip155:1",
+    "fork": "0xb58019c7",
+    "from": 1800974423,
+    "reason": "Amsterdam changes the EVM."
+   }
+  ],
+  "proofs": [
+   {
+    "claim": "IF",
+    "contract": "91c081a7c4a440e2cfaf44e4d515b6620d21376de3f726dd3dd9080e2c77ae72",
+    "library": "bafyreidxxcelghgkmbu5nzucw2vgbt3vjisxln2an25gidjca72fe5566e",
+    "proof": "bafkreidf7sdlyfvvubr6sj5tqrwgswonojvxp63x6oho4qqbfil572jl6e",
+    "rule": "bafyreicydwcoieddc65xd53gels4eqdrmoumpdy7owdehl473j2zdhephu"
+   }
+  ],
+  "rules": [
+   {
+    "details": "Asked of a Uniswap v4 hook, for example by a router before it trades through a pool with that hook. Name the pool manager of the chain with --input manager=ADDRESS. For every message whose calldata begins with the selector of one of the ten callbacks of IHooks, and for every execution of it that succeeds, that is, neither reverts nor stops with an error: the caller is this address. Value, gas, state and block are arbitrary. The rule does not say that a callback can succeed at all, and nothing about what a callback does. Model: the EVM of Jaune for the forks Prague, Osaka, BPO1 and BPO2. It says nothing about later forks such as Amsterdam.",
+    "fail": "Some message from another account than this pool manager makes a callback of the hook succeed.",
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq",
+    "name": "manager-only-entry",
+    "rule": "bafyreicydwcoieddc65xd53gels4eqdrmoumpdy7owdehl473j2zdhephu",
+    "summary": "Can only the pool manager that you name make a callback of this Uniswap v4 hook succeed?"
+   }
+  ]
+ },
+ "ethotype.eth.cbor": {
+  "places": [
+   {
+    "chain": "eip155:1",
+    "fork": "0xc376cf8b",
+    "from": 1746612311,
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+   },
+   {
+    "chain": "eip155:1",
+    "fork": "0x5167e2a6",
+    "from": 1764798551,
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+   },
+   {
+    "chain": "eip155:1",
+    "fork": "0xcba2a1c0",
+    "from": 1765290071,
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+   },
+   {
+    "chain": "eip155:1",
+    "fork": "0x07c9462e",
+    "from": 1767747671,
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+   },
+   {
+    "chain": "eip155:1",
+    "fork": "0xb58019c7",
+    "from": 1800974423,
+    "reason": "Amsterdam changes the EVM."
+   }
+  ]
+ },
+ "johba37.eth.cbor": {
+  "blocks": [
+   "1c1ccd7998017bdf141a89fc8dafdad54c882b38b770ea0de343b4acdf454e7a",
+   "0df701a706957ee0914155f5c5b65fdf1ef11154a480fc8677604c03d93641a6",
+   "52f6b954c7bfe7addc15eea0df26877ca77c3c1a57233bff5a8eb8290b0feb45",
+   "751d7f06c9a63adda7b6d489d57c93e33b17f874d901b2c3fb2f94c9f828f977",
+   "825719c511d7dec1595b98ccb696139dd86a05dd37b35e968595c41b4f6cda02",
+   "dbe542218e8dfb534b12dacad8c0b1e89ce70d9725c0b5230ac383e178c25e87",
+   "ce8429399e13e82bae01a84590bb9ad944861f403dce8d1a6ba1b73cafdbca0c",
+   "d8b0995a2848201fd93f84da6e37e30dbdfd206ec4fe7bd4fe28cf20d375ace9",
+   "2aa19723fc4f7dfd5eff5961aed82797a4b6d30e7bcc4262adb11b71c7f57cb9",
+   "a17ab4e35f876df7720a899fcfd5cbabb96bdaca65d31a74c6edf02d6d5d0de0",
+   "a49965cc8ebcbfe0a3b71857cf7f66722b63a44ea26787f4413d876b5fa77f48",
+   "ab5506379e11e432e53a246ee4cc43281df15658170a34bb7c1b53db85efaaa1",
+   "e39d33c6f16580a1148abda866c323efd7461a5e6bc9beecdc96dad3b41f5c08"
+  ],
+  "proofs": [
+   {
+    "claim": "FAIL",
+    "contract": "1ece7ea47320bc2592793481bf3c66cb6d45c82c7a4255d3b629fa6ff542e287",
+    "proof": "bafkreieck4m4keox33avsw4yzs3jme453bvalxjxwnpjnbmvyqnu63g2ai",
+    "rule": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
+   },
+   {
+    "claim": "PASS",
+    "contract": "eabc7a708f9d7225e58e6d35fd2a7bce80702a0bc2d347ddae21ee6cee48566d",
+    "proof": "bafkreia4dtgxtgabpppriguj7sg27wwvjsecwofxodva3y2dwswn6rkopi",
+    "rule": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
+   },
+   {
+    "claim": "FAIL",
+    "contract": "2669a6fa8bf38a3967e721e5750af553a3dafb07016d69565ae0925ba283a0a6",
+    "proof": "bafkreig34vbcddun7njuwew2zlmmbmpitttq3fzfyc2sgcwdqpqxrqs6q4",
+    "rule": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
+   },
+   {
+    "claim": "PASS",
+    "contract": "582c10d8afe81884f7e43ee6c5a82d705942aa141f89a5de514334f0e6ad7955",
+    "proof": "bafkreian64a2obuvp3qjcqkv6xc3mx67d3yrcvfeqd6im53ajqb5snsbuy",
+    "rule": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
+   },
+   {
+    "claim": "IFF",
+    "contract": "a8a0fbd3cdf49e751346664e01b529a58322a814cf8df8d85deb20e63bd6415e",
+    "proof": "bafkreigoqqutthqt5av24aniiwilxgwzisdb6qb5z2gru25bw46k7w6kbq",
+    "rule": "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue"
+   }
+  ],
+  "rules": [
+   {
+    "details": "Checks for the exact SafeProxy 1.4.1 bytecode on chain 1 and compares the implementation in storage slot 0 with the address that you supply. Get that address from a source other than the Safe itself. Owners, modules and the behavior of the implementation are not covered.",
+    "fail": "This is no unmodified Safe 1.4.1 proxy on mainnet, or it runs another implementation than you expect.",
+    "model": "bafyreifetfs4zdv4x7qkhnyyk7hx6ztsfnr2itvcm6d7iqj5q5vv7j37ja",
+    "name": "expected-safe-implementation",
+    "rule": "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue",
+    "summary": "Does this Safe on Ethereum mainnet run the implementation that you expect?"
+   },
+   {
+    "details": "You are the owner. You pick a new implementation, and the contract points to it after one call, or after a second call at most 48 hours later. Calls by anyone else change nothing. The limit covers the delay in the contract. It assumes that chain time advances and that your calls are included with enough gas. The implementation pointer is storage slot 1. What the implementation itself does is not covered. In the rule, 172800#256 is 48 hours in seconds.",
+    "fail": "You can't always switch within 48 hours, or somebody else can switch too, or the rule doesn't know this bytecode.",
+    "model": "bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba",
+    "name": "sole-exit-permission-48h",
+    "rule": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe",
+    "summary": "Can you, and nobody else, switch the implementation within 48 hours, even if the vendor disappears?"
+   },
+   {
+    "details": "The administrator can neither pay without your phone and your laptop nor refuse a payment that both approve. The rule reads the answer of canWithdraw(bool,bool,bool). Each flag stands for an approval that was authenticated elsewhere. It knows two compiled example contracts. Other bytecode can't pass, even if its policy is the same.",
+    "fail": "Somebody can pay without both of your keys, or be refused with both, or the rule doesn't know this bytecode.",
+    "model": "bafyreifetfs4zdv4x7qkhnyyk7hx6ztsfnr2itvcm6d7iqj5q5vv7j37ja",
+    "name": "sole-spending-permission",
+    "rule": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a",
+    "summary": "Are both of your keys required for every payment, and always enough?"
+   }
+  ]
+ },
+ "lending.winterlock.app.cbor": {
+  "blocks": [
+   "1428f58108b715ddb91b82af1fe443adbd188d5871564eaf837bc40fa3ffb868",
+   "2b96dcd63b5e89179054af0b8bdf9ee1994565fba0f6fdd73e2e3826dd4f734f",
+   "5ae71c0184a4f69c450bacebb4da0ad20f7f238afcfe1a841f33d8ecac704621",
+   "93ef7491fd047d1490a02c43f7096135dac93a08254f22e6a7647cd07ddebe59",
+   "c2095184eb7fe49c472ea6230899e2588eeb4d1b628da4fd603e4ba715003297",
+   "d2bdab02aeea49fcc6de0ba009417c463a18ad06504a3c9e1f46cd0227a2c38b",
+   "4b0af8f11a38727943a4a742cc91c676448a44ee187144e7878aa25999ad36bb",
+   "7b47d81af190f41fe48c3cc3cb2b0bb5272dc94a050bfc10e66d36f7a3cd463e",
+   "8fd1722767e78e9693f141f2a0ca22bcba0b56e2d3f0d1e80d07443d2a96a210",
+   "c69d56e199d8a894b59ca50fa4a260cf77074adbf72e11ba145e2dfc2a3ce2d7",
+   "d9d30072f8a6785dbaf22f1cab8959eb0e2823aab773746681999c05d4d47f74"
+  ],
+  "places": [
+   {
+    "chain": "eip155:1",
+    "fork": "0xc376cf8b",
+    "from": 1746612311,
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+   },
+   {
+    "chain": "eip155:1",
+    "fork": "0x5167e2a6",
+    "from": 1764798551,
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+   },
+   {
+    "chain": "eip155:1",
+    "fork": "0xcba2a1c0",
+    "from": 1765290071,
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+   },
+   {
+    "chain": "eip155:1",
+    "fork": "0x07c9462e",
+    "from": 1767747671,
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+   },
+   {
+    "chain": "eip155:1",
+    "fork": "0xb58019c7",
+    "from": 1800974423,
+    "reason": "Amsterdam changes the EVM."
+   }
+  ],
+  "proofs": [
+   {
+    "claim": "PASS",
+    "contract": "5566bf50796faf93c9b6f6adacd3b32c70bfe16b48ffc59db6cd144cbdc89739",
+    "library": "bafyreiclbl4pcgryoj4uhjfhilgjdrtwisfej3qyofcopb4kujmztljwxm",
+    "proof": "bafkreigcbfiyj2374soeolvgemejtysyr3vu2g3crwsp2yb6jotrkabss4",
+    "rule": "bafyreid3i7mbv4mq6qp6jdb4ypfswc5ve4w4ssqfbp6bbztng332htkghy"
+   },
+   {
+    "claim": "PASS",
+    "contract": "5ce810033426a017721777f241665c27bdd4663ca8a1c27558b4b372a1731f4e",
+    "library": "bafyreiggtvlodgoyvckllhffb6skeygpo4duvw7xfyi3ufc6fx6cuphc24",
+    "proof": "bafkreigsxwvqflxkjh6mnxqluaeuc7cghimk2bsqji6j4h2gzubcpiwdrm",
+    "rule": "bafyreid3i7mbv4mq6qp6jdb4ypfswc5ve4w4ssqfbp6bbztng332htkghy"
+   },
+   {
+    "claim": "PASS",
+    "contract": "5566bf50796faf93c9b6f6adacd3b32c70bfe16b48ffc59db6cd144cbdc89739",
+    "library": "bafyreiclbl4pcgryoj4uhjfhilgjdrtwisfej3qyofcopb4kujmztljwxm",
+    "proof": "bafkreiet552jd7iepukjbibmip3qsyjv3letucbfj4ronj3eptih3xv6le",
+    "rule": "bafyreiep2fzcoz7hr2ljh4kb6kqmuiv4xifvnywt6di6qdihiq6svfvcca"
+   },
+   {
+    "claim": "PASS",
+    "contract": "5ce810033426a017721777f241665c27bdd4663ca8a1c27558b4b372a1731f4e",
+    "library": "bafyreiggtvlodgoyvckllhffb6skeygpo4duvw7xfyi3ufc6fx6cuphc24",
+    "proof": "bafkreibls3onmo26relzavfpbof57hxbtfcwl65a6365oprohatn2t3tj4",
+    "rule": "bafyreiep2fzcoz7hr2ljh4kb6kqmuiv4xifvnywt6di6qdihiq6svfvcca"
+   }
+  ],
+  "rules": [
+   {
+    "details": "Asked of a token by a lending market or by a wallet that shows a transfer before the user signs. The token keeps its balances in a Solidity mapping at some slot, and balanceOf answers from it. After every successful transfer(address,uint256): the balance of the caller is lower by exactly the amount. The balance of the recipient is higher by exactly the amount, when the sum stays below 2^256. A transfer to oneself leaves the balance as it was. No other word of the token's storage has changed, no storage of another account, no ether balance, nonce or code of any account and no transient storage. No account is marked for deletion. The rule says nothing about transferFrom, about events or about the value that transfer returns. Model: the EVM of Jaune for the forks Prague, Osaka, BPO1 and BPO2. It says nothing about later forks such as Amsterdam.",
+    "fail": "No mapping of balances fits: balanceOf does not read it, or some successful transfer moves another amount or changes something else.",
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq",
+    "name": "exact-transfer",
+    "rule": "bafyreid3i7mbv4mq6qp6jdb4ypfswc5ve4w4ssqfbp6bbztng332htkghy",
+    "summary": "Does a successful transfer take exactly the amount from the caller, add it to the recipient if it fits below 2^256, and change nothing else?"
+   },
+   {
+    "details": "Asked of a token, for example by a lending market that must not be re-entered. For every message whose calldata begins with the selector of transfer(address,uint256) or transferFrom(address,address,uint256), and for every execution of it, whatever its outcome: no instruction starts a message. That covers CALL, CALLCODE, DELEGATECALL, STATICCALL, CREATE and CREATE2, to any address. Caller, value, gas, state and block are arbitrary. The rule says nothing about what a transfer does to balances, and nothing about other functions. Model: the EVM of Jaune for the forks Prague, Osaka, BPO1 and BPO2. It says nothing about later forks such as Amsterdam.",
+    "fail": "Some execution of transfer or transferFrom starts a call or a contract creation.",
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq",
+    "name": "quiet-transfer",
+    "rule": "bafyreiep2fzcoz7hr2ljh4kb6kqmuiv4xifvnywt6di6qdihiq6svfvcca",
+    "summary": "Do transfer and transferFrom run without starting any call or contract creation?"
+   }
+  ]
+ },
+ "wallet.winterlock.app.cbor": {
+  "blocks": [
+   "1c1ccd7998017bdf141a89fc8dafdad54c882b38b770ea0de343b4acdf454e7a",
+   "0df701a706957ee0914155f5c5b65fdf1ef11154a480fc8677604c03d93641a6",
+   "52f6b954c7bfe7addc15eea0df26877ca77c3c1a57233bff5a8eb8290b0feb45",
+   "56d314cb4eaddec2a5fbfbee2e3828ae22e0b0969a48e885347ddd40c88c2f09",
+   "751d7f06c9a63adda7b6d489d57c93e33b17f874d901b2c3fb2f94c9f828f977",
+   "825719c511d7dec1595b98ccb696139dd86a05dd37b35e968595c41b4f6cda02",
+   "dbe542218e8dfb534b12dacad8c0b1e89ce70d9725c0b5230ac383e178c25e87",
+   "dcf0b375c348a6798d6eb1a1a714fd3f7185b89f302746540d35ee09f671e46b",
+   "ce8429399e13e82bae01a84590bb9ad944861f403dce8d1a6ba1b73cafdbca0c",
+   "d8b0995a2848201fd93f84da6e37e30dbdfd206ec4fe7bd4fe28cf20d375ace9",
+   "2aa19723fc4f7dfd5eff5961aed82797a4b6d30e7bcc4262adb11b71c7f57cb9",
+   "a17ab4e35f876df7720a899fcfd5cbabb96bdaca65d31a74c6edf02d6d5d0de0",
+   "a230ee013466cf9f44da328ae2431a8c4db052431b62acdd27a11131273befb9",
+   "a49965cc8ebcbfe0a3b71857cf7f66722b63a44ea26787f4413d876b5fa77f48",
+   "a5e35eca09cb063e8fa96abc66626be1ce91843e872757e2998bbc6fc2070c8a",
+   "ab5506379e11e432e53a246ee4cc43281df15658170a34bb7c1b53db85efaaa1",
+   "d9d30072f8a6785dbaf22f1cab8959eb0e2823aab773746681999c05d4d47f74",
+   "e39d33c6f16580a1148abda866c323efd7461a5e6bc9beecdc96dad3b41f5c08"
+  ],
+  "places": [
+   {
+    "chain": "eip155:1",
+    "fork": "0xc376cf8b",
+    "from": 1746612311,
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+   },
+   {
+    "chain": "eip155:1",
+    "fork": "0x5167e2a6",
+    "from": 1764798551,
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+   },
+   {
+    "chain": "eip155:1",
+    "fork": "0xcba2a1c0",
+    "from": 1765290071,
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+   },
+   {
+    "chain": "eip155:1",
+    "fork": "0x07c9462e",
+    "from": 1767747671,
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+   },
+   {
+    "chain": "eip155:1",
+    "fork": "0xb58019c7",
+    "from": 1800974423,
+    "reason": "Amsterdam changes the EVM."
+   }
+  ],
+  "proofs": [
+   {
+    "claim": "FAIL",
+    "contract": "1ece7ea47320bc2592793481bf3c66cb6d45c82c7a4255d3b629fa6ff542e287",
+    "proof": "bafkreieck4m4keox33avsw4yzs3jme453bvalxjxwnpjnbmvyqnu63g2ai",
+    "rule": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
+   },
+   {
+    "claim": "PASS",
+    "contract": "eabc7a708f9d7225e58e6d35fd2a7bce80702a0bc2d347ddae21ee6cee48566d",
+    "proof": "bafkreia4dtgxtgabpppriguj7sg27wwvjsecwofxodva3y2dwswn6rkopi",
+    "rule": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
+   },
+   {
+    "claim": "FAIL",
+    "contract": "2669a6fa8bf38a3967e721e5750af553a3dafb07016d69565ae0925ba283a0a6",
+    "proof": "bafkreig34vbcddun7njuwew2zlmmbmpitttq3fzfyc2sgcwdqpqxrqs6q4",
+    "rule": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
+   },
+   {
+    "claim": "PASS",
+    "contract": "582c10d8afe81884f7e43ee6c5a82d705942aa141f89a5de514334f0e6ad7955",
+    "proof": "bafkreian64a2obuvp3qjcqkv6xc3mx67d3yrcvfeqd6im53ajqb5snsbuy",
+    "rule": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
+   },
+   {
+    "claim": "IFF",
+    "contract": "21f1259e0255fe972db477894d213bb7ef2ad4912c0c971f5a9b95893746c9bc",
+    "library": "bafyreiff4npmucolay7i7klkxrtge27bz2iyipuhe5l6fgmlxrx4ebymri",
+    "proof": "bafkreig46czxlq2iuz4y23vrugtrj7j7ogc3rhzqe5dfidjv5ye7m4penm",
+    "rule": "bafyreifcgdxacndgz6pujwrsrlreggumjwyfeqy3mkwn2j5bceysoo7pxe"
+   },
+   {
+    "claim": "IFF",
+    "contract": "a8a0fbd3cdf49e751346664e01b529a58322a814cf8df8d85deb20e63bd6415e",
+    "proof": "bafkreigoqqutthqt5av24aniiwilxgwzisdb6qb5z2gru25bw46k7w6kbq",
+    "rule": "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue"
+   }
+  ],
+  "rules": [
+   {
+    "details": "Checks for the exact SafeProxy 1.4.1 bytecode on chain 1 and compares the implementation in storage slot 0 with the address that you supply. Get that address from a source other than the Safe itself. Owners, modules and the behavior of the implementation are not covered.",
+    "fail": "This is no unmodified Safe 1.4.1 proxy on mainnet, or it runs another implementation than you expect.",
+    "model": "bafyreifetfs4zdv4x7qkhnyyk7hx6ztsfnr2itvcm6d7iqj5q5vv7j37ja",
+    "name": "expected-safe-implementation",
+    "rule": "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue",
+    "summary": "Does this Safe on Ethereum mainnet run the implementation that you expect?"
+   },
+   {
+    "details": "Asked by a wallet of a single-signer account before it shows the account as the user's own. Name your signer with --input signer=ADDRESS. The rule holds when storage slot 0 of the account holds that address, the address is not zero, and this is true of every message that runs the code for the account and of every execution of it that succeeds: With empty calldata, no account of the world has changed. With calldata, the calldata has 160 bytes: recipient, amount, v, r, s, and ECRECOVER resolves the signature to your signer, over 0x19 0x00, the account, the chain id, the nonce in slot 2, the recipient and the amount. About what such a call then does the rule says little: the accounts at the end are those that a successful message of that amount to the recipient leaves, from some state in which slot 2 holds the next nonce. It does not say that the call was in that state, or that nothing else changed. It assumes that address 1 holds no EIP-7702 delegation. Model: the EVM of Jaune for the forks Prague, Osaka, BPO1 and BPO2. It says nothing about later forks such as Amsterdam.",
+    "fail": "Storage slot 0 of the account does not hold your signer, or some call with calldata succeeds without such a signature.",
+    "model": "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq",
+    "name": "signer-only-payment",
+    "rule": "bafyreifcgdxacndgz6pujwrsrlreggumjwyfeqy3mkwn2j5bceysoo7pxe",
+    "summary": "Does every successful call with calldata to this account need a signature of your signer over the recipient and the amount?"
+   },
+   {
+    "details": "You are the owner. You pick a new implementation, and the contract points to it after one call, or after a second call at most 48 hours later. Calls by anyone else change nothing. The limit covers the delay in the contract. It assumes that chain time advances and that your calls are included with enough gas. The implementation pointer is storage slot 1. What the implementation itself does is not covered. In the rule, 172800#256 is 48 hours in seconds.",
+    "fail": "You can't always switch within 48 hours, or somebody else can switch too, or the rule doesn't know this bytecode.",
+    "model": "bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba",
+    "name": "sole-exit-permission-48h",
+    "rule": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe",
+    "summary": "Can you, and nobody else, switch the implementation within 48 hours, even if the vendor disappears?"
+   },
+   {
+    "details": "The administrator can neither pay without your phone and your laptop nor refuse a payment that both approve. The rule reads the answer of canWithdraw(bool,bool,bool). Each flag stands for an approval that was authenticated elsewhere. It knows two compiled example contracts. Other bytecode can't pass, even if its policy is the same.",
+    "fail": "Somebody can pay without both of your keys, or be refused with both, or the rule doesn't know this bytecode.",
+    "model": "bafyreifetfs4zdv4x7qkhnyyk7hx6ztsfnr2itvcm6d7iqj5q5vv7j37ja",
+    "name": "sole-spending-permission",
+    "rule": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a",
+    "summary": "Are both of your keys required for every payment, and always enough?"
+   }
+  ]
+ }
+}

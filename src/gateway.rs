@@ -29,7 +29,7 @@ type Fetch = dyn Fn(&str) -> Result<Vec<u8>> + Send + Sync;
 const NONE: &str = "none";
 
 /// Hosts with an optional port, in order. None of them for the word `none`.
-fn origins(setting: &str) -> Result<Vec<String>> {
+pub(crate) fn origins(setting: &str) -> Result<Vec<String>> {
     if setting == NONE {
         return Ok(vec![]);
     }

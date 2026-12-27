@@ -41,11 +41,11 @@ const MAX_MODELS: usize = 64;
 /// Notices about one model in one list.
 const MAX_NOTICES: usize = 8;
 /// The reason of a notice, in characters, on one line. Nobody verifies it.
-const REASON: usize = 160;
+pub(crate) const REASON: usize = 160;
 /// The name of a kind, in characters.
-const KIND: usize = 32;
+pub(crate) const KIND: usize = 32;
 /// 9999-12-31T23:59:59Z. A later time has no date that every reader writes alike.
-const LAST_TIME: u64 = 253_402_300_799;
+pub(crate) const LAST_TIME: u64 = 253_402_300_799;
 /// The one source that comes with the program. Its root is published like every other one. It always names a list, so an
 /// answer that there is none is no answer: whoever could give it would hide every notice from everybody.
 pub const DEFAULT: &str = "ethotype.eth";
@@ -84,9 +84,10 @@ pub enum Notice {
     Unread { kind: String, whole: Value },
 }
 
-fn one_line(text: &str) -> bool {
+/// Whether a text of a publisher has one line of 1 to `most` characters.
+pub(crate) fn one_line(text: &str, most: usize) -> bool {
     // Line breaks and terminal control characters could imitate other output.
-    text.chars().all(content::printable) && (1..=REASON).contains(&text.chars().count())
+    text.chars().all(content::printable) && (1..=most).contains(&text.chars().count())
 }
 
 /// A Unix time as a date, like 2027-01-26T00:00:00Z.
@@ -114,7 +115,7 @@ impl Notice {
         let fields = value.as_object().ok_or_else(wrong)?;
         let kind = fields.get("kind").and_then(Value::as_str);
         let kind = kind.filter(|kind| content::slug(kind) && kind.len() <= KIND).ok_or_else(wrong)?;
-        let reason = fields.get("reason").and_then(Value::as_str).filter(|text| one_line(text));
+        let reason = fields.get("reason").and_then(Value::as_str).filter(|text| one_line(text, REASON));
         let number = |name: &str| fields.get(name).and_then(Value::as_u64);
         let known = match (kind, fields.len(), reason) {
             ("wrong", 2, Some(reason)) => Some(Self::Wrong { reason: reason.into() }),
@@ -146,7 +147,10 @@ impl Notice {
             Self::Covers { chain, until, reason } => (reason, *chain > 0 && *until <= LAST_TIME),
             Self::Unread { .. } => return Ok(()),
         };
-        need!(one_line(reason), "The reason of a notice must be one line of 1 to {REASON} printable characters");
+        need!(
+            one_line(reason, REASON),
+            "The reason of a notice must be one line of 1 to {REASON} printable characters"
+        );
         need!(numbers, "A notice of the kind covers needs the number of a chain and a Unix time before the year 10000");
         Ok(())
     }

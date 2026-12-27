@@ -16,7 +16,7 @@ pub type Get<'a> = &'a dyn Fn(&str, usize) -> Result<Vec<u8>>;
 pub const MAX_INDEX: usize = 1024;
 
 /// The model and the predicate that the block behind a property CID links.
-fn links(raw: &[u8]) -> Result<(String, String)> {
+pub(crate) fn links(raw: &[u8]) -> Result<(String, String)> {
     let model = raw.get(12..48).map(text).unwrap_or_default();
     let expression = raw.last_chunk::<36>().map(|link| text(link)).unwrap_or_default();
     need!(

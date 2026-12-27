@@ -11,6 +11,7 @@ pub mod composition;
 pub mod content;
 pub mod display;
 pub mod dnssec;
+pub mod document;
 pub mod domains;
 pub mod ens;
 pub mod error;

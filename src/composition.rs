@@ -32,6 +32,11 @@ impl Claim {
         }
     }
 
+    /// The claim with this name.
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|claim| claim.name() == name)
+    }
+
     /// Whether the claim is about an evaluator. Then the rule has values, and otherwise it has none.
     pub fn tests(self) -> bool {
         matches!(self, Self::Iff | Self::If)
@@ -77,7 +82,7 @@ impl Header {
             need!(named == rule, "This proof is about the rule {named} and not about {rule}");
         }
         let mut words = line.split(' ');
-        let claim = words.nth(1).and_then(|word| Claim::ALL.into_iter().find(|claim| claim.name() == word));
+        let claim = words.nth(1).and_then(Claim::named);
         let mut field = words.skip(3).map(|word| Some(word).filter(|&word| word != "-"));
         let library = field.next().ok_or_else(wrong)?.map(String::from);
         let evaluator = field.next().ok_or_else(wrong)?.map(|row| row.parse().map_err(|_| wrong())).transpose()?;
@@ -95,6 +100,8 @@ impl Header {
 /// What a proof says that it is about, for a reader who does not have the contract or asks about nothing yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct About {
+    /// None for a word that is no claim of this version.
+    pub claim: Option<Claim>,
     pub rule: String,
     /// The SHA-256 of the contract.
     pub digest: String,
@@ -104,9 +111,14 @@ pub struct About {
 /// Nothing here is checked but the form. None for a block that is no proof.
 pub fn about(raw: &[u8]) -> Option<About> {
     let words: Vec<&str> = first(raw)?.split(' ').collect();
-    let ["pcc-proof-v1", _, rule, _, digest, library, ..] = words[..] else { return None };
+    let ["pcc-proof-v1", claim, rule, _, digest, library, ..] = words[..] else { return None };
     let library = Some(library).filter(|key| valid(key, Codec::Dag)).map(String::from);
-    valid(rule, Codec::Dag).then(|| About { rule: rule.into(), digest: digest.into(), library })
+    valid(rule, Codec::Dag).then(|| About {
+        claim: Claim::named(claim),
+        rule: rule.into(),
+        digest: digest.into(),
+        library,
+    })
 }
 
 /// The first line without its end, if it is short enough.
@@ -202,7 +214,8 @@ mod tests {
             let other = Header::read(format!("{line}\n").as_bytes(), &leaf, code).unwrap_err().text;
             assert_eq!(other, format!("This proof is about the rule {rule} and not about {leaf}"));
             let about = about(format!("{line}\n").as_bytes()).unwrap();
-            assert_eq!((about.rule, about.digest, about.library), (rule.clone(), digest.clone(), header.library));
+            assert_eq!((about.claim, about.library), (Some(header.claim), header.library));
+            assert_eq!((about.rule, about.digest), (rule.clone(), digest.clone()));
         }
         // The longest one has eight premises about all contracts.
         let long = Header {
