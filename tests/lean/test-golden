@@ -133,8 +133,10 @@ class Corpus:
     def all(self):
         catalogs = {}
         for path in sorted((ROOT / "catalogs").glob("*.toml")):
-            rules = tomllib.loads(path.read_text())["properties"]
-            catalogs[path.stem] = {name: rule["cid"] for name, rule in rules.items()}
+            listed = tomllib.loads(path.read_text())
+            # A name such as ethotype.eth has notices about models and no rules.
+            if "notices" not in listed:
+                catalogs[path.stem] = {name: rule["cid"] for name, rule in listed["properties"].items()}
         # Lake builds examples/full-model, with a model of the EVM that is not here. tests/full-model has its CIDs.
         names = sorted({path.parent.name for path in EXAMPLES.glob("*/ethotype.toml")} - {"full-model", "wallet-rules"})
         notes = {"wallet-rules": self.build("wallet-rules")}
