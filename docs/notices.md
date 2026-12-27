@@ -45,7 +45,7 @@ A notice that does not speak against this check changes nothing in the answer. I
 
 ```console
 $ ethotype check right-to-exit runtime.hex
-Notice from winterlock.app: The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM. It does not speak against this check.
+Notice from winterlock.app: The model describes chain 1 only before 2027-01-26T14:40:23Z. Amsterdam changes the EVM. It does not speak against this check.
 PASS source=runtime proof=bafkreiaczgmuwdbw5jqqpbkpy7qtub7u2x2rjdojgqvrhxe752nbwjlpkm runtime_sha256=eabc7a70…
 ```
 
@@ -131,7 +131,7 @@ This has a price, and you should know it:
 - **Whoever can block the lookup can hide a new notice.** That is somebody who controls your network, your resolver or the gateways. For a name in ENS one of the two Ethereum services is enough, with an answer that differs. For a week after the last read nothing shows this. After that every check says that the list could not be read, for as long as the lookup is blocked, and still gives its verdict. A script that does not read stderr or `unread_notice_lists` never notices.
 - **Whoever can answer DNS in place of the domain can repeat an old signed answer.** It names the old root, and the machine takes that for a fresh read. So a new notice stays hidden without a sign until the old signature expires. The zone decides when that is, often after days or weeks. Then the week above begins.
 - **Two Ethereum services that lie in the same way can replace the list of `ethotype.eth`**, or of another name in ENS. They can name an old root, which hides a new notice for as long as they do. They can also name a root of their own, with notices that nobody has published, or without one that your machine has read before.
-- **Whoever controls the name `ethotype.eth` can turn a PASS into UNKNOWN for everybody**, with a notice against the model, and can take a notice back. He can never turn anything into a PASS or a FAIL this way, and neither can those services. You can [accept the model](#accept-a-model-in-spite-of-a-notice) or name other sources.
+- **Whoever controls the name `ethotype.eth` can turn a PASS into UNKNOWN for everybody**, with a notice against the model, and can take a notice back. They can never turn anything into a PASS or a FAIL this way, and neither can those services. You can [accept the model](#accept-a-model-in-spite-of-a-notice) or name other sources.
 - Nobody can add a notice for a domain in DNS without its signature. A notice that your machine has read keeps counting while the list cannot be read, however long.
 - An answer "no such record" counts only with a proof. For DNS that is a DNSSEC signature, and only BIND `delv` can check one here, because the validator that is part of Ethotype verifies records and not their absence. For ENS it is an empty text record from two Ethereum services or from your own, and for `ethotype.eth` nothing counts as one. Without a proof the lookup has failed, and the check says so like in every other case. So nobody can hide a list by saying that there is none.
 - Whoever can write into the folder of copies can hide notices. Ethotype uses the folder only if it and the folders above it are yours and nobody else can write to them. With `ETHOTYPE_NO_CACHE=1` there are no copies and every check asks.
@@ -147,7 +147,7 @@ Write the notices in a TOML file, one table for each.
 model = "bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba"
 kind = "covers"
 chain = 1
-until = 1800921600
+until = 1800974423
 reason = "Amsterdam changes the EVM."
 
 [[notices]]
@@ -161,14 +161,14 @@ reason = "SSTORE refunds are wrong."
 ```console
 $ ethotype publish notices notices.toml --domain example.org
 Reading what example.org publishes now…
-bafyreihdtu…  The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.
+bafyreihdtu…  The model describes chain 1 only before 2027-01-26T14:40:23Z. Amsterdam changes the EVM.
 bafyreihdtu…  The model is known to be wrong. SSTORE refunds are wrong.
-list of notices bafkreigbyqlfb4pqxslcgounihphe5amc2rtbu6ksyhpoellqyinyahkoa (241 bytes)
-root bafkreifvzidd2fba56zpyolljzuansviquv2b3rakpfc3omr3klq4fyh7a (239 bytes)
-Compared with bafkreig7tkndqfoqczy4csfch2keczrbg5huxfbhipdtzzbqsiqtrcdrha, the present root of example.org: rules kept, notices new, proofs kept.
+list of notices bafkreigbyv2hzjmsqhloksajrgfz66advocsb5ndh36dejlr3orapoxvya (241 bytes)
+root bafkreifl6dmqmxnsgc3sglmx5jcgrqcfkah2a6uwfzghibk2bak2yqxwlq (239 bytes)
+Compared with bafkreidn3bllbyxdyclcy2kbyielq67nmajz7fb4465nt2jqaswk2elvra, the present root of example.org: rules kept, notices new, proofs kept.
 Put this record in place of the present one, before you publish anything else for the domain:
-_dnslink.etho.example.org. IN TXT "dnslink=/ipfs/bafkreifvzidd2fba56zpyolljzuansviquv2b3rakpfc3omr3klq4fyh7a"
-bafkreifvzidd2fba56zpyolljzuansviquv2b3rakpfc3omr3klq4fyh7a
+_dnslink.etho.example.org. IN TXT "dnslink=/ipfs/bafkreifl6dmqmxnsgc3sglmx5jcgrqcfkah2a6uwfzghibk2bak2yqxwlq"
+bafkreifl6dmqmxnsgc3sglmx5jcgrqcfkah2a6uwfzghibk2bak2yqxwlq
 ```
 
 The command checks that each CID names a model, pins the list and prints the CID of a root with it on stdout. With `--domain` that root keeps the [rules and proofs of the domain](catalogs.md#what-a-command-replaces-and-what-it-keeps), and the command prints the record on stderr. It changes no domain. Only the owner of the domain can set the record, and a DNS zone must be signed.

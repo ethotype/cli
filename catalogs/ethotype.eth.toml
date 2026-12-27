@@ -1,0 +1,13 @@
+# Source of the notices at ethotype.eth, which every check reads. Publish them with
+#   ethotype publish notices catalogs/ethotype.eth.toml --domain ethotype.eth
+# This name has notices only. Keep the list there also when it is empty, with the single line: notices = []
+
+# The full EVM model of examples/full-model covers Prague, Osaka, BPO1 and BPO2. Amsterdam starts on mainnet at slot
+# 16179200, epoch 505600 in https://github.com/ethereum/consensus-specs/blob/master/configs/mainnet.yaml.
+# That is 1606824023 + 12 * 16179200 = 1800974423, or 2027-01-26T14:40:23Z.
+[[notices]]
+model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+kind = "covers"
+chain = 1
+until = 1800974423
+reason = "Amsterdam changes the EVM, and this model ends with BPO2."
