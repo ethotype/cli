@@ -207,11 +207,10 @@ gives `leanchecker` one module per call: with several modules in one call, `lean
 4.36.0 crashed here with a segmentation fault before it replayed any of them.
 
 Measured on a shared machine with other work running, `LEAN_NUM_THREADS=2`, `lean -j1` and two
-modules at once: a build of the whole folder from nothing, then 65 modules, took 4 minutes and 22
-seconds, and no process used more than 2.7 GB. The 62 modules of today took 8 minutes and 56 seconds
-while three other jobs ran. `dai/Check.lean`, where the kernel decides the
-certificate for 7,904 bytes, is the heaviest module: 84 seconds. The replay of the 65 modules, one
-after the other, took 7 minutes and 53 seconds and 2.1 GB. `build.py --lift` takes two seconds.
+modules at once: a build of the whole folder from nothing, 58 modules, took 3 minutes and 3 seconds, and no
+process used more than 2.3 GB. `lib/CheckNat.lean` takes 10 to 22 seconds of that, and `dai/Check.lean`, where
+the kernel decides the certificate for 7,904 bytes, 4 to 6. The replay of the 58 modules, one after the other,
+took 3 minutes and 54 seconds and 1.4 GB. `build.py --lift` takes a second.
 
 ### What the six proofs rest on
 
@@ -402,7 +401,7 @@ AdaptiveCurveIrm shows whether another contract fits. It has a certificate and n
 [below](#adaptivecurveirm-has-a-certificate-and-no-rule). Its library of the second layer rests on this
 general library and declares nothing but its bytes and its certificate. The
 names in `general.roots` come out the same when this contract is left out of the choice. The program's checker
-says PASS for a rule that every contract satisfies, with this library under the proof, in 56 seconds.
+says PASS for a rule that every contract satisfies, with this library under the proof, in 38 seconds.
 
 **A rule with inputs** has in the head of its table where the checker takes each input from.
 `signer-only-payment` has two: `storage:0`, the word in storage slot 0 of the account, and
@@ -464,8 +463,8 @@ the theorem of a proof. The program allows 20,000,000 for the model, 120,000,000
 that the process had, with the layers below. The text of a proof is its table.
 
 The general library decides what a first check costs, and it is the same for every contract. The certificate
-adds 140 to 240 steps for each byte, less than a second for each of these contracts. How that is done, what it cost
-before and what it costs for contracts of up to 24,468 bytes is in
+adds 140 to 240 steps for each byte, less than a second for each of these contracts. How that is done, what
+it cost before and what it costs for contracts of up to 24,468 bytes is in
 [How the kernel checks a certificate](#how-the-kernel-checks-a-certificate).
 
 A check as a user sees it, with a new home for each of the six:
@@ -501,14 +500,13 @@ python3 measure.py layers                # count the steps of each layer
 `export.py` writes the model, the tables, the libraries and the proofs, lets the program's checker read
 every proof again from the files, cuts everything into blocks and compares the CIDs with
 `unpublished.json`. For the rule with inputs the checker answers twice: PASS for inputs that the
-evaluator accepts and FAIL for inputs that it refuses. With all five contracts one run took 34 minutes and
-another 23, and Lean needs more than 4 GB for some steps. The blocks and `manifest.json` go to
+evaluator accepts and FAIL for inputs that it refuses. With all five contracts one run took 12 minutes and
+another 15, and Lean needs more than 4 GB for some steps. The blocks and `manifest.json` go to
 `~/.cache/ethotype-full-model/export-437/blocks`. The formats are written a second time in Ethotype's
 `tests/integration/formats.py`, and `export.py` takes the CIDs from there, not from the program.
 
-A second run gave the same 57 blocks, byte for byte. It used another copy of this folder at another
-place, compiled all of it again there, one module at a time, and chose the names in `general.roots` again.
-Both runs used the same built model of Jaune and Blanc.
+A second run gave the same 58 blocks, byte for byte. It used another copy of this folder at another
+place and compiled all of it again there. Both runs used the same built model of Jaune and Blanc.
 
 `measure.py checks` runs `ethotype check` with nothing but the folder of blocks. The same by hand, for
 one proof:
@@ -608,19 +606,19 @@ now. The first five contracts are those of this folder:
 | DAI | 7,904 | 62,449,454 | 1,183,596 | 150 | 80.8 s | 0.9 s | 999 KB | 646 KB |
 | The account | 117 | 747,321 | 27,595 | 236 | 0.8 s | 0.1 s | 62 KB | 40 KB |
 | AdaptiveCurveIrm | 2,717 | 24,005,589 | 578,133 | 213 | 27.4 s | 0.5 s | 703 KB | 456 KB |
-| Maker's Vat | 13,493 | 85,055,349 | 1,816,390 | 135 | 106.5 s | 1.3 s | 1.5 MB | 1.0 MB |
-| Compound's cUSDC | 18,970 | 187,551,616 | 3,801,760 | 200 | 232.4 s | 3.4 s | 3.5 MB | 2.5 MB |
-| Compound's CErc20Delegate | 21,982 | 212,146,518 | 4,315,493 | 196 | 250.0 s | 6.2 s | 4.0 MB | 2.8 MB |
-| Compound's Comptroller | 24,468 | 337,993,740 | 5,892,692 | 241 | 367.3 s | 8.9 s | 4.7 MB | 3.2 MB |
-| USDT, with `--fold` | 11,075 | not measured | 1,583,812 | 143 | not measured | 1.3 s | not measured | 948 KB |
-| Uniswap's Router02, with `--no-join-entries --fold` | 21,943 | not measured | 3,957,627 | 180 | not measured | 7.6 s | not measured | 2.1 MB |
+| Maker's Vat | 13,493 | 85,055,349 | 1,816,390 | 135 | 106.5 s | 1.4 s | 1.5 MB | 1.0 MB |
+| Compound's cUSDC | 18,970 | 187,551,616 | 3,801,760 | 200 | 232.4 s | 3.5 s | 3.5 MB | 2.5 MB |
+| Compound's CErc20Delegate | 21,982 | 212,146,518 | 4,315,493 | 196 | 250.0 s | 4.2 s | 4.0 MB | 2.8 MB |
+| Compound's Comptroller | 24,468 | 337,993,740 | 5,892,692 | 241 | 367.3 s | 9.1 s | 4.7 MB | 3.2 MB |
+| USDT, with `--fold` | 11,075 | not measured | 1,583,812 | 143 | not measured | 1.4 s | not measured | 948 KB |
+| Uniswap's Router02, with `--no-join-entries --fold` | 21,943 | not measured | 3,957,627 | 180 | not measured | 3.5 s | not measured | 2.1 MB |
 
 "Steps", "text" and processor time are those of the library with the certificate, as in
-[What it costs](#what-it-costs). The program allows a library 120,000,000 steps and a check 150 seconds of
-processor time in all. Before, the Vat would have used most of that, and the three contracts of Compound were
-beyond it. The bytes and the certificates of the larger contracts are not in this folder, and no rule is proved
-for them. Blanc's lifter needs the options named in the table for USDT and
-Router02. `Cert.checkNat` needs nothing special for such certificates.
+[What it costs](#what-it-costs). The program allows a library 120,000,000 steps and a check 150 seconds of processor
+time in all. Before, the Vat would have used most of that, and the three contracts of Compound were beyond
+it. The bytes and the certificates of the larger contracts are not in this folder, and no rule is proved for
+them. Blanc's lifter needs the options named in the table for USDT and Router02. `Cert.checkNat` needs
+nothing special for such certificates.
 
 To see that a contract of this size passes in whole, the program's checker was given a rule that every contract
 satisfies, with the certificate of the Comptroller, 24,468 bytes, under the proof. It said PASS in 60 seconds
@@ -628,9 +626,9 @@ with a new home, 59 of them processor time, while the machine had a lot of other
 24,576 bytes.
 
 What still grows with a contract is the text of its certificate, 74 to 131 bytes for each byte of the larger
-contracts. The Comptroller's is 3.2 MB in four blocks, 495 KB compressed. A fifth of its steps go into making
-the number from the list of bytes. For whoever makes the blocks, Lean needs more time for `Cert.lean` than for the check:
-45 seconds and 2.4 GB for the Comptroller.
+contracts. The Comptroller's is 3.2 MB in four blocks, 495 KB compressed. A fifth of its steps go into
+making the number from the list of bytes. For whoever makes the blocks, Lean needs more time for `Cert.lean`
+than for the check: 45 seconds and 2.4 GB for the Comptroller.
 
 ## quiet-transfer
 
