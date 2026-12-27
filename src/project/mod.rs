@@ -1563,7 +1563,9 @@ fn checked(get: property_dag::Get, property: &str, code: &[u8], proof: &str) -> 
     let mut folder = Folder::new(&codes, &[])?;
     folder.add(&rule, &raw, &[0], &[])?;
     for (at, (_, key)) in header.premises.iter().enumerate() {
-        folder.premise(at, &property_dag::read(get, key)?)?;
+        let premise = property_dag::read(get, key)?;
+        need!(premise.model() == rule.model(), "A premise is a rule on the same model, and {key} is on another one");
+        folder.premise(at, &premise)?;
     }
     let mut log = Log::quiet();
     let question = folder.question("validate", rule.model(), &libraries)?;

@@ -521,6 +521,15 @@ def meaning(work, home):
     refuse("absent", "", "import Mathlib.Order\ndef Rule (code : ByteArray) : Prop := code.size < 5\n",
            "Rule.lean imports Mathlib.Order, which is neither a file of this project nor a part of Lean", "lakefile.toml",
            model='model = ["Rule"]\n')
+    # A wallet loads one model for a proof and its premises. So a build does not promise more.
+    Project(work / "premise", {
+        "ethotype.toml": 'model = ["Words"]\n[properties]\nrule = "Rule.lean"\nplain = "Plain.lean"\n'
+                         '[contracts.token]\ncode = "token.hex"\nproofs = ["Token.lean"]\n',
+        "Words.lean": limit, "token.hex": "00", "Rule.lean": "import Words\ndef Rule (code : ByteArray) : Prop := code.size < Words.limit\n",
+        "Plain.lean": "def Plain (code : ByteArray) : Prop := code.size < 5\n",
+        "Token.lean": "import Rule\nimport Plain\nimport Ethotype.Token\n"
+                      "theorem Token.rule (h : Plain Token.code) : Rule Token.code := Nat.lt_trans h (by decide)\n"}, home).refused(
+        "Token.rule is no proof of rule for a wallet", "A premise is a rule on the same model")
 
 
 def sides(work, home):

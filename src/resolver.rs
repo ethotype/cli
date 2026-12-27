@@ -60,8 +60,8 @@ struct Search<'a> {
     target: Fact,
     codes: &'a [Vec<u8>],
     rules: BTreeMap<String, Rule>,
-    /// Published proofs by property and code.
-    cache: HashMap<(String, Vec<u8>), Blocks>,
+    /// Proofs by property and code: those in this directory, and published ones.
+    cache: HashMap<(String, Vec<u8>, bool), Blocks>,
     steps: usize,
     /// Whether the user has chosen the proof that answers the question. Then they learn why its library fails.
     chosen: bool,
@@ -83,17 +83,24 @@ impl Search<'_> {
         Ok(found)
     }
 
-    /// Up to four published blocks for a premise. Many facts can share them.
-    fn published(&mut self, prop: &str, code: &[u8]) -> Result<Blocks> {
-        let key = (prop.to_string(), code.to_vec());
+    /// Up to four blocks for a premise, from this directory or published ones. Many facts can share them.
+    fn blocks(&mut self, prop: &str, code: &[u8], published: bool) -> Result<Blocks> {
+        let key = (prop.to_string(), code.to_vec(), published);
         if let Some(blocks) = self.cache.get(&key) {
             return Ok(blocks.clone());
         }
         let mut blocks = vec![];
-        offers(self.world, prop, code, None, &mut |block| {
-            blocks.push(block);
-            Ok(blocks.len() < MAX_OFFERS)
-        })?;
+        if published {
+            let own = self.blocks(prop, code, false)?;
+            offers(self.world, prop, code, None, &mut |block| {
+                if !own.contains(&block) {
+                    blocks.push(block);
+                }
+                Ok(blocks.len() < MAX_OFFERS)
+            })?;
+        } else {
+            blocks.extend(self.world.saved(prop, code).into_iter().take(MAX_OFFERS).map(|(_, block)| block));
+        }
         Ok(self.cache.entry(key).or_insert(Rc::new(blocks)).clone())
     }
 
@@ -106,9 +113,12 @@ impl Search<'_> {
             return Ok(true);
         }
         let code = &self.codes[fact.1[0]];
-        for block in self.published(&fact.0, code)?.iter() {
-            if !self.offer(fact, active, &plan, block, visit)? {
-                return Ok(false);
+        // Nothing is looked up as long as the proofs of this project are enough.
+        for published in [false, true] {
+            for block in self.blocks(&fact.0, code, published)?.iter() {
+                if !self.offer(fact, active, &plan, block, visit)? {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
@@ -469,6 +479,25 @@ mod tests {
         assert_eq!(found.iter().map(|part| &part.proof).collect::<Vec<_>>(), [&world.blocks.borrow()[&leaf], &block]);
         // Only the proof of the premise is looked up.
         assert_eq!(world.called("discover"), 1);
+    }
+
+    #[test]
+    fn premises_from_this_directory_come_first() {
+        let mut world = world();
+        let top = offer(&mut world, "target", PROXY, &["0:leaf"], "");
+        let known = offer(&mut world, "leaf", PROXY, &[], "one");
+        let other = offer(&mut world, "leaf", PROXY, &[], "two");
+        let block = |key: &String| world.blocks.borrow()[key].clone();
+        let mine = deflate(&[&line(PROXY, &Header::new(Claim::Pass)), &b"mine"[..]].concat(), 9);
+        let saved = [mine.clone(), block(&known)].map(|proof| (format!("a.{}.pcc", key("leaf")).into(), proof));
+        world.saved = saved.to_vec();
+        world.calls.take();
+        let plan = |leaf: &String| vec![(leaf.clone(), vec![0]), (top.clone(), vec![0])];
+        let mine = cid(&mine, Codec::Raw);
+        assert_eq!(candidates(&world, &[PROXY], 1), [plan(&mine)]);
+        assert_eq!(world.called("discover"), 1);
+        // They decide nothing. The published ones follow, each once.
+        assert_eq!(candidates(&world, &[PROXY], 9), [mine, known, other].map(|leaf| plan(&leaf)));
     }
 
     #[test]

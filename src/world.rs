@@ -539,8 +539,9 @@ pub mod fake {
             Ok(if text.starts_with("pcc-names-v1") { Ok(text) } else { Err("they are something else".into()) })
         }
 
-        fn saved(&self, _: &str, _: &[u8]) -> Vec<(PathBuf, Vec<u8>)> {
-            self.saved.clone()
+        fn saved(&self, reference: &str, _: &[u8]) -> Vec<(PathBuf, Vec<u8>)> {
+            let label = format!(".{}.", reference.rsplit('/').next().unwrap());
+            self.saved.iter().filter(|(path, _)| path.to_string_lossy().contains(&label)).cloned().collect()
         }
 
         fn verify(
