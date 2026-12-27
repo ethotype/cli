@@ -1,5 +1,5 @@
 //! The first theorem about a contract, and the lines of ethotype.toml that go with it.
-use super::form::{self, Entry, Form, camel};
+use super::form::{Entry, Form, camel};
 use crate::{
     catalog,
     content::slug,
@@ -98,7 +98,7 @@ pub fn contract_name(form: &Form, file: &Path) -> String {
     }
     name.truncate(40);
     let name = name.trim_matches('-');
-    let free = |name: &str| form::free(name) && !form.contracts.contains_key(name) && !form.rules.contains_key(name);
+    let free = |name: &str| !form.contracts.contains_key(name) && !form.rules.contains_key(name);
     let plain = slug(name) && name.starts_with(|c: char| c.is_ascii_lowercase()) && free(name);
     if plain {
         return name.into();
@@ -353,7 +353,7 @@ mod tests {
             ("__a_b--c.hex", "a-b-c"),
             ("a.hex", "contract-a"),
             ("size.hex", "contract-size"),
-            ("table.hex", "contract-table"),
+            ("table.hex", "table"),
             ("0x00.hex", "contract-0x00"),
             ("é.hex", "contract"),
         ] {

@@ -77,11 +77,6 @@ pub fn camel(label: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Whether a contract or a published rule can have this name. Ethotype.Table is a file of ours.
-pub fn free(name: &str) -> bool {
-    name != "table"
-}
-
 /// A regular file of the project, by a path that stays inside it and follows no link.
 pub fn file<'a>(here: &Path, name: Option<&'a str>, purpose: &str, example: &str) -> Result<&'a str> {
     let name = name.ok_or_else(|| invalid!("{purpose} must name a file of this project, such as {example}"))?;
@@ -136,15 +131,8 @@ impl Form {
         }
         let wrong = || invalid!("Expected a table [contracts.NAME] with code and proofs for each contract");
         let contracts = whole.get("contracts").map(|value| value.as_table().ok_or_else(wrong)).transpose()?;
-        need!(
-            form.rules.iter().all(|(label, entry)| free(label) || !matches!(entry, Entry::Cid(_))),
-            "No Lean file can import a published rule under the name table. Give it another one in ethotype.toml"
-        );
         for (name, value) in contracts.into_iter().flatten() {
-            need!(
-                slug(name) && name.len() <= 63 && free(name),
-                "Invalid contract name {name}. Use lowercase names like my-token"
-            );
+            need!(slug(name) && name.len() <= 63, "Invalid contract name {name}. Use lowercase names like my-token");
             need!(
                 !form.rules.contains_key(name),
                 "{name} is the name of a rule and of a contract. Lean files import both by name, so rename one"

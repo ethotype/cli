@@ -308,6 +308,14 @@ def newcomer(work, blocks, note):
     project.refused("speaks about 2 contracts", command=("prove", rules["paired"], "Small.hex"))
     # Every proof is there after all that.
     assert len(project.note()["proofs"]) == 3
+    # A rule or a contract can have the name table. Only a file of Ethotype's own had it before.
+    for name, files, args in (("rule", {"mine.hex": "6001ff", "ethotype.toml": f'[properties]\ntable = "{rules["short"]}"\n'},
+                               ("table", "mine.hex")), ("contract", {"table.hex": "6001ff"}, (rules["short"], "table.hex"))):
+        project = Project(work / f"table-{name}", files, work / "other-home", ETHOTYPE_BLOCKS=str(blocks), **NOWHERE)
+        assert project.run("prove", *args).stdout.startswith("CHECKED ")
+        assert {"Table.lean", "Table_.lean"} < {path.name for path in (project.folder / "Ethotype").iterdir()}
+        project.run("build")
+        assert project.run("check", *args).stdout.startswith("PASS")
 
 
 def renamed(work, home):
@@ -664,7 +672,7 @@ def direct(work, home):
 
 
 def replaced(work, home):
-    """Files called Model.lean and Library.lean give way to the published ones that ethotype.toml names later."""
+    """A project names a published model and library in place of its own files Model.lean and Library.lean."""
     toml = ('model = {}\nlibrary = {}\n[properties]\nshort = "Short.lean"\n[contracts.token]\ncode = "token.hex"\n'
             'proofs = ["Token.lean"]\n')
     fact = "import Model\ntheorem Fact.size (n : Nat) (h : n < {0}) : n < Model.limit := h\n"
@@ -682,8 +690,12 @@ def replaced(work, home):
     second.run("build")
     assert second.note()["properties"] != note["properties"]
     shutil.copytree(first.folder / ".ethotype/blocks", second.folder / ".ethotype/blocks", dirs_exist_ok=True)
-    # The files are still there, and so is what Ethotype has compiled from them.
     second.write({"ethotype.toml": toml.format(*(json.dumps(note[layer]) for layer in ("model", "library")))})
+    # As long as the files are there, nobody can tell what an import means.
+    for name in ("Model", "Library"):
+        second.refused(f"Rename {name}.lean. {name} is the published one that ethotype.toml names")
+        (second.folder / f"{name}.lean").rename(second.folder / f"Old{name}.lean")
+    # What Ethotype has compiled from them is still there.
     second.run("env", "lean", "Use.lean")
     # Texts that nobody has used for a month do not stay in the cache.
     unused = home / "cache/ethotype/texts" / ("0" * 64)

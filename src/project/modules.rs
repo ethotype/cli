@@ -135,6 +135,8 @@ pub fn closure(
         }
         let name = file(&module);
         let mut found = vec![];
+        let hidden = shipped(&module) && sys::regular(&here.join(&name));
+        need!(!hidden, "Rename the folder of {name}, because {} is a part of Lean", first(&module));
         if !shipped(&module) && !generated(&module) && form::named(&module) {
             if sys::regular(&here.join(&name)) {
                 found.push((here, name.clone()));
@@ -295,7 +297,13 @@ impl Lean {
     }
 
     fn own(&mut self, module: &str, open: &mut Vec<String>, log: &mut Log, limit: Limit) -> Result<String> {
-        if let Some(stamp) = self.stamps.get(module).or_else(|| self.given.get(module)) {
+        if let Some(stamp) = self.stamps.get(module) {
+            return Ok(stamp.clone());
+        }
+        if let Some(stamp) = self.given.get(module) {
+            let name = file(module);
+            let hidden = sys::present(&self.here.join(&name));
+            need!(!hidden, "Rename {name}. {module} is the published one that ethotype.toml names");
             return Ok(stamp.clone());
         }
         if shipped(module) {
@@ -472,6 +480,11 @@ mod tests {
                 fs::remove_file(path).unwrap();
             }
         }
+        // Lean takes its own module without a word about the file.
+        fs::create_dir(here.join("Std")).unwrap();
+        fs::write(here.join("Std/Mine.lean"), "").unwrap();
+        let err = closure(&here, &[], &["Std.Mine".into()]).unwrap_err().text;
+        assert_eq!(err, "Rename the folder of Std/Mine.lean, because Std is a part of Lean");
     }
 
     #[test]

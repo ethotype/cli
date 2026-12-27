@@ -19,9 +19,14 @@ use std::{
 /// The first line of every such file. Only a file that starts with it is ever replaced.
 const MARK: &str = "/- Written by ethotype from ethotype.toml. The next ethotype build replaces it.";
 
+/// The module that reads the tables. No label and no contract becomes a name that ends in `_`, so a rule can be called
+/// table, also where a file system does not tell upper from lower case.
+const TABLE: &str = "Table_";
+
 /// What a module below `Ethotype` is.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Kind<'a> {
+    /// The one that reads the tables.
     Table,
     /// The label of a published rule.
     Rule(&'a str),
@@ -32,8 +37,16 @@ pub enum Kind<'a> {
 /// What such a module of this project has.
 pub fn kind<'a>(form: &'a Form, module: &str) -> Result<Kind<'a>> {
     let name = module.split_once('.').map_or("", |(_, name)| name);
-    if name == "Table" {
+    if name == TABLE {
         return Ok(Kind::Table);
+    }
+    let published = form.rules.iter().filter(|(_, entry)| matches!(entry, Entry::Cid(_))).map(|(label, _)| label);
+    let names: Vec<_> = published.chain(form.contracts.keys()).collect();
+    // On a file system that does not tell upper from lower case, one of these files would replace the other one.
+    if let [one, other, ..] =
+        names.iter().filter(|known| camel(known).eq_ignore_ascii_case(name)).collect::<Vec<_>>()[..]
+    {
+        return Err(invalid!("{one} and {other} would have the same file for Lean on some computers. Rename one"));
     }
     if let Some((label, entry)) = form.rules.iter().find(|(label, _)| camel(label) == name) {
         return match entry {
@@ -47,8 +60,7 @@ pub fn kind<'a>(form: &'a Form, module: &str) -> Result<Kind<'a>> {
     if let Some((name, _)) = form.contracts.iter().find(|(known, _)| camel(known) == name) {
         return Ok(Kind::Contract(name));
     }
-    let names = form.rules.iter().filter(|(_, entry)| matches!(entry, Entry::Cid(_))).map(|(label, _)| label);
-    let names: Vec<_> = names.chain(form.contracts.keys()).map(|name| format!("{GENERATED}.{}", camel(name))).collect();
+    let names: Vec<_> = names.into_iter().map(|name| format!("{GENERATED}.{}", camel(name))).collect();
     Err(invalid!(
         "A file imports {module}, and ethotype.toml has no published rule and no contract of that name. It has {}",
         if names.is_empty() { "none at all".into() } else { names.join(", ") }
@@ -73,7 +85,7 @@ pub fn rule(label: &str, cid: &str, rule: &Rule, given: Option<&[u8]>, imports: 
     let word = if given.is_some() { "named%" } else { "published%" };
     let names = inputs::names(rule)?;
     let (codes, values) = inputs::split(&names);
-    let mut text = format!("{MARK}\n   It has the published rule {label}, {cid} -/\nimport {GENERATED}.Table\n");
+    let mut text = format!("{MARK}\n   It has the published rule {label}, {cid} -/\nimport {GENERATED}.{TABLE}\n");
     for module in imports {
         let _ = writeln!(text, "import {module}");
     }
@@ -96,7 +108,7 @@ pub fn rule(label: &str, cid: &str, rule: &Rule, given: Option<&[u8]>, imports: 
 /// The file for a contract.
 pub fn contract(name: &str, file: &str, code: &[u8]) -> String {
     format!(
-        "{MARK}\n   It has the contract {name}, the bytes in {} -/\nimport {GENERATED}.Table\n\n\
+        "{MARK}\n   It has the contract {name}, the bytes in {} -/\nimport {GENERATED}.{TABLE}\n\n\
          set_option maxRecDepth {} in\n/-- The bytecode of {name}. -/\n\
          noncomputable def {}.code : ByteArray := contract% \"{}\"\n",
         comment(file),
@@ -135,10 +147,10 @@ pub fn write(here: &Path, module: &str, text: &str) -> Result {
     fs::rename(&staged, &path).map_err(|err| Error::file(path, err))
 }
 
-/// The module that reads the tables.
+/// Write the module that reads the tables.
 pub fn table(here: &Path) -> Result {
     let text = format!("{MARK} -/\n{}", String::from_utf8_lossy(lean_source!("Table.lean")));
-    write(here, &format!("{GENERATED}.Table"), &text)
+    write(here, &format!("{GENERATED}.{TABLE}"), &text)
 }
 
 #[cfg(test)]
@@ -171,10 +183,15 @@ mod tests {
         let (folder, form) = project();
         assert_eq!(kind(&form, "Ethotype.Far").unwrap(), Kind::Rule("far"));
         assert_eq!(kind(&form, "Ethotype.Token").unwrap(), Kind::Contract("token"));
-        assert_eq!(kind(&form, "Ethotype.Table").unwrap(), Kind::Table);
+        assert_eq!(kind(&form, "Ethotype.Table_").unwrap(), Kind::Table);
+        assert!(kind(&form, "Ethotype.Table").is_err());
         assert!(kind(&form, "Ethotype.Own").unwrap_err().text.ends_with("Import Own"));
         let err = kind(&form, "Ethotype.Tokn").unwrap_err();
         assert!(err.text.ends_with("It has Ethotype.Far, Ethotype.Token"), "{err}");
+        let same = "[contracts.fa-r]\ncode = \"token.hex\"\n[properties]\nfar = \"";
+        let same = Form::parse(folder.path(), &format!("{same}{}\"\n", cid(b"rule", Codec::Dag))).unwrap();
+        let err = kind(&same, "Ethotype.Far").unwrap_err();
+        assert!(err.text.starts_with("far and fa-r would have the same file for Lean on some computers"), "{err}");
         let find = || wanted(folder.path(), &[], &["Proof".into(), "Ethotype.Token".into()]).unwrap();
         assert_eq!(find(), ["Ethotype.Far", "Ethotype.Token"]);
         // The same once they are there.
@@ -187,7 +204,7 @@ mod tests {
     fn a_rule_by_its_rows() {
         let term = "pcc-rule-v1 code:1 wallet:a\nc ByteArray\nc True\nl 0 1\n";
         let text = rule("far-away", "bafy", &Rule::plain(term), None, &["A".into(), "b.C".into()]).unwrap();
-        assert!(text.starts_with(MARK) && text.contains("\nimport Ethotype.Table\nimport A\nimport b.C\n"));
+        assert!(text.starts_with(MARK) && text.contains("\nimport Ethotype.Table_\nimport A\nimport b.C\n"));
         assert!(text.contains("with the inputs code:1, wallet:a."));
         let def = "def FarAway : ByteArray → ByteArray → Nat → Prop := published% \"\nc ByteArray\nc True\nl 0 1\n\"\n";
         assert!(text.ends_with(def), "{text}");

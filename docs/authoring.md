@@ -25,7 +25,7 @@ cd wallet-rules
 ethotype init
 ```
 
-This creates `ethotype.toml` and a first rule. The name of a rule stands before its file.
+This creates `ethotype.toml` and a first rule. The name of a rule stands before its file. [Project layout](project.md) lists every file of a project.
 
 ```toml
 [properties]
@@ -146,7 +146,7 @@ model = "bafy…"
 library = "bafy…"
 ```
 
-Files then `import Model` and `import Library`. This is how [`ethotype init RULE`](#prove-somebody-elses-rule) sets up a project. Without Lake, files of the project with these two names do not count any more. A published model has definitions and types only. It has no `simp` attributes, no notation, no default values of fields and none of the equation lemmas that Lean makes for its own `simp`. If you have the source of the model, name its modules instead. That gives the same CID, and your proofs can use everything in them.
+Files then `import Model` and `import Library`. This is how [`ethotype init RULE`](#prove-somebody-elses-rule) sets up a project. Without Lake, the project cannot have files of its own with these two names then. A published model has definitions and types only. It has no `simp` attributes, no notation, no default values of fields and none of the equation lemmas that Lean makes for its own `simp`. If you have the source of the model, name its modules instead. That gives the same CID, and your proofs can use everything in them.
 
 ## Publish the build
 
