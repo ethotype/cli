@@ -1,19 +1,26 @@
 #!/usr/bin/env -S python3 -IB
-"""The property CIDs, proof CIDs and verdicts that the examples have today. None of them may change by accident.
+"""The test vectors of docs/format.md, and the CIDs and verdicts that the examples have today.
+
+None of them may change by accident.
 
   tests/lean/test-golden            compare them with tests/data/golden.json
   tests/lean/test-golden --update   record them again after a change that is meant, then review the diff
 
-The rules are those of every project in examples/, the table of the quickstart and what catalogs/ lists as
-published. The proofs are the two blocks of the quickstart and what the sources in examples/ and tests/contracts/
-give for the runtimes that the flows use. Four examples have a proof whose runtime takes more than this
-repository and Python itself. Their proofs are left out: safe, strict-exit, lean-account and recovery.
+The vectors are small blocks of every kind that tests/integration/vectors.py writes without the program, and the
+answer to each question about them. Here the program is asked, with nothing but the blocks of the file.
+
+The rules are those of every project in examples/ and what catalogs/ lists as published. The proofs are what the
+sources in examples/ and tests/contracts/ give for the runtimes that the flows use. The files of the quickstart are
+the rule, the model and two of these proofs, byte for byte. Four examples have a proof whose runtime takes more
+than this repository and Python itself. Their proofs are left out: safe, strict-exit, lean-account and recovery.
 """
+from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -25,9 +32,11 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
 from composition_flow import A, B, PROXY  # noqa: E402
 from e2e import controller_proof  # noqa: E402
-from formats import cid, save_copy  # noqa: E402
+from formats import cid, index_block, undag, unpack  # noqa: E402
+import vectors  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
+SPECIFICATION = ROOT / "docs/format.md"
 EXAMPLES, FIXTURES, DATA = ROOT / "examples", ROOT / "tests/contracts/runtime", ROOT / "tests/data/golden.json"
 # Runtimes that are no fixture. The first one hides the instruction in the argument of a PUSH.
 CODES = {"Push": "60f400", "Proxy": PROXY, "A": A, "B": B}
@@ -105,15 +114,14 @@ class Corpus:
             # publish proof would fetch the premises by their CIDs. The tool below takes their tables, and
             # gives the proof as text. The program packs it like this.
             used = [arg for index, name in premises for arg in (str(index), self.table(name))]
-            self.run("lean-export", "--link", self.table(f"{project}/{rule}"), runtime, source, out, *used,
-                     cwd=self.work)
+            self.run("lean-export", self.table(f"{project}/{rule}"), runtime, source, out, *used, cwd=self.work)
             self.blocks[label] = zlib.compress(out.read_bytes(), 6)
         else:
             self.run("prove", rule, runtime, "--lean", source, "--out", out, cwd=folder)
             self.blocks[label] = out.read_bytes()
         record = {"rule": f"{project}/{rule}", "proof": cid(self.blocks[label])}
         # A wallet has the answer of a proof on its own only if the rule reads nothing else.
-        if not premises and table.startswith(b"predicate-v1\n"):
+        if not premises and table.startswith(b"pcc-rule-v1\n"):
             record["verdict"] = self.check(folder, rule, runtime, out)
         return label, record
 
@@ -136,29 +144,17 @@ class Corpus:
             project, rule = PROOFS[label][:2]
             (folder / f"n{i}.expr").write_bytes(self.tables[f"{project}/{rule}"])
             (folder / f"n{i}.pcc").write_bytes(zlib.decompress(self.blocks[label]))
-        if len(claims) > 1:
-            (folder / "graph").write_text("".join(f"{positions} {used}\n" for _, positions, used in claims))
-            (folder / "values").write_text("".join(f"{row}\n" for row in rows))
-            answers = self.run("lean-check", "link-check", folder, cwd=folder).stdout.decode().split()
-            return name, dict(zip(rows, answers, strict=True))
-        answers = {}
-        for row in rows:
-            done = self.run("lean-check", "verify", "n0.expr", "c0.hex", "n0.pcc", *row.split(), cwd=folder,
-                            status=(0, 1, 2))
-            answers[row] = done.stdout.decode().strip() or "UNKNOWN"
-        return name, answers
+        (folder / "graph").write_text("".join(f"{positions} {used}\n" for _, positions, used in claims))
+        (folder / "values").write_text("".join(f"{row}\n" for row in rows))
+        answers = self.run("lean-check", "check", folder, cwd=folder, status=(0, 1, 2)).stdout.decode().split()
+        return name, dict(zip(rows, answers, strict=True))
 
     def quickstart(self):
-        """The published rule and the two proof blocks that are checked in, read like a wallet reads them."""
-        copy = self.work / "right-to-exit"
-        save_copy(copy, "right-to-exit", (EXAMPLES / "quickstart/RightToExit.expr").read_bytes())
-        key = self.run("id", "right-to-exit", cwd=copy).stdout.decode().strip()
-        proofs = {}
-        for path in sorted((EXAMPLES / "quickstart").glob("*.zlib")):
-            verdict = self.check(copy, "right-to-exit", FIXTURES / f"{path.stem}.hex", path)
-            proofs[f"quickstart/{path.name}"] = {
-                "rule": "quickstart/RightToExit.expr", "proof": cid(path.read_bytes()), "verdict": verdict}
-        return key, proofs
+        """What the files of the quickstart have to be: the rule, the one part of its model, and two proofs."""
+        copy = self.work / "wallet-rules/copy"
+        self.run("fetch", "right-to-exit", "--out", copy, cwd=copy.parent)
+        return {"RightToExit.expr": self.tables["wallet-rules/right-to-exit"], "Exit.zlib": (copy / "part-00.zlib").read_bytes(),
+                **{f"{name}.zlib": self.blocks[f"wallet-rules/{name}"] for name in ("ImmediateExit", "VendorVeto")}}
 
     def all(self):
         for name, code in CODES.items():
@@ -170,8 +166,7 @@ class Corpus:
         for path in sorted((ROOT / "catalogs").glob("*.toml")):
             rules = tomllib.loads(path.read_text())["properties"]
             catalogs[path.stem] = {name: rule["cid"] for name, rule in rules.items()}
-        key, proofs = self.quickstart()
-        rules = {"quickstart/RightToExit.expr": key}
+        rules, proofs = {}, {}
         # One Lean process can take 3 GB, and tools/test runs other suites beside this one.
         with ThreadPoolExecutor(2) as pool:
             for found in pool.map(self.build, sorted(path.parent.name for path in EXAMPLES.glob("*/ethotype.toml"))):
@@ -181,16 +176,172 @@ class Corpus:
                 self.table(name).write_bytes(table)
             proofs.update(pool.map(self.prove, PROOFS))
             replays = dict(pool.map(self.replay, REPLAYS))
-        return {"catalogs": catalogs, "rules": rules, "proofs": proofs, "replays": replays}
+        return {"catalogs": catalogs, "rules": rules, "proofs": proofs, "replays": replays}, self.quickstart()
+
+
+class Vectors:
+    """The questions of the corpus for the program. It gets the blocks in a folder and asks nobody for more."""
+
+    def __init__(self, work, corpus, reasons):
+        self.work, self.corpus, self.reasons = work, corpus, reasons
+        self.blocks = {key: b64decode(text) for key, text in corpus["blocks"].items()}
+        self.store = work / "store"
+        self.store.mkdir()
+        for key, data in self.blocks.items():
+            (self.store / key).write_bytes(data)
+        self.env = dict(os.environ, XDG_CACHE_HOME=str(work / "vectors"), ETHOTYPE_BLOCKS=str(self.store),
+                        ETHOTYPE_GATEWAYS="none", ETHOTYPE_NOTICES="none")
+        for name in ("IPFS_PATH", "ETHOTYPE_INDEXES"):
+            self.env.pop(name, None)
+
+    def run(self, *args, **settings):
+        done = subprocess.run([ETHOTYPE, *map(str, args)], cwd=self.work, env=dict(self.env, **settings), capture_output=True,
+                              text=True, timeout=600)
+        return done
+
+    def file(self, code):
+        path = self.work / f"{code or 'empty'}.hex"
+        path.write_text(code)
+        return path
+
+    def wallet(self, check):
+        """Ask like a wallet, once for each row of values. The premises are found through an index."""
+        *premises, last = check["proofs"]
+        code, = check["contracts"]
+        settings = {}
+        if premises:
+            index = index_block({(node["rule"], bytes.fromhex(code)): node["proof"] for node in premises})
+            settings["ETHOTYPE_INDEXES"] = cid(index, 0x71)
+            (self.store / settings["ETHOTYPE_INDEXES"]).write_bytes(index)
+        names = []
+        if any(check["values"]):
+            table = self.blocks[undag(self.blocks[last["rule"]])["predicate"]]
+            names = [word.removeprefix("wallet:") for word in table.split(b"\n")[0].decode().split(" ")[1:]]
+        answers, said = [], ""
+        for row in check["values"]:
+            inputs = [word for name, value in zip(names, row, strict=True) for word in ("--input", f"{name}={value}")]
+            done = self.run("check", last["rule"], self.file(code), "--proof", last["proof"], *inputs, **settings)
+            # A value that no input can have is a wrong command line.
+            verdict = "UNKNOWN" if done.returncode == 64 and max(map(int, row)) >= 2**256 else done.stdout.split(" ")[0].strip()
+            assert ("PASS", "FAIL", "UNKNOWN").index(verdict) in (done.returncode, done.returncode - 62), done
+            answers.append("UNCOVERED" if "covers only some inputs, and not these" in done.stdout else verdict)
+            said += done.stdout + done.stderr
+        return answers, said
+
+    def text(self, key):
+        """What a list of links rests on, and its text."""
+        listed = undag(self.blocks[key])
+        return listed.get("base"), b"".join(unpack(self.blocks[part]) for part in listed["parts"])
+
+    def folder(self, check, number):
+        """Ask the checker about several contracts, which a wallet would read from a chain."""
+        folder = self.work / f"vector-{number}"
+        folder.mkdir()
+        for i, code in enumerate(check["contracts"]):
+            (folder / f"c{i}.hex").write_text(code)
+            (folder / f"c{i}.digest").write_text(sha256(bytes.fromhex(code)).hexdigest())
+        graph, chains = [], [[]]
+        for i, node in enumerate(check["proofs"]):
+            root, proof = undag(self.blocks[node["rule"]]), unpack(self.blocks[node["proof"]])
+            (folder / f"n{i}.expr").write_bytes(self.blocks[root["predicate"]])
+            (folder / f"n{i}.pcc").write_bytes(proof)
+            graph.append(f"{','.join(map(str, node['contracts']))} {','.join(map(str, node['premises'])) or '-'}\n")
+            chain, key = [], proof.split(b" ")[4].decode()
+            while key in self.blocks and "base" in undag(self.blocks[key]):
+                key, text = self.text(key)
+                chain.insert(0, text)
+            chains.append(chain)
+        (folder / "graph").write_text("".join(graph))
+        (folder / "values").write_text("".join(" ".join(row) + "\n" for row in check["values"]))
+        layers, (_, model) = [], self.text(root["model"])
+        if model:
+            (folder / "model.ndjson").write_bytes(model)
+            layers = ["--model", folder / "model.ndjson"]
+        for i, text in enumerate(max(chains, key=len)):
+            path = folder / f"library-{i}.ndjson"
+            path.write_bytes(text)
+            layers += ["--library", path]
+        done = self.run("lean-check", *layers, "check", folder)
+        return done.stdout.split() or ["UNKNOWN"], done.stderr
+
+    def check(self, item):
+        number, (name, check) = item
+        alone = check["contracts"] != [""] and len(check["contracts"]) == 1
+        answers, said = self.wallet(check) if alone else self.folder(check, number)
+        wanted = check["answers"] or ["UNKNOWN"] * len(check["values"])
+        assert answers == wanted, (name, wanted, answers, said[-1500:])
+        reason = self.reasons.get(name, "")
+        if reason not in said:
+            # A wallet reads only that the evidence is not valid. The checker in Lean says why.
+            answers, said = self.folder(check, number)
+            assert answers == ["UNKNOWN"] and reason in said, (name, reason, said[-1500:])
+
+    def list(self, item):
+        """An index leads to a proof or does not, a catalog is listed or is not, and a notice counts or does not."""
+        name, entry = item
+        key, good, checks = entry["cid"], entry["good"], self.corpus["checks"]
+        last = checks["PASS"]["proofs"][-1]
+        code = self.file(checks["PASS"]["contracts"][0])
+        if entry["kind"] == "catalog":
+            done = self.run("list", key, "--json")
+            assert (done.returncode == 0) == good and (not good or len(json.loads(done.stdout)) == 2), (name, done)
+            return
+        if entry["kind"] == "index":
+            done = self.run("check", checks["a premise"]["proofs"][-1]["rule"], code, ETHOTYPE_INDEXES=key)
+            passed = good
+        else:
+            done = self.run("check", last["rule"], code, "--proof", last["proof"], ETHOTYPE_NOTICES=key)
+            passed = not good
+            assert ("a notice speaks against the model" if good else "could not be read") in done.stdout + done.stderr, (name, done)
+        assert (done.stdout.split(" ")[0], done.returncode) == (("PASS", 0) if passed else ("UNKNOWN", 2)), (name, done)
+
+    def all(self):
+        with ThreadPoolExecutor(3) as pool:
+            list(pool.map(self.check, enumerate(self.corpus["checks"].items())))
+            list(pool.map(self.list, self.corpus["lists"].items()))
+        return len(self.corpus["checks"]) + len(self.corpus["lists"])
+
+
+def documented(blocks):
+    """The specification shows blocks of the corpus and no others. Returns how many."""
+    known = {data.hex() for data in blocks.values()}
+    for key, data in blocks.items():
+        try:
+            known.add(unpack(data).decode())
+        except (ValueError, zlib.error):
+            known.add(data.decode(errors="replace").removesuffix("\n") + "\n")
+    text, shown = SPECIFICATION.read_text(), 0
+    keys = set(re.findall(r"\bba[fk][a-z2-7]{56}\b", text))
+    assert keys and keys <= set(blocks), keys - set(blocks)
+    for fence in text.split("\n```\n")[1::2]:
+        fence += "\n"
+        first = fence.split("\n")[0]
+        if re.fullmatch("[0-9a-f]+", first) and len(first) > 2:
+            fence = fence.replace("\n", "")
+        elif not re.match(r"pcc-rule-v1$|pcc-proof-v1 [A-Z]+ \d|\{", first):
+            continue
+        assert fence in known, fence
+        shown += 1
+    return shown
 
 
 def main():
+    written = vectors.build()
+    shown = documented(written.blocks)
     with tempfile.TemporaryDirectory(prefix="ethotype-golden-") as directory:
-        found = Corpus(Path(directory).resolve()).all()
+        work = Path(directory).resolve()
+        asked = Vectors(work, written.data(), written.reasons).all()
+        found, files = Corpus(work).all()
+    found.update(written.data())
     text = json.dumps(found, indent=2, sort_keys=True) + "\n"
     if sys.argv[1:] == ["--update"]:
         DATA.write_text(text)
-        return print(f"Wrote {DATA.relative_to(ROOT)}")
+        for name, data in files.items():
+            (EXAMPLES / "quickstart" / name).write_bytes(data)
+        return print(f"Wrote {DATA.relative_to(ROOT)} and the files of examples/quickstart")
+    for name, data in files.items():
+        if (EXAMPLES / "quickstart" / name).read_bytes() != data:
+            sys.exit(f"examples/quickstart/{name} differs. If that is meant, run tests/lean/test-golden --update")
     if text != DATA.read_text():
         recorded = json.loads(DATA.read_text())
         for kind in sorted(found.keys() | recorded.keys()):
@@ -200,7 +351,8 @@ def main():
                     print(f"{kind} {name}\n  recorded {then.get(name)}\n  now      {now.get(name)}", file=sys.stderr)
         sys.exit(f"Differs from {DATA.relative_to(ROOT)}. If that is meant, run tests/lean/test-golden --update")
     rules, proofs = len(found["rules"]) + sum(map(len, found["catalogs"].values())), len(found["proofs"])
-    print(f"Golden corpus: {rules} rules, {proofs} proofs and {len(found['replays'])} replays as recorded")
+    print(f"Golden corpus: {rules} rules, {proofs} proofs, {len(found['replays'])} replays and {asked} vectors as "
+          f"recorded, {shown} of the blocks in the specification")
 
 
 if __name__ == "__main__":

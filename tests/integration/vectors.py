@@ -1,0 +1,388 @@
+"""The test vectors of docs/format.md: small blocks of every kind, and what a checker has to answer about them.
+
+formats.py writes all of them, so nothing here comes from the program. tests/lean/test-golden keeps them in
+tests/data/golden.json and asks the program every question. A second checker can do the same from that file alone:
+it has the blocks by their CIDs, and the questions with the contracts, the proofs and the answers.
+"""
+from base64 import b64encode
+from hashlib import sha256
+import json
+import zlib
+
+from checker import BOOL, BYTES, NAT, PROP, c, eq, fun, headed, proof, refl, size, sized
+from formats import (DAG, RAW, REFERENCES, Link, Text, canonical, catalog_block, cid, dag_cbor, index_block, library_block, lookup_key,
+                     model_block, proof_head, property_block, property_cid, rule_table, shapes, text_blocks)
+
+# PUSH1 f4 STOP, and the same without its last byte.
+THREE, TWO = bytes.fromhex("60f400"), bytes.fromhex("60f4")
+CODE, R = ("b", 0), ("r",)
+
+
+def b(i):
+    return "b", i
+
+
+def number(n):
+    """A number as Lean writes one."""
+    return "a", c("OfNat.ofNat", 0), NAT, ("n", n), ("a", c("instOfNatNat"), ("n", n))
+
+
+def true(term):
+    return eq(term, c("Bool.true"), BOOL)
+
+
+def at_most(left, right):
+    return "a", c("Nat.ble"), left, right
+
+
+def same(left, right):
+    return "a", c("Nat.beq"), left, right
+
+
+def fits(left, right, equal):
+    """Why `at_most(left, right)` is true for two equal numbers."""
+    return "a", c("Nat.ble_eq_true_of_le"), left, right, ("a", c("Nat.le_of_eq"), left, right, equal)
+
+
+class Vectors:
+    def __init__(self):
+        self.blocks, self.checks, self.lists = {}, {}, {}
+        # What the program or its checker in Lean says about a refusal, by the name of the question. This is not in the
+        # file: another checker has its own words.
+        self.reasons = {}
+
+    def block(self, data, codec=RAW):
+        key = cid(data, codec)
+        self.blocks[key] = data
+        return key
+
+    def listed(self, block, parts):
+        """A model or a library with its parts."""
+        for part in parts:
+            self.block(part)
+        return self.block(block, DAG)
+
+    def rule(self, table, model=None, root=None):
+        self.block(table)
+        self.block(model or model_block(), DAG)
+        return self.block(root or property_block(table, model), DAG)
+
+    def ask(self, name, answers, rule, table, *premises, codes=(THREE,), places=(0,), rows=((),), because="", block=None):
+        """One question about these contracts. The last proof is this table for this rule. A premise is a rule, a
+        table and the contracts that both are about."""
+        assert name not in self.checks, name
+        nodes = [(*premise, []) for premise in premises] + [(rule, table, places, list(range(len(premises))))]
+        proofs = [{"rule": key, "proof": self.block(zlib.compress(data, 9) if block is None or data is not table else block),
+                   "contracts": list(at), "premises": used} for key, data, at, used in nodes]
+        self.checks[name] = {"contracts": [code.hex() for code in codes], "values": [list(map(str, row)) for row in rows],
+                             "proofs": proofs, "answers": answers, **({"because": because} if because else {})}
+
+    def refuse(self, name, because, reason, rule, table, *premises, **more):
+        self.reasons[name] = reason
+        self.ask(name, None, rule, table, *premises, because=because, **more)
+
+    def list(self, kind, name, data, because="", codec=RAW):
+        self.lists[name] = {"kind": kind, "cid": self.block(data, codec), "good": not because,
+                            **({"because": because} if because else {})}
+
+    def data(self):
+        return {"blocks": {key: b64encode(data).decode() for key, data in self.blocks.items()}, "checks": self.checks,
+                "lists": self.lists}
+
+
+def build():
+    v, lean = Vectors(), model_block()
+
+    # A rule that needs no definitions of its own, with a proof for each verdict.
+    three, two = rule_table(sized(3)), rule_table(sized(2))
+    rule, small = v.rule(three), v.rule(two)
+    good, short = proof(refl(("n", 3)), THREE), proof(refl(("n", 2)), TWO)
+    unequal = fun(eq(size(R), ("n", 3)), body=(
+        "a", c("Nat.succ_ne_self"), ("n", 2), ("a", c("Eq.symm", 1), NAT, ("n", 2), ("n", 3), CODE)))
+    v.ask("PASS", ["PASS"], rule, good)
+    v.ask("FAIL", ["FAIL"], rule, proof(unequal, TWO, "FAIL"), codes=[TWO])
+    empty = rule_table(sized(0))
+    v.ask("the contract without bytes", ["PASS"], v.rule(empty), proof(refl(("n", 0)), b""), codes=[b""])
+
+    # The same on a model with one definition.
+    own = Text().define("Own.limit", NAT, ("n", 3)).data()
+    model = model_block(text_blocks(own))
+    v.listed(model, text_blocks(own))
+    limit = rule_table(fun(BYTES, body=eq(size(CODE), c("Own.limit"))))
+    v.ask("a model", ["PASS"], v.rule(limit, model), good)
+
+    # A rule with two values, and a proof for each of the claims IFF and IF.
+    names = ["wallet:reserve", "wallet:limit"]
+    room = rule_table(fun(BYTES, NAT, NAT, body=true(at_most(("a", c("Nat.add"), size(b(2)), b(1)), b(0)))), names)
+    valued = v.rule(room)
+    total = "a", c("Nat.add"), ("n", 3), b(1)
+    exact = fun(NAT, NAT, body=at_most(total, b(0)))
+    whole = fun(NAT, NAT, body=("a", c("Iff.refl"), true(at_most(total, b(0)))))
+    both = proof(whole, THREE, "IFF", exact)
+    v.ask("IFF", ["PASS", "FAIL", "UNKNOWN"], valued, both, rows=[(5, 9), (5, 7), (5, 2**256)])
+    # This one covers the values that fit exactly.
+    under = "a", c("Nat.add"), ("n", 3), b(2)
+    equal = "a", c("Nat.eq_of_beq_eq_true"), under, b(1), b(0)
+    exactly = fun(NAT, NAT, true(same(total, b(0))), body=fits(under, b(1), equal))
+    some = proof(exactly, THREE, "IF", fun(NAT, NAT, body=same(total, b(0))))
+    v.ask("IF", ["PASS", "UNCOVERED", "UNCOVERED"], valued, some, rows=[(5, 8), (5, 9), (5, 7)])
+
+    # A rule that brings a type of its own. docs/format.md shows this table.
+    below = "a", c("LT.lt", 0), NAT, c("instLTNat"), b(1), number(10)
+    brings = 2, [(0, fun(BYTES, NAT, body=PROP, bind="p"), [
+        fun(BYTES, NAT, eq(size(b(1)), b(0)), below, body=("a", ("m", 0), b(3), b(2)), bind="p")])]
+    kind, = shapes(*brings)
+    typed = rule_table(fun(BYTES, body=("a", c(kind), CODE, number(3))), types=[brings])
+    built = "a", c(f"{kind}.c0"), R, number(3), refl(("n", 3)), (
+        "a", c("Nat.le_of_ble_eq_true"), ("n", 4), ("n", 10), refl(c("Bool.true"), BOOL))
+    v.ask("a type of the rule", ["PASS"], v.rule(typed), proof(built, THREE))
+
+    # Two libraries for rules without definitions of their own. The lower one has the lemma for the last question.
+    claim = fun(BYTES, eq(size(b(0)), ("n", 3)), bind="p", body=eq(size(b(1)), ("n", 3)))
+    into = "a", c("Eq.trans", 1), NAT, size(b(3)), ("n", 2), b(2), b(1), ("a", c("Nat.eq_of_beq_eq_true"), ("n", 2), b(2), b(0))
+    given = BYTES, NAT, eq(size(b(1)), ("n", 2)), true(same(("n", 2), b(1)))
+    low = Text().prove("Low.sized", claim, fun(BYTES, eq(size(b(0)), ("n", 3)), body=b(0))).prove(
+        "Low.fits", fun(*given, bind="p", body=true(at_most(size(b(3)), b(2)))), fun(*given, body=fits(size(b(3)), b(2), into))).data()
+    top = Text().prove("Top.sized", claim, c("Low.sized")).data()
+    lower = library_block(cid(lean, DAG), text_blocks(low))
+    lowest = v.listed(lower, text_blocks(low))
+    highest = v.listed(library_block(lowest, text_blocks(top)), text_blocks(top))
+    lemma = "a", c("Top.sized"), R, refl(("n", 3))
+    v.ask("two libraries", ["PASS"], rule, proof(lemma, THREE, library=highest))
+
+    # Premises: about the same contract, and about the one that the rule reads beside it.
+    pair = rule_table(fun(BYTES, body=("a", c("And"), eq(size(CODE), ("n", 3)), c("True"))))
+    from_three = [((0,), rule)]
+    known = fun(("a", sized(3), R), body=("a", c("And.intro"), eq(size(R), ("n", 3)), c("True"), b(0), c("True.intro")))
+    joined = v.rule(pair)
+    v.ask("a premise", ["PASS"], joined, proof(known, THREE, premises=from_three), (rule, good, (0,)))
+    higher = proof(lemma, THREE, library=highest)
+    v.ask("a premise that uses a library", ["PASS"], joined, proof(known, THREE, premises=from_three), (rule, higher, (0,)))
+    beside = rule_table(fun(BYTES, BYTES, body=eq(size(b(0)), ("n", 2))), ["code:1"])
+    reads = v.rule(beside)
+    v.ask("a premise about a code input", ["PASS"], reads, proof(
+        fun(BYTES, ("a", sized(2), b(0)), body=b(0)), THREE, premises=[((1,), small)]), (small, short, (1,)), codes=[THREE, TWO], places=(0, 1))
+    # Everything at once: a code input, a value, a premise, a library and the claim IF.
+    all_inputs = v.rule(rule_table(fun(BYTES, BYTES, NAT, body=true(at_most(size(b(1)), b(0)))), ["code:1", "wallet:limit"]))
+    fitting = fun(BYTES, ("a", sized(2), b(0)), NAT, true(same(("n", 2), b(0))), body=("a", c("Low.fits"), b(3), b(1), b(2), b(0)))
+    everything = proof(fitting, THREE, "IF", fun(NAT, body=same(("n", 2), b(0))), lowest, [((1,), small)])
+    v.ask("everything at once", ["PASS", "UNCOVERED"], all_inputs, everything, (small, short, (1,)), codes=[THREE, TWO],
+          places=(0, 1), rows=[(2,), (3,)])
+
+    # From here on nothing may have an answer. First the block of a rule.
+    links = {"model": Link(cid(lean, DAG)), "predicate": Link(cid(three))}
+    root = property_block(three)
+    model_part, table_part = (dag_cbor(key) + dag_cbor(links[key]) for key in ("model", "predicate"))
+    for name, because, bad in (
+            ("a root with its keys in the other order", "The keys are in the order model, predicate", b"\xa2" + table_part + model_part),
+            ("a root with a byte more", "Nothing follows the block", root + b"\0"),
+            ("a root with a third key", "A root has two keys", dag_cbor({**links, "note": "x"})),
+            ("a root that links its table as DAG-CBOR", "The table is a raw block",
+             dag_cbor({**links, "predicate": Link(cid(three, DAG))}))):
+        v.refuse(name, because, "Invalid property", v.rule(three, root=bad), good)
+
+    # The table of a rule.
+    rows = three.decode().split("\n")[1:-1]
+
+    def table(header="pcc-rule-v1", body=rows, end="\n"):
+        return ("\n".join([header, *body]) + end).encode()
+
+    assert table() == three
+    # The same rows, each one place later, below a row that is not needed.
+    moved = []
+    for kind_, *fields in (row.split(" ") for row in rows):
+        moved.append(" ".join([kind_, *(str(int(field) + 1) if i in REFERENCES[kind_] else field for i, field in enumerate(fields))]))
+    no_table, one = "invalid rule table", "This is not the one table of this rule"
+    header = "Invalid predicate header"
+    for name, because, reason, bad in (
+            ("a rule of another format", "The first word is pcc-rule-v1", header, table("pcc-rule-v2")),
+            ("a space after the first line", "Words have one space between them", "", table("pcc-rule-v1 ")),
+            ("a value before a code input", "Code inputs come first", "", table("pcc-rule-v1 wallet:a code:1")),
+            ("an input twice", "All inputs are different", "Duplicate input", table("pcc-rule-v1 address address")),
+            ("a slot with a leading zero", "A number has one spelling", "", table("pcc-rule-v1 storage:01")),
+            ("an unknown source", "There are five sources", "", table("pcc-rule-v1 balance")),
+            ("a table without its last line end", "Every line has an end", "", table(end="")),
+            ("a table with an empty line", "Every line is a row", no_table, table(body=[*rows, ""])),
+            ("a row that uses a later one", "A row uses earlier rows only", no_table, table(body=[*rows[:-1], f"l 0 {len(rows)}"])),
+            ("an unknown row", "There are eleven kinds of rows", no_table, table(body=[*rows, "x 0"])),
+            ("the contract in a rule", "Only a proof has the row r", no_table, table(body=[*rows, "r"])),
+            ("a row twice", "A row is written once", one, table(body=[rows[0], *moved])),
+            ("a row that nothing uses", "Only needed rows are written", one, table(body=["c True", *moved])),
+            ("a rule with an unknown name", "A rule names what its model, Init and Std declare", "neither its model nor Init and Std",
+             rule_table(fun(BYTES, body=c("Own.True")))),
+            ("a rule with a name of Lean outside of Init and Std", "A rule names what its model, Init and Std declare",
+             "neither its model nor Init and Std", rule_table(fun(BYTES, body=eq(c("Lean.maxRecDepth"), c("Lean.maxRecDepth"))))),
+            ("a rule with a value that its first line lacks", "The type follows from the inputs", "kernel rejected rule",
+             rule_table(fun(BYTES, NAT, body=c("True")))),
+            ("a rule that is no statement", "A rule ends in Prop", "kernel rejected rule", rule_table(fun(BYTES, body=NAT)))):
+        v.refuse(name, because, reason, v.rule(bad), good)
+    row = next(row for row in typed.decode().split("\n") if row.startswith("t "))
+    for name, because, reason, bad in (
+            ("a type under the hash of another shape", "The name is the hash of the shape", "is not the name of its shape",
+             typed.replace(kind.encode(), kind[:-1].encode() + b"0").replace(kind[6:].encode(), kind[6:-1].encode() + b"0")),
+            ("a type that the rule does not bring", "The row t declares it", "it does not bring the type",
+             typed.replace(row.encode() + b"\n", b"c True\n")),
+            ("a type that the rule does not use", "Every type is used", "and it does not use it",
+             rule_table(sized(3), types=[brings]))):
+        v.refuse(name, because, reason, v.rule(bad), good)
+
+    # Models. The rule is the one about Own.limit each time.
+    def modelled(name, because, reason, block, parts=()):
+        v.listed(block, parts)
+        v.refuse(name, because, reason, v.rule(limit, block), good)
+
+    whole_part = text_blocks(own)
+    keys = [dag_cbor("lean") + dag_cbor("4.37.1"), dag_cbor("parts") + dag_cbor([Link(cid(part)) for part in whole_part]),
+            dag_cbor("encoding") + dag_cbor("pcc-ndjson-zlib-v1")]
+    assert b"\xa3" + b"".join(keys) == model
+    modelled("a model with its keys in another order", "The keys are in the order lean, parts, encoding", "Unknown kind of Lean definitions",
+             b"\xa3" + keys[2] + keys[0] + keys[1])
+    modelled("a model for another Lean", "Another Lean has another Init and Std", "need Lean 4.36.0", model_block(whole_part, "4.36.0"))
+    modelled("a model in another encoding", "There is one encoding", "Unknown kind of Lean definitions",
+             model_block(whole_part, encoding="pcc-ndjson-zlib-v2"))
+    first = own.index(b"\n") + 1
+    pieces = [zlib.compress(own[:first], 9), zlib.compress(own[first:], 9)]
+    modelled("a model that is cut elsewhere", "A text has one way to be cut", "not cut into their parts", model_block(pieces), pieces)
+    for name, because, reason, part in (
+            ("a part with two streams", "A part is one zlib stream", "Invalid or oversized", whole_part[0] + whole_part[0]),
+            ("a part that is no stream", "A part is one zlib stream", "Invalid or oversized", own),
+            ("a text without its last line end", "A text has whole lines", "whole lines", zlib.compress(own[:-1], 9))):
+        modelled(name, because, reason, model_block([part]), [part])
+    constant = Text().define("Own.limit", NAT, ("n", 3))
+    for name, because, reason, text in (
+            ("a model with an axiom", "No text has an axiom", "is a new axiom", constant.assume("Own.cheat", c("False"))),
+            ("a model with a name of Init", "A layer declares only new names", "is declared below this layer already",
+             Text().define("Own.limit", NAT, ("n", 3)).define("id", NAT, ("n", 3))),
+            ("a model with a name twice", "A layer declares only new names", "is declared twice",
+             Text().define("Own.limit", NAT, ("n", 3)).define("Own.limit", NAT, ("n", 4))),
+            ("a model with a name of the checker", "No text has a name that begins with _pcc", "is a name of the checker",
+             Text().define("Own.limit", NAT, ("n", 3)).define("_pcc.proof", NAT, ("n", 3))),
+            ("a model with a wrong definition", "The kernel checks every declaration", "the kernel rejected Own.limit",
+             Text().define("Own.limit", NAT, c("Bool.true")))):
+        parts = text_blocks(text.data())
+        modelled(name, because, reason, model_block(parts), parts)
+    parts = text_blocks(Text().data())
+    v.listed(model_block(parts), parts)
+    v.refuse("a model that declares nothing", "Init and Std alone are the model without parts", "nothing is declared",
+             v.rule(three, model_block(parts)), good)
+
+    # Proofs, each one for the rule about three bytes.
+    digest = sha256(THREE).hexdigest()
+    head = proof_head(THREE, "PASS")
+    assert head == f"pcc-proof-v1 PASS 3 {digest} - -"
+    stream, wrong = "not valid for this contract and rule", "invalid proof header"
+    for name, because, reason, line in (
+            ("a proof of another format", "The first word is pcc-proof-v1", wrong, head.replace("-v1", "-v2")),
+            ("a proof with an unknown claim", "There are four claims", wrong, head.replace("PASS", "LINK")),
+            ("a proof about another size", "The size is the one of the contract", wrong, head.replace(" 3 ", " 2 ")),
+            ("a proof about other bytes", "The digest is the one of the contract", wrong, proof_head(bytes(3), "PASS")),
+            ("a proof with a space at the end", "Words have one space between them", "invalid premise reference", head + " "),
+            ("a proof without its last field", "The first line has six fields", wrong, head[:-2]),
+            ("a proof with an evaluator for no value", "PASS has no evaluator", "unexpected evaluator", head[:-1] + "0"),
+            ("a proof with a library that is no CID", "The library is a CID of a DAG-CBOR block", "which this check does not have",
+             head[:-3] + f"{cid(b'x')} -"),
+            ("IF for a rule without values", "IFF and IF are for rules with values", "The claim IF is for a rule with values",
+             proof_head(THREE, "IF", 0)),
+            ("a proof with a premise that is not proved", "Every premise has a proof", "wrong number of premises",
+             proof_head(THREE, "PASS", premises=from_three)),
+            ("a proof under the other claim", "The kernel compares the proof with the statement", "kernel rejected proof",
+             proof_head(THREE, "FAIL"))):
+        v.refuse(name, because, reason, rule, headed(good, line))
+    v.refuse("a proof that is not compressed", "A proof is one zlib stream", stream, rule, good, block=good)
+    v.refuse("a proof with something after it", "A proof is one zlib stream", stream, rule, good, block=zlib.compress(good, 9) + b"\0")
+    v.refuse("a proof by sorryAx", "The audit allows three axioms", "forbidden axiom sorryAx", rule,
+             proof(("a", c("sorryAx", 0), eq(size(R), ("n", 3)), c("Bool.false")), THREE))
+    v.refuse("a proof with a type", "A proof has no row t", "invalid proof table", v.rule(typed), headed(typed, head))
+    line = both.split(b"\n")[0].decode()
+    for name, because, reason, data in (
+            ("PASS for a rule with values", "PASS and FAIL are for rules without values", "The claim PASS is for a rule without values",
+             headed(both, head)),
+            ("IFF without an evaluator", "IFF and IF have an evaluator", "invalid evaluator", headed(both, proof_head(THREE, "IFF"))),
+            ("an evaluator with a leading zero", "A number has one spelling", "invalid evaluator",
+             headed(both, " ".join([*line.split(" ")[:-1], "0" + line.split(" ")[-1]]))),
+            ("an evaluator that is no row", "The evaluator is a row of the proof", "invalid evaluator", headed(both, proof_head(THREE, "IFF", 999))),
+            ("a proof for some values under IFF", "The kernel compares the proof with the statement", "kernel rejected proof",
+             headed(some, some.split(b"\n")[0].decode().replace(" IF ", " IFF ")))):
+        v.refuse(name, because, reason, valued, data, rows=[(5, 9)])
+
+    # Libraries.
+    v.refuse("a lemma of a library that the proof does not name", "A proof uses its own library only", "The proof uses Top.sized, which is not in", rule,
+             proof(lemma, THREE))
+    v.refuse("a lemma of the library above", "A proof uses its own library only", "The proof uses Top.sized, which is not in", rule,
+             proof(lemma, THREE, library=lowest))
+    v.refuse("a library for another model", "The lowest library rests on the model of the rule", "a model that is not the model of this rule",
+             v.rule(limit, model), proof(refl(("n", 3)), THREE, library=lowest))
+    v.refuse("a model in place of a library", "A proof names a library", "names the model of its rule where it should name a library", rule,
+             proof(refl(("n", 3)), THREE, library=cid(lean, DAG)))
+    stated = "a", c("Bad.sized"), R
+    for name, because, reason, text in (
+            ("a library with an unproved lemma", "The audit allows three axioms", "forbidden axiom sorryAx",
+             Text().prove("Bad.sized", fun(BYTES, bind="p", body=eq(size(b(0)), ("n", 3))),
+                          fun(BYTES, body=("a", c("sorryAx", 0), eq(size(b(0)), ("n", 3)), c("Bool.false"))))),
+            ("a library with an axiom", "No text has an axiom", "is a new axiom",
+             Text().assume("Bad.sized", fun(BYTES, bind="p", body=eq(size(b(0)), ("n", 3))))),
+            ("a library with a name of Init", "A layer declares only new names", "is declared below this layer already",
+             Text().prove("Bad.sized", eq(("n", 3), ("n", 3)), refl(("n", 3))).define("id", NAT, ("n", 3)))):
+        parts = text_blocks(text.data())
+        key = v.listed(library_block(cid(lean, DAG), parts), parts)
+        v.refuse(name, because, reason, rule, proof(stated, THREE, library=key))
+
+    # Premises. Here the proofs are there, and they do not fit together.
+    linked = proof(known, THREE, premises=from_three)
+    no_fact = "a premise needs a proof with the claim PASS"
+    v.refuse("a premise that is refuted", "The proof of a premise has the claim PASS", no_fact, joined,
+             proof(known, TWO, premises=from_three), (rule, proof(unequal, TWO, "FAIL"), (0,)), codes=[TWO])
+    v.refuse("a premise with values", "A premise is a rule without values", no_fact, joined,
+             proof(c("True.intro"), THREE, premises=[((0,), valued)]), (valued, both, (0,)))
+    other = proof(fun(BYTES, ("a", sized(2), b(0)), body=b(0)), THREE, premises=[((0,), small)])
+    v.refuse("a premise about another contract", "A premise is proved for the contract that the proof names",
+             "premise subject mismatch", reads, other, (small, short, (1,)), codes=[THREE, TWO], places=(0, 1))
+    v.refuse("a proof that nothing uses", "Every proof but the last one is a premise", "unreachable graph node", rule, good,
+             (small, short, (1,)), codes=[THREE, TWO], places=(0, 1))
+    v.checks["a proof that nothing uses"]["proofs"][-1]["premises"] = []
+
+    parts = text_blocks(Text().prove("Side.sized", claim, fun(BYTES, eq(size(b(0)), ("n", 3)), body=b(0))).data())
+    side = v.listed(library_block(cid(lean, DAG), parts), parts)
+    v.refuse("two libraries side by side", "All libraries of a check are on one chain", "neither rests on the other", joined,
+             proof(known, THREE, library=side, premises=from_three), (rule, higher, (0,)))
+
+    # Lists of links. Only an index in its one spelling leads to a proof.
+    found = {(rule, THREE): cid(zlib.compress(good, 9)), (joined, THREE): cid(zlib.compress(linked, 9))}
+    index = index_block(found)
+    v.list("index", "an index", index, codec=DAG)
+    entry = lambda key, target: dag_cbor(key) + dag_cbor(Link(target))  # noqa: E731
+    keys = sorted(lookup_key(prop, sha256(code).hexdigest()) for prop, code in found)
+    entries = [entry(key, next(target for (prop, code), target in found.items() if lookup_key(prop, sha256(code).hexdigest()) == key)) for key in keys]
+    start = dag_cbor("format") + dag_cbor("pcc-index-v1")
+    assert index == b"\xa3" + start + b"".join(entries)
+    for name, because, data in (
+            ("an index in another order", "The keys are sorted", b"\xa3" + start + b"".join(reversed(entries))),
+            ("an index of another format", "The format is pcc-index-v1", b"\xa3" + dag_cbor("format") + dag_cbor("pcc-index-v2") + b"".join(entries)),
+            ("an index with a wrong count", "The head has the number of keys", b"\xa4" + start + b"".join(entries)),
+            ("an index that links DAG-CBOR", "An index links raw blocks",
+             b"\xa3" + start + b"".join(entry(key, cid(zlib.compress(good, 9), DAG)) for key in keys)),
+            ("an index with a byte more", "Nothing follows the block", index + b"\0")):
+        v.list("index", name, data, because, DAG)
+
+    entry = {"three-bytes": {"cid": rule, "summary": "Has the contract three bytes?"}, "room": {"cid": valued}}
+    catalog = catalog_block(entry, [cid(index, DAG)])
+    v.list("catalog", "a catalog", catalog)
+    v.list("catalog", "a catalog without indexes", catalog_block(entry))
+    plain = {"format": "pcc-catalog-v1", "indexes": [], "properties": entry}
+    for name, because, data in (
+            ("a catalog with spaces", "There is one spelling", json.dumps(plain, sort_keys=True).encode()),
+            ("a catalog in another order", "Keys are sorted", json.dumps(dict(reversed(plain.items())), separators=(",", ":")).encode()),
+            ("a catalog without a rule", "A catalog has a rule", catalog_block({})),
+            ("a catalog that is only names", "The first key is format", canonical({"three-bytes": rule})),
+            ("a catalog with an unknown field", "A rule has at most four fields", catalog_block({"three-bytes": {"cid": rule, "note": "x"}})),
+            ("a catalog without a list of indexes", "indexes is there, also if it is empty",
+             canonical({"format": "pcc-catalog-v1", "properties": entry})),
+            ("a catalog with a capital in a name", "Names have small letters, digits and hyphens", catalog_block({"Three": {"cid": rule}})),
+            ("a catalog with a rule that is a raw block", "The CID of a rule is one of DAG-CBOR", catalog_block({"three-bytes": {"cid": cid(three)}}))):
+        v.list("catalog", name, data, because)
+
+    said = {cid(lean, DAG): [{"kind": "wrong", "reason": "A test."}]}
+    v.list("notices", "a list of notices", canonical({"format": "pcc-notices-v1", "models": said}))
+    v.list("notices", "a list of notices without its models", canonical({"format": "pcc-notices-v1"}), "models is there, also if it is empty")
+    v.list("notices", "a list of notices with spaces", json.dumps({"format": "pcc-notices-v1", "models": said}).encode(), "There is one spelling")
+    return v

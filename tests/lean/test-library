@@ -678,20 +678,24 @@ def chains(work, world, table, text, low, top, proofs, files, **_):
                    cwd=world.copy(owned, low), status=(2,))
         assert "cannot be prepared" in done.stdout + done.stderr, done
     # The tools: a rule is written and shown without a library, and no text can stand on another one than its own.
+    named(work, "stray", proofs["single"], Library(cid(model_block(), DAG), (work / "lemmas.ndjson").read_bytes()).cid)
     plain = ("--model", "plain.ndjson", "--library", "lemmas.ndjson")
     for args, reason in (
             (("lean-check", *plain, "inspect", "three.expr"), "A rule never names a library"),
             (("lean-check", "--library", "lemmas.ndjson", "verify", "three.expr", "three.hex", "single.pcc"),
              "neither its model nor Init and Std"),
+            # The same text on another model is another library than the one that the proof names.
             (("lean-check", "--library", "lemmas.ndjson", "verify", "short.expr", "three.hex", "single.pcc"),
-             "Plain.Owned is used but not declared"),
+             "No proof names the library"),
+            (("lean-check", "--library", "lemmas.ndjson", "verify", "short.expr", "three.hex", "stray.pcc"),
+             "the kernel rejected Lib.sized"),
             (("lean-check", "--model", "plain.ndjson", *["--library", "lemmas.ndjson"] * 5, "verify", "three.expr",
               "three.hex", "single.pcc"), "at most 4 libraries"),
             (("lean-export", *lemmas, "--author", "Three.lean", "again.expr"), "lean-export"),
-            (("lean-export", "--define-library", "Lemmas.lean", "again.ndjson", "Lib.sized"), "Plain")):
+            (("lean-export", "--define-library", "Lemmas.lean", "bare.ndjson", "Lib.sized"), "Plain")):
         done = run(*args, cwd=work, status=(2,))
         assert reason in done.stderr and not done.stdout, (args, done)
-    return len(jobs) + 8
+    return len(jobs) + 9
 
 
 def budgets(work, world, table, text, proofs, **_):

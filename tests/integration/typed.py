@@ -1,6 +1,7 @@
 """Rules that bring types of their own, with libraries and proofs for them. Two suites in tests/lean use these."""
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -551,10 +552,10 @@ class Text:
 
 
 class Layer:
-    """A model, or a library on a layer, as its blocks."""
+    """A model, or a library on a layer, as its blocks. A model without a text has no parts."""
 
     def __init__(self, text, base=None):
-        self.text, self.blocks = text, text_blocks(text)
+        self.text, self.blocks = text, text_blocks(text) if text else []
         self.listed = library_block(base.cid, self.blocks) if base else model_block(self.blocks)
         self.cid = cid(self.listed, DAG)
 
@@ -566,11 +567,10 @@ class World:
     """The model of the rules, and copies of them as ethotype fetch saves them, with blocks that a wallet finds."""
 
     def __init__(self, work, text):
-        self.work, self.model, self.count = work, Layer(text), 0
+        self.work, self.model, self.numbers = work, Layer(text), count(1)
 
     def copy(self, table, *libraries):
-        self.count += 1
-        folder = self.work / f"copy{self.count}"
+        folder = self.work / f"copy{next(self.numbers)}"
         save_copy(folder, "rule", table, self.model.blocks)
         store = folder / "cache/ethotype/blocks"
         for path in (folder / "cache", store.parent, store):
