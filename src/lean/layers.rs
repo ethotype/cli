@@ -350,6 +350,7 @@ impl Staged {
 mod tests {
     use super::*;
     use std::{
+        collections::HashSet,
         os::unix::fs::{PermissionsExt, symlink},
         sync::atomic::{AtomicUsize, Ordering},
     };
@@ -648,11 +649,15 @@ mod tests {
         fs::write(cache.join(".lock"), "").unwrap();
         let outside = TempDir::new().unwrap();
         let far = layer(outside.path().join("b".repeat(64)).join(LAYERS).join(MODEL));
+        // The CID of a layer that is not here. On a Mac, two names that differ only in small and capital letters
+        // are the same folder.
+        let strange = MODEL.replace('k', "m");
+        assert!(layer_of(&strange).is_some());
         let stay = [
             layer(cache.join(MODEL)),
             layer(cache.join(LAYERS).join(MODEL)),
             layer(cache.join("tmpAbc123").join(LAYERS).join(MODEL)),
-            layer(cache.join("A".repeat(64)).join(LAYERS).join(MODEL)),
+            layer(cache.join("C".repeat(64)).join(LAYERS).join(MODEL)),
             layer(cache.join("c".repeat(63)).join(LAYERS).join(MODEL)),
             layer(checker.join(MODEL)),
             layer(checker.join("layer").join(MODEL)),
@@ -660,7 +665,7 @@ mod tests {
             layer(root.join(MODEL).join(LIBRARY)),
             layer(root.join("Verify")),
             layer(root.join(&MODEL[..58])),
-            layer(root.join(MODEL.to_uppercase())),
+            layer(root.join(strange.to_uppercase())),
             layer(root.join(format!("{MODEL}.tmp"))),
             layer(root.join(format!("{MODEL}.tmpAbc1234"))),
             layer(root.join(format!("{MODEL}.lock.tmpAbc123"))),
@@ -686,6 +691,8 @@ mod tests {
         }
 
         let (before, apart) = (tree(cache), tree(outside.path()));
+        let small: HashSet<_> = before.iter().map(|entry| entry.split(' ').next().unwrap().to_lowercase()).collect();
+        assert_eq!(small.len(), before.len());
         trim(cache, later, UNUSED, 0);
         // The model and the upper library of the first check are gone, and what was left of the interrupted
         // one: their modules and records, and the folder unless it holds something else. Here the model holds
