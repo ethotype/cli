@@ -51,11 +51,15 @@ def unpack(block):
 
 
 def dag_cbor(value):
-    """Canonical DAG-CBOR for the four kinds of values that Ethotype publishes."""
+    """Canonical DAG-CBOR for the kinds of values that Ethotype publishes. Its numbers are whole and not negative."""
     def head(major, n):
-        size = 0 if n < 24 else 1 if n < 1 << 8 else 2
-        return bytes([major << 5 | (n if not size else 23 + size)]) + n.to_bytes(2, "big")[2 - size:]
+        if n < 24:
+            return bytes([major << 5 | n])
+        code = next(code for code in range(4) if n < 1 << (8 << code))
+        return bytes([major << 5 | 24 + code]) + n.to_bytes(1 << code, "big")
 
+    if isinstance(value, int):
+        return head(0, value)
     if isinstance(value, Link):
         data = b"\0" + binary(value)
         return head(6, 42) + head(2, len(data)) + data

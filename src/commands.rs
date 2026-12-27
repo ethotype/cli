@@ -253,10 +253,11 @@ pub static COMMANDS: [Command; 16] = [
              CID alone has no publisher. Then Ethotype looks in all indexes that it has read about. Set \
              ETH_RPC_URL to read contracts from your own RPC endpoint or another chain, and ENS_RPC_URL to look up \
              names at your own. Rules that read storage need an address. \
-             A proof holds in the model of its rule. The publisher of the rule and ethotype.eth can publish \
-             a notice that a model is wrong, or that it describes a chain only before a time. Then PASS and \
-             FAIL become UNKNOWN with the notice as the reason, unless --accept-model names the model. Set \
-             ETHOTYPE_NOTICES to domains or CIDs of roots to read their notices and no others, or to none. ",
+             A proof holds in the model of its rule. The publisher of the rule and ethotype.eth can say that the rule, \
+             its model or this program is wrong, and one of them has to say that the model describes the chain of an \
+             address. If not, PASS and FAIL become UNKNOWN with the reason. --accept-model lets the verdict stand if \
+             that is about the model. Set ETHOTYPE_NOTICES to domains or CIDs of publishers to read their notices and no \
+             others, or to none. ",
             exits!()
         ),
         more: "PROPERTY is DOMAIN/NAME, ROOT_CID/NAME, a CID or a local name.\n\

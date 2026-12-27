@@ -5,11 +5,11 @@ Lean checks a proof against the model that the rule links. Nothing checks that t
 - The model is found wrong.
 - The model, or the rules on it, describe a chain only up to some fork. After the next fork a contract can run in another way than they say. Another chain can differ from the start.
 
-So a publisher can say this in a list of notices. A check reads the lists and answers UNKNOWN where a notice speaks against the model of its rule. **A notice can only take a verdict away.** It never makes a PASS or a FAIL, never chooses a proof and never changes what a rule means.
+So a publisher can say this in a notice. A check reads the notices and answers UNKNOWN where one speaks against its rule, the model of the rule or the program that has checked. **A notice can only take a verdict away.** It never makes a PASS or a FAIL, never chooses a proof and never changes what a rule means.
 
 ## What a check does
 
-`ethotype show` prints the CID of a rule's model as `Definitions`, and after it what publishers say against this model.
+`ethotype show` prints the CID of a rule's model as `Definitions`, and after it what publishers say about this rule, its model and the program that checks.
 
 ```console
 $ ethotype show sole-exit-permission-48h
@@ -19,7 +19,7 @@ Definitions  bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba
 Notice       wallet.winterlock.app: The model is known to be wrong. SSTORE refunds are wrong.
 ```
 
-A check first works as always: it finds a proof and Lean checks it. Only if Lean says PASS or FAIL does the check look for notices about the model. If one speaks against this check, the answer is UNKNOWN with exit code 2, and the reason names the source and the notice.
+A check first works as always: it finds a proof and Lean checks it. Only if Lean says PASS or FAIL does the check look for notices. If one speaks against this check, the answer is UNKNOWN with exit code 2, and the reason names the source and the notice.
 
 ```console
 $ ethotype check sole-exit-permission-48h runtime.hex
@@ -29,14 +29,16 @@ UNKNOWN source=runtime Lean accepted a proof, but its verdict does not count, be
 The answer does not say whether Lean found PASS or FAIL. With `--json` the result has the same reason and these fields:
 
 ```json
-{"model":"bafyreihdtu…","notices":[{"applies":true,"kind":"wrong","reason":"SSTORE refunds are wrong.","source":"wallet.winterlock.app"}],"reason":"Lean accepted a proof, but …","verdict":"UNKNOWN"}
+{"model":"bafyreihdtu…","notices":[{"applies":true,"kind":"wrong","old":"bafyreihdtu…","reason":"SSTORE refunds are wrong.","source":"wallet.winterlock.app"}],"reason":"Lean accepted a proof, but …","verdict":"UNKNOWN"}
 ```
 
 | Field | Meaning |
 |---|---|
-| `model` | The CID of the model of the rule. Only there if a list has a notice about it. |
-| `notices` | Each notice about the model with its `source`, and `applies`: whether it speaks against this check. A notice that this version cannot read has `"unread":true` in place of its fields. |
-| `accepted_model` | The model, if a notice speaks against the check and you accepted the model. Then the verdict stands. |
+| `model` | The CID of the model of the rule. Only there with `notices` or `unknown_place`. |
+| `notices` | Each notice that counts here with its `source`, and `applies`: whether it speaks against this check. `old` is the CID or the program that it is about, and `by` the CID to use in its place. One about a chain has `"kind":"covers"` with the `chain` as in `eip155:1`, the times `from` and `until`, and the `fork` if it names one. A notice that this version cannot read has `"unread":true`. |
+| `unknown_place` | Why nobody says that the model describes the chain, if the check needs that. |
+| `accepted_model` | The model, if something speaks against the model or its chain and you accepted the model. Then the verdict stands. |
+| `fork_confirmed` | `false` if a notice names a fork and the verdict counts by the time of the block alone. |
 | `unread_notice_lists` | The sources whose list could not be read, each with `copy_age` in seconds if an older copy was used. It is `null` if nobody knows the age of the copy. |
 
 A result without notices and with every list read has none of these fields.
@@ -45,26 +47,45 @@ A notice that does not speak against this check changes nothing in the answer. I
 
 ```console
 $ ethotype check sole-exit-permission-48h runtime.hex
-Notice from wallet.winterlock.app: The model describes chain 1 only before 2027-01-26T14:40:23Z. Amsterdam changes the EVM. It does not speak against this check.
+Notice from wallet.winterlock.app: The model describes eip155:1 only before 2027-01-26T14:40:23Z. Amsterdam changes the EVM. It does not speak against this check.
 PASS source=runtime proof=bafkreiaczgmuwdbw5jqqpbkpy7qtub7u2x2rjdojgqvrhxe752nbwjlpkm runtime_sha256=eabc7a70…
 ```
 
 ## When a notice speaks against a check
 
-A list maps the CID of a model to notices. Only the notices under the CID of the model of the rule count, and only after Lean gave a verdict. There are two kinds.
+Not everybody can speak about everything, so nobody can take the rule of somebody else away. Only the notices about the exact CID or version count, and only after Lean gave a verdict.
 
-| Kind | Says | Speaks against |
+| About | Who counts | Can you accept it? |
 |---|---|---|
-| `wrong` | The model is wrong. | Every check of a rule on this model, of an address or of a file. |
-| `covers` | The model describes the chain with the number `chain`, only before the Unix time `until`, and no chain that no such notice names. | A check of a deployed address on that chain, if the block that the check read has a `timestamp` of `until` or later. Also a check on a chain that no `covers` notice about this model names. |
+| The rule | The publisher that the rule was read through or saved from | No. Use the rule that replaces it. |
+| Its model | That publisher and `ethotype.eth` | With `--accept-model` |
+| The program that has checked: `lean:4.37.1`, or `checker:` with the hash that `ethotype --version` prints | `ethotype.eth` | No. Use a newer Ethotype. |
 
-So the first `covers` notice about a model limits it to the chains that are named. The notices of all lists that a check reads count together: if one of them names chain 1 and another one chain 10, the model describes both. A testnet and a local chain need a notice too. For your own tests on such a chain, [accept the model](#accept-a-model-in-spite-of-a-notice). Without any `covers` notice about a model, nobody has said which chains it describes, and a check does not hold that against it.
+If it is `wrong`, every check that uses it answers UNKNOWN, of an address or of a file. If it is `outdated`, the verdict stands, and a line names the current one. A list of notices can only call a model wrong. The other cases need the document of a publisher.
 
-The number of the chain is what the service answers to `eth_chainId`. A `covers` notice says nothing about a check of a runtime file, which reads no chain. What cannot be found out counts against the model: if the service does not say which chain it serves, or the block has no time, the answer is UNKNOWN.
+### Which chain a model describes
+
+Most rules stand on a model of the EVM. For a deployed address **somebody has to say that this model describes the chain now**, or the answer is UNKNOWN. A list of notices says it with the kind `covers`: the model describes the chain with the number `chain`, only before the Unix time `until`. A document has `places` for it. Each names a chain, the time from which on a model describes it, and maybe the fork that begins then.
+
+- The publisher of the rule or `ethotype.eth` can say it. Everybody who knows the model on this chain has to agree, so each of them can withhold a verdict and nobody can overrule another.
+- If a place names a fork, the check asks the Ethereum service which one the chain runs. Another fork withholds the verdict. If no service knows, the time of the block decides, and a line and `fork_confirmed` say so.
+- A check of a runtime file reads no chain and needs nobody. Neither does a rule on the model without definitions of its own.
+- What cannot be found out counts against the model: if the service does not say which chain it serves, or the block has no time, the answer is UNKNOWN.
 
 The time is the time of the block that the check read, not the time of your clock. A publisher who wants to warn earlier writes an earlier time.
 
-A notice of a kind that this version does not know, or with fields that it cannot read, counts against the model for every check. The reason says so and asks you to update Ethotype. Its text is not shown.
+A testnet and a local chain need somebody who names them too. For a chain of your own, write the place into the `ethotype.toml` of the directory from which you check:
+
+```toml
+[[places]]
+chain = "eip155:31337"
+from = 0
+model = "bafyrei…"
+```
+
+`fork` and `reason` can stand there too. From the next row for the same chain on, only the model of that row counts, or none if it names none. These places count like those of one more publisher in every check from this directory, so they cannot overrule the others.
+
+A notice of a kind that this version does not know, or with fields that it cannot read, counts against every check that uses the model, rule or program. The reason says so and asks you to update Ethotype.
 
 ## Accept a model in spite of a notice
 
@@ -93,16 +114,18 @@ The line of a verdict that stands against a notice ends with `accepted_model=`, 
 
 A domain has [one record](catalogs.md#name-the-root-in-your-domain), and it names the root that has its rules, its notices and its proofs. A root that can be read and names no list says that this publisher has no notices. Then there is nothing to warn about.
 
-`ethotype.eth` is the one source that comes with the program. It is the home of the protocol and publishes notices only, no rules and no proofs. Its list is published like every other one, and nothing else about notices is built in. **It always has a list, which can be empty.** So an empty record, a name without a resolver or a root without a list is no answer there, but a lookup that failed. The last list keeps counting. This also holds if you name `ethotype.eth` in `ETHOTYPE_NOTICES`.
+`ethotype.eth` is the one source that comes with the program. It is the home of the protocol and publishes notices only, no rules and no proofs. What it says is published like every other one, and nothing else about notices is built in. **It always has a list, which can be empty, or a document with places.** So an empty record, a name without a resolver, a root without a list or a document without places is no answer there, but a lookup that failed. The last list keeps counting. This also holds if you name `ethotype.eth` in `ETHOTYPE_NOTICES`.
 
 Only a DNS answer with a valid DNSSEC signature counts here. Ethotype never reads a list by an unsigned answer, also not with a warning. ENS has no signatures that a wallet could check without a node of its own. So [two public Ethereum services](install.md#online-checks) have to give the same answer, also that there is no record. If you have set your own service in `ENS_RPC_URL`, Ethotype asks only that one and trusts it.
 
 `ETHOTYPE_NOTICES` replaces all of these sources, for every rule:
 
 ```sh
-export ETHOTYPE_NOTICES=example.org,bafkrei…   # up to 8 domains or CIDs of roots
+export ETHOTYPE_NOTICES=example.org,bafkrei…   # up to 8 domains or CIDs of publishers
 export ETHOTYPE_NOTICES=none                   # read no list
 ```
+
+Each source that you name can then speak about everything: the rule, its model and the program. With `none` nobody has to say that a model describes a chain, and a check that would have needed it says so in one line.
 
 A value that is neither is an error, and the check answers UNKNOWN. A service on a machine without a network gets the root and its list as blocks in the [folder of `ETHOTYPE_BLOCKS`](ipfs.md#blocks-from-a-folder) and names the CID of the root in `ETHOTYPE_NOTICES`. Somebody has to bring it new ones when there are any.
 
@@ -133,7 +156,7 @@ This has a price, and you should know it:
 - **Whoever can block the lookup can hide a new notice.** That is somebody who controls your network, your resolver or the gateways. For a name in ENS one of the two Ethereum services is enough, with an answer that differs. For a week after the last read nothing shows this. After that every check says that the list could not be read, for as long as the lookup is blocked, and still gives its verdict. A script that does not read stderr or `unread_notice_lists` never notices.
 - **Whoever can answer DNS in place of the domain can repeat an old signed answer.** It names the old root, and the machine takes that for a fresh read. So a new notice stays hidden without a sign until the old signature expires. The zone decides when that is, often after days or weeks. Then the week above begins.
 - **Two Ethereum services that lie in the same way can replace the list of `ethotype.eth`**, or of another name in ENS. They can name an old root, which hides a new notice for as long as they do. They can also name a root of their own, with notices that nobody has published, or without one that your machine has read before.
-- **Whoever controls the name `ethotype.eth` can turn a PASS into UNKNOWN for everybody**, with a notice against the model, and can take a notice back. They can never turn anything into a PASS or a FAIL this way, and neither can those services. You can [accept the model](#accept-a-model-in-spite-of-a-notice) or name other sources.
+- **Whoever controls the name `ethotype.eth` can turn a PASS into UNKNOWN for everybody**, with a notice against the model, and can take a notice back. A notice against the program that checks has the same effect. They can never turn anything into a PASS or a FAIL this way, and neither can those services. You can [accept the model](#accept-a-model-in-spite-of-a-notice) or name other sources.
 - Nobody can add a notice for a domain in DNS without its signature. A notice that your machine has read keeps counting while the list cannot be read, however long.
 - An answer "no such record" counts only with a proof. For DNS that is a DNSSEC signature, and only BIND `delv` can check one here, because the validator that is part of Ethotype verifies records and not their absence. For ENS it is an empty text record from two Ethereum services or from your own, and for `ethotype.eth` nothing counts as one. Without a proof the lookup has failed, and the check says so like in every other case. So nobody can hide a list by saying that there is none.
 - Whoever can write into the folder of copies can hide notices. Ethotype uses the folder only if it and the folders above it are yours and nobody else can write to them. With `ETHOTYPE_NO_CACHE=1` there are no copies and every check asks.

@@ -807,7 +807,7 @@ A publisher says in such a list that a model is wrong, or that it describes a ch
 
 - `format` is `pcc-notices-v1`, and `models` maps up to 64 CIDs of models to 1 to 8 notices each. It is there, also if it is empty. There are no other keys.
 - `{"kind":"wrong","reason":TEXT}` says that the model is wrong. It counts against every verdict on this model.
-- `{"chain":N,"kind":"covers","reason":TEXT,"until":TIME}` says that the model describes this chain, only before this Unix time. It counts against a verdict about a block of this chain that is as late or later, and against a verdict about any chain that no notice of this kind about the model names. `N` is 1 or more and below 2^64, and the time is before the year 10000.
+- `{"chain":N,"kind":"covers","reason":TEXT,"until":TIME}` says that the model describes this chain, only before this Unix time. It counts against a verdict about a block of this chain that is as late or later, and, if the model has parts, a verdict about a chain that nobody names does not count either. `N` is 1 or more and below 2^64, and the time is before the year 10000.
 - `reason` is one line of 1 to 160 characters without control and invisible characters.
 - `kind` has the form of a name with at most 32 characters. A notice of another kind, or one with other fields, stays in the list and counts against the model, because nobody knows what it says.
 
