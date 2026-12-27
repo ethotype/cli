@@ -4,6 +4,7 @@
 pub mod bundle;
 pub mod cache;
 pub mod catalog;
+pub mod cbor;
 pub mod cli;
 pub mod commands;
 pub mod composition;
