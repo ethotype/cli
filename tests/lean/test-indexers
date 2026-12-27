@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from hashlib import sha256
 from http.server import ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import ssl
 import subprocess
@@ -174,6 +175,19 @@ def main():
             # Their own choice of this one counts, also without a gateway.
             said = wallet("own", ETHOTYPE_INDEXES=address, ETHOTYPE_GATEWAYS="none").run(*check)
             assert said.stdout.startswith("PASS ") and service.asked()[0] == "GET /document", said
+
+            # With a node of one's own nobody else is asked, but the indexer that the user names, also for the proof itself.
+            # This node has nothing.
+            (work / "programs").mkdir()
+            (work / "programs/ipfs").write_text("#!/bin/sh\necho 'Error: block was not found' >&2\nexit 1\n")
+            (work / "programs/ipfs").chmod(0o755)
+            node = {"IPFS_PATH": str(work), "PATH": os.pathsep.join([str(work / "programs"), os.environ["PATH"]])}
+            said = wallet("node", **node).run(*check, status=2)
+            assert said.stdout.startswith("UNKNOWN ") and "Asking" not in said.stderr and not service.asked(), said
+            said = wallet("node-own", ETHOTYPE_INDEXES=address, **node).run(*check)
+            assert said.stdout.startswith("PASS ") and f"proof={proof} " in said.stdout, said
+            asked = service.asked()
+            assert asked[0] == "GET /document" and all(proof in line for line in asked[1:]) and len(asked) > 1, asked
 
             # A good proof in this folder is enough.
             said = author.run("check", "short", "token.hex")
