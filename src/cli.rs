@@ -713,6 +713,12 @@ impl Plan<'_> {
             }
         }
         world.progress(&domains::record(domain, &key)?);
+        if self.trusted {
+            world.progress(&format!(
+                "ethotype check reads only signed records, so the zone of {domain} needs DNSSEC. Without it nobody can \
+                 check with this domain."
+            ));
+        }
         Ok(key)
     }
 }
@@ -2159,9 +2165,14 @@ mod tests {
                 let (status, out, err) = run(&world, &[&command[..], &["--domain", domain], flag].concat());
                 assert_eq!((status, sent(&world, &out)), (0, root.clone()), "{err}");
                 let record = format!("{}\n", domains::record(domain, out.trim()).unwrap());
-                assert!(err.contains(&format!("The first root of {domain}: ")) && err.ends_with(&record), "{err}");
-                // Nobody has proved that there is no record, so there can be one with notices in its root.
-                assert_eq!(err.contains("do not replace it, because its notices would be lost"), domain == "plain.org");
+                // Nobody has proved that there is no record, so there can be one with notices in its root. Such a zone
+                // is not signed either, or nobody has looked.
+                let trusted = domain == "plain.org";
+                assert_eq!(err.contains("do not replace it, because its notices would be lost"), trusted);
+                let end = "ethotype check reads only signed records, so the zone of plain.org needs DNSSEC. Without it \
+                           nobody can check with this domain.\n";
+                let end = format!("{record}{}", if trusted { end } else { "" });
+                assert!(err.contains(&format!("The first root of {domain}: ")) && err.ends_with(&end), "{err}");
             }
         }
         world.calls.take();

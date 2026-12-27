@@ -84,7 +84,15 @@ Many machines cannot get such a proof from DNS: it needs [`delv`](install.md) an
 ethotype publish --domain example.org --first
 ```
 
-`--first` changes nothing else. It is an error if there is a record, and it does not help if the lookup fails. For ENS it is never needed. If the name has no resolver yet, the lookup fails, so choose one in the ENS app first.
+`--first` changes nothing else. It is an error if there is a record, and it does not help if the lookup fails. `ethotype check` reads only signed records, so nobody can check with your domain before its zone has DNSSEC. For ENS the option is never needed. If the name has no resolver yet, the lookup fails, so choose one in the ENS app first.
+
+If the lookup fails with "No validated DNS response", your resolver probably drops the signatures, as many routers do. Publishing reads through your own node, so Ethotype asks no public resolver by itself. Name one that passes signatures on, for example:
+
+```sh
+ETHOTYPE_DNS_SERVER=1.1.1.1 ethotype publish --domain example.org
+```
+
+That resolver sees the name of your domain. The signatures are still checked on your machine.
 
 Without `--domain`, a root has only what the command publishes.
 

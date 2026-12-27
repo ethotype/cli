@@ -334,9 +334,19 @@ impl Dns {
         Self::signed(&query, self.reply_soon(&query, alone, enough))
     }
 
+    /// Publishing needs a Kubo node, and that is private mode. So nobody but the resolver of the user is asked, and many
+    /// of them drop signatures. Then another one is the only way on.
     fn present(&self, host: &str) -> Result<Record> {
         let query = format!("_dnslink.{host}.");
-        Self::signed(&query, self.reply(&query))
+        let reply = self.reply(&query);
+        let advice = match &reply {
+            None => " Set ETHOTYPE_DNS_SERVER to a DNSSEC-capable resolver IP",
+            Some(Reply::Unsigned | Reply::Records((Status::Unsigned, _))) => {
+                ". The domain needs DNSSEC. If it has that, set ETHOTYPE_DNS_SERVER to a DNSSEC-capable resolver IP"
+            }
+            _ => "",
+        };
+        Self::signed(&query, reply).map_err(|err| invalid!("{err}{advice}"))
     }
 }
 
@@ -598,7 +608,16 @@ mod tests {
         let dns = Dns { delv, builtin: Arc::new(lookup), server: server.map(String::from), private: false };
         let host = name(DOMAIN).unwrap();
         let found = dns.soon(&host, HEAD_START, ENOUGH).map_err(|err| err.text);
-        assert_eq!(dns.present(&host).map_err(|err| err.text), found);
+        match (&found, dns.present(&host).map_err(|err| err.text)) {
+            // Who publishes is also told how to ask another resolver, if that can help.
+            (Err(why), Err(text)) => {
+                let advice = text.strip_prefix(why.as_str()).unwrap();
+                let open = why.starts_with("No validated") || why.contains("may be forged");
+                assert_eq!(advice.contains("et ETHOTYPE_DNS_SERVER to a DNSSEC-capable resolver IP"), open, "{text}");
+                assert!(open || advice.is_empty(), "{text}");
+            }
+            (_, present) => assert_eq!(present, found),
+        }
         found
     }
 
@@ -746,6 +765,43 @@ mod tests {
         let (found, _, asked) = run(None, &[missing], false, None, true);
         assert!(found.unwrap_err().starts_with("No validated DNS response for _dnslink.etho.example.org."));
         assert_eq!(asked, ["system"]);
+    }
+
+    /// Publishing needs IPFS_PATH, and then nobody but the resolver of the user is asked. The settings belong to all tests
+    /// of this process, so this one runs in another.
+    #[test]
+    fn a_publisher_whose_resolver_drops_signatures() {
+        const TEST: &str = "domains::tests::a_publisher_whose_resolver_drops_signatures";
+        if std::env::var_os("ETHOTYPE_TEST_CHILD").is_none() {
+            for server in [None, Some("192.0.2.1")] {
+                let mut child = Command::new(std::env::current_exe().unwrap());
+                child.args([TEST, "--exact"]).env("ETHOTYPE_TEST_CHILD", "1").env("IPFS_PATH", "/nowhere");
+                child.env_remove("ETHOTYPE_DNS_SERVER").envs(server.map(|server| ("ETHOTYPE_DNS_SERVER", server)));
+                let done = child.output().unwrap();
+                assert!(
+                    done.status.success() && String::from_utf8_lossy(&done.stdout).contains("1 passed"),
+                    "{done:?}"
+                );
+            }
+            return;
+        }
+        let asked = Arc::new(Mutex::new(vec![]));
+        let log = asked.clone();
+        // The resolver of this machine passes records on without their signatures. The chosen one passes on all.
+        let lookup = move |_: &str, server: Option<&str>| {
+            log.lock().unwrap().push(server.unwrap_or("system").to_string());
+            Some((if server.is_some() { Status::Validated } else { Status::Unsigned }, vec![txt()]))
+        };
+        let dns = Dns { delv: None, builtin: Arc::new(lookup), ..dns().unwrap() };
+        let found = dns.present(&name(DOMAIN).unwrap()).map_err(|err| err.text);
+        let wanted = match &dns.server {
+            Some(_) => Ok(Record::Link(key())),
+            None => Err(format!(
+                "No validated DNS response for {QUERY} Set ETHOTYPE_DNS_SERVER to a DNSSEC-capable resolver IP"
+            )),
+        };
+        assert_eq!(found, wanted);
+        assert_eq!(*asked.lock().unwrap(), [dns.server.as_deref().unwrap_or("system")]);
     }
 
     #[test]
