@@ -378,6 +378,7 @@ pub static COMMANDS: [Command; 15] = [
         usage: &[
             "[--expect CID] [--without-code]
                          [--domain DOMAIN [--first]] [--on CID]",
+            "--to ADDRESS [--without-code]",
             "catalog [FILE] [--domain DOMAIN [--first]] [--on CID]",
         ],
         about: concat!(
@@ -391,7 +392,9 @@ pub static COMMANDS: [Command; 15] = [
             domain!(),
             "The rules of the project stand beside those of your other projects. A rule that takes the place of an \
              earlier one under the same name leaves a note that leads from the old one to the new one. ",
-            publisher!()
+            publisher!(),
+            " Without a domain and a node, --to hands the proofs to an indexer. It lists proofs of rules that others \
+             have published, so that a check finds them."
         ),
         more: concat!(
             "In ethotype.toml, a project can say more for its document:\n",
@@ -418,6 +421,7 @@ pub static COMMANDS: [Command; 15] = [
             FIRST,
             ON,
             option("--expect", "CID", "Require the reviewed document that ethotype build has printed"),
+            option("--to", "ADDRESS", "Send the proofs to this indexer, like https://index.example.org"),
             flag("--without-code", "Leave out the runtime code. Libraries and proofs can contain it all the same"),
         ],
         examples: "ethotype build\nethotype publish --domain example.org\nethotype help publish catalog",

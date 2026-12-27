@@ -80,6 +80,22 @@ pub fn post(url: &str, value: &Value, limit: usize) -> Result<Vec<u8>> {
     post_with(&agent(url)?, TOTAL, url, value, limit)
 }
 
+/// POST a block and return the answer, also one that says what is wrong with it.
+pub fn send(url: &str, data: &[u8], limit: usize) -> Result<Vec<u8>> {
+    send_with(&agent(url)?, TOTAL, url, data, limit)
+}
+
+fn send_with(agent: &Agent, total: Duration, url: &str, data: &[u8], limit: usize) -> Result<Vec<u8>> {
+    let kind = "application/vnd.ipld.dag-cbor";
+    let request = agent.post(url).header("Content-Type", kind).header("Accept-Encoding", "identity");
+    let request = timed(request, 60).timeout_global(Some(total)).max_redirects(0).http_status_as_error(false).build();
+    let response = request.send(data).map_err(failure)?;
+    let status = response.status();
+    let answer = body(response, limit, "oversized answer")?;
+    need!(status.is_success() || answer.starts_with(b"{"), "HTTP {}", status.as_u16());
+    Ok(answer)
+}
+
 fn post_with(agent: &Agent, total: Duration, url: &str, value: &Value, limit: usize) -> Result<Vec<u8>> {
     let request = agent.post(url).header("Content-Type", "application/json").header("Accept-Encoding", "identity");
     // A redirect would turn the question into a GET, for an address that the server chooses.
@@ -381,6 +397,29 @@ mod tests {
 
     fn text<T>(result: Result<T>) -> String {
         result.err().expect("an error").text
+    }
+
+    /// An indexer says in its answer what is wrong with a document.
+    #[test]
+    fn a_document_is_sent_as_it_is() {
+        let (address, asked) = serve(vec![
+            answer("200 OK", "", b"{\"document\":\"x\"}"),
+            answer("400 Bad Request", "", b"{\"error\":\"no\"}"),
+            answer("502 Bad Gateway", "", b"<html>"),
+            answer("302 Found", "Location: http://127.0.0.1:1/\r\n", b""),
+            answer("200 OK", "", b"123456789"),
+        ]);
+        let url = format!("http://{address}/document");
+        let send = |limit| send_with(&plain(), TOTAL, &url, b"body", limit);
+        assert_eq!(send(99).unwrap(), b"{\"document\":\"x\"}");
+        let request = asked.recv().unwrap();
+        assert!(request.starts_with("POST /document HTTP/1.1\r\n") && request.ends_with("\r\n\r\nbody"), "{request}");
+        assert!(request.to_lowercase().contains("content-type: application/vnd.ipld.dag-cbor\r\n"), "{request}");
+        assert_eq!(send(99).unwrap(), b"{\"error\":\"no\"}");
+        assert_eq!(
+            (text(send(99)), text(send(99)), text(send(8))),
+            ("HTTP 502".into(), "HTTP 302".into(), "oversized answer".into())
+        );
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::{
     domains::{self, Record as Named},
     error::{Error, Kind, Result},
     ethereum::{Snapshot, Target},
-    identity,
+    http, identity,
     inputs::{self, Wallet},
     invalid, json, lean, library, limits,
     models::Rule,
@@ -891,6 +891,42 @@ fn publish_project(world: &dyn World, args: &Args) -> Result<String> {
     plan.finish(world)
 }
 
+/// Hand the proofs of the last build to an indexer. That needs neither a domain nor an IPFS node.
+fn hand_over(world: &dyn World, args: &Args, address: &str) -> Result<String> {
+    need!(world.authored()?, "No proof of your own here");
+    let parcel = world.parcel()?;
+    need!(!parcel.part.proofs.is_empty(), "The last build has no proof. Whoever has only rules needs a domain");
+    let mut proofs = parcel.part.proofs;
+    if args.has("--without-code") {
+        proofs.iter_mut().for_each(|proof| proof.code = None);
+    }
+    let (document, left) = publication::loose(&proofs, &|key, limit| world.get(key, limit))?;
+    let raw = document.raw()?;
+    let key = cid(&raw, Codec::Dag);
+    let count = |count: usize| if count == 1 { "1 proof".into() } else { format!("{count} proofs") };
+    world.progress(&format!("Sending {} to {address}, {} bytes…", count(document.proofs.len()), raw.len()));
+    if !left.is_empty() {
+        world.progress(&format!(
+            "WARNING there is no room for {}, so somebody has to keep that online on IPFS, or nobody can check the \
+             proofs.",
+            left.join(", ")
+        ));
+    }
+    let answer = world.hand_over(address, &raw)?;
+    let answer = json::parse(&answer).map_err(|_| invalid!("{address} is no indexer of proofs"))?;
+    if let Some(why) = answer["error"].as_str() {
+        return Err(invalid!("{address} did not take the proofs. {}", http::escaped(why, 300)));
+    }
+    need!(answer["document"] == *key, "{address} is no indexer of proofs");
+    let taken: Vec<_> = answer["proofs"].as_array().into_iter().flatten().filter_map(|proof| proof.as_str()).collect();
+    for proof in &document.proofs {
+        let line = if taken.contains(&&*proof.proof) { "Listed" } else { "Not listed" };
+        world.progress(&format!("{line}: {}", proof.proof));
+    }
+    need!(!taken.is_empty(), "{address} did not take the proofs");
+    Ok(key)
+}
+
 /// Send what a file lists: rules and proofs that others have published, what is replaced, and what describes a chain.
 fn publish_file(world: &dyn World, args: &Args) -> Result<String> {
     let file = world.folder().join(path(args.get("FILE").unwrap_or(catalog::FILE)));
@@ -1146,6 +1182,16 @@ fn publish_command(world: &dyn World, args: &Args) -> Result {
         return Err(args.command.error("--first says that the domain has no record yet, so it needs --domain"));
     }
     args.get("--domain").map(domains::name).transpose()?;
+    if let Some(address) = args.get("--to") {
+        if ["--domain", "--on", "--expect"].iter().any(|option| args.has(option)) {
+            return Err(args.command.error("--to hands proofs to an indexer, and that needs no domain"));
+        }
+        need!(
+            document::is_address(address),
+            "Expected the HTTPS address of an indexer without a path after --to, like https://index.example.org"
+        );
+        return world.print(&hand_over(world, args, address)?);
+    }
     world.publisher()?;
     let key = if kind.is_none() { publish_project(world, args)? } else { publish_file(world, args)? };
     world.print(&key)
@@ -2571,6 +2617,60 @@ mod tests {
             assert_eq!(run(&world, &[&command[..], &["--domain", "Bad_domain"]].concat()).0, 2);
         }
         assert!(world.calls.take().iter().all(|call| !call.starts_with("put") && !call.starts_with("present")));
+    }
+
+    /// Whoever has neither a domain nor a node can still give a proof to everybody who needs it.
+    #[test]
+    fn proofs_are_handed_to_an_indexer() {
+        const INDEXER: &str = "https://index.example.org";
+        let (mut world, parcel) = built(&[("a", term())]);
+        world.block(b"\x01", Codec::Raw);
+        let proof = &parcel.part.proofs[0].proof;
+        let command = ["publish", "--to", INDEXER];
+        let document = |world: &Fake, more: &[&str]| {
+            run(world, &[&command, more].concat());
+            let calls = world.calls.take();
+            // Nothing goes to an IPFS node, and nobody has to have one.
+            assert!(!calls.iter().any(|call| call == "publisher" || call.starts_with("put")), "{calls:?}");
+            let known = |raw: &Vec<u8>| Document::decode(raw).ok().map(|document| (cid(raw, Codec::Dag), document));
+            let sent = world.blocks.borrow().values().find_map(known).unwrap();
+            world.blocks.borrow_mut().remove(&sent.0);
+            sent
+        };
+        let (key, whole) = document(&world, &[]);
+        assert!(whole.rules.is_empty() && whole.proofs == parcel.part.proofs && whole.blocks.len() == 2);
+        let (other, less) = document(&world, &["--without-code"]);
+        assert!(key != other && less.proofs[0].code.is_none() && less.blocks.len() == 1);
+        let answer = |world: &mut Fake, text: String| {
+            world.answers.insert(INDEXER.into(), text.into_bytes());
+            run(world, &command)
+        };
+        let (status, out, err) = answer(&mut world, format!("{{\"document\":\"{key}\",\"proofs\":[\"{proof}\"]}}"));
+        assert_eq!((status, out), (0, format!("{key}\n")), "{err}");
+        assert!(err.starts_with("Sending 1 proof to https://index.example.org, "), "{err}");
+        assert!(err.ends_with(&format!("\nListed: {proof}\n")), "{err}");
+        for (text, why) in [
+            (format!("{{\"document\":\"{key}\",\"proofs\":[]}}"), "did not take the proofs"),
+            (
+                "{\"error\":\"No name has published the rule\\u001b[1m\"}".into(),
+                "No name has published the rule\\x1b[1m",
+            ),
+            (format!("{{\"document\":\"{other}\",\"proofs\":[\"{proof}\"]}}"), "is no indexer of proofs"),
+            ("<html>".into(), "is no indexer of proofs"),
+        ] {
+            let (status, out, err) = answer(&mut world, text);
+            assert!(status == 2 && out.is_empty() && err.contains(why), "{err}");
+        }
+        world.calls.take();
+        for (args, status) in [
+            (&["publish", "--to", "http://index.example.org"][..], 2),
+            (&["publish", "--to", "example.org"], 2),
+            (&["publish", "--to", INDEXER, "--domain", DOMAIN], 64),
+            (&["publish", "catalog", "--to", INDEXER], 64),
+        ] {
+            assert_eq!(run(&world, args).0, status, "{args:?}");
+        }
+        assert!(world.calls.take().is_empty());
     }
 
     #[test]

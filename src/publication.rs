@@ -106,6 +106,37 @@ pub fn make(old: Document, part: &Part, get: Get) -> Result<Whole> {
     Ok(Whole { document, pages, said })
 }
 
+/// A document for an indexer: proofs with what Lean needs to check them, as far as there is room. Returns the CIDs of
+/// what has none too.
+pub fn loose(proofs: &[Proof], get: Get) -> Result<(Document, Vec<String>)> {
+    let mut document = Document { proofs: proofs.to_vec(), ..Document::default() };
+    document.sort();
+    document.proofs.dedup();
+    let mut more: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for proof in &document.proofs {
+        document.blocks.push(get(&proof.proof, limits::BLOCK)?);
+        // Whoever has published the rule has its blocks, but not those of a library that this author has made.
+        let mut keys = vec![];
+        property_dag::blocks(get, &proof.rule, &mut keys)?;
+        let known = keys.len();
+        proof.library.iter().try_for_each(|library| property_dag::blocks(get, library, &mut keys))?;
+        for key in keys.drain(known..).chain(proof.code.clone()) {
+            more.insert(key.clone(), get(&key, limits::BLOCK)?);
+        }
+    }
+    document.raw()?;
+    let (mut more, mut left): (Vec<_>, _) = (more.into_iter().collect(), vec![]);
+    more.sort_by_key(|(key, block)| (block.len(), key.clone()));
+    for (key, block) in more {
+        document.blocks.push(block);
+        if document.raw().is_err() {
+            document.blocks.pop();
+            left.push(key);
+        }
+    }
+    Ok((document, left))
+}
+
 fn replace(new: &mut Document, part: &Part, said: &mut Vec<String>) -> Result {
     for old in &part.withdrawn {
         need!(!part.replaced.iter().any(|row| row.old == *old), "{old} is both withdrawn and replaced");
@@ -287,7 +318,12 @@ fn beside(document: &Document, old: &[Vec<u8>], mine: &dyn Fn(&str) -> bool, get
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::composition::Claim;
+    use crate::{
+        composition::Claim,
+        content::{hex, sha256},
+        identity, models,
+        world::{World, fake::Fake},
+    };
 
     fn key(text: &str) -> String {
         cid(text.as_bytes(), Codec::Dag)
@@ -447,13 +483,42 @@ mod tests {
     }
 
     #[test]
+    fn proofs_for_an_indexer() {
+        let world = Fake::new();
+        let rule = world.publish(&models::Rule::plain("pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n"));
+        let library = models::Text::cut(b"own\n").unwrap();
+        let library = models::Library::new(&identity::model_cid(&models::Text::default()), library).unwrap();
+        library.text.blocks().iter().for_each(|block| drop(world.block(block, Codec::Raw)));
+        let own = world.block(&identity::library(&library), Codec::Dag);
+        let get = |key: &str, limit: usize| world.get(key, limit);
+        let row = |text: &str, code: &[u8]| Proof {
+            rule: rule.clone(),
+            contract: hex(&sha256(code)),
+            proof: world.block(text.as_bytes(), Codec::Raw),
+            library: Some(own.clone()),
+            code: Some(world.block(code, Codec::Raw)),
+            ..proof(text)
+        };
+        let (small, large) = (row("1", b"\x07"), row("2", &vec![7; limits::BLOCK - 100]));
+        let (document, left) = loose(&[small.clone(), small.clone()], &get).unwrap();
+        // The proof, the library with its part, and the code. Nothing of the rule, because its publisher has that.
+        assert_eq!((document.proofs.len(), document.blocks.len(), left.len()), (1, 4, 0));
+        for key in [&own, &small.proof, small.code.as_ref().unwrap()] {
+            assert!(document.block(key).is_some(), "{key}");
+        }
+        assert!(document.block(&rule).is_none());
+        // What has no room is named, and the rest goes.
+        let (document, left) = loose(&[small, large.clone()], &get).unwrap();
+        assert_eq!((document.proofs.len(), document.blocks.len(), left), (2, 5, vec![large.code.unwrap()]));
+        assert!(loose(&[Proof { proof: cid(b"gone", Codec::Raw), ..row("3", b"") }], &get).is_err());
+    }
+
+    #[test]
     fn the_blocks_beside_the_rows() {
         let (one, two) = (b"one".to_vec(), b"two".to_vec());
         let part = |names: &[&Vec<u8>]| {
-            let row = |raw: &&Vec<u8>| Proof {
-                contract: crate::content::hex(&crate::content::sha256(raw)),
-                ..proof(std::str::from_utf8(raw).unwrap())
-            };
+            let row =
+                |raw: &&Vec<u8>| Proof { contract: hex(&sha256(raw)), ..proof(std::str::from_utf8(raw).unwrap()) };
             Part { proofs: names.iter().map(row).collect(), ..Part::default() }
         };
         let get = |known: &[&Vec<u8>]| {
