@@ -14,10 +14,11 @@ use crate::{
     models::Rule,
     need,
     notices::{self, Effect, Scope, Watch},
+    pending,
     project::{self, Choice, Terms},
     property_dag,
     resolver::{self, Observed, Proof},
-    root::{self, Part},
+    root::{self, Part, Root},
     shared, sys, toolchain,
     verifier::{Evidence, UNCOVERED, Verdict, status},
     world::{Real, World},
@@ -639,7 +640,9 @@ struct Plan<'a> {
     present: Option<String>,
     /// Whether nothing but the word of the user says that the domain has no record.
     trusted: bool,
-    raw: Vec<u8>,
+    /// What this command publishes itself.
+    part: Part,
+    root: Root,
     /// What becomes of each type in the root.
     said: String,
 }
@@ -650,7 +653,9 @@ struct Plan<'a> {
 fn plan<'a>(world: &dyn World, args: &'a Args, part: Part) -> Result<Plan<'a>> {
     let first = args.has("--first");
     let Some(domain) = args.get("--domain") else {
-        return Ok(Plan { domain: None, present: None, trusted: false, raw: part.root().raw()?, said: String::new() });
+        let root = part.root();
+        root.raw()?;
+        return Ok(Plan { domain: None, present: None, trusted: false, part, root, said: String::new() });
     };
     domains::name(domain)?;
     world.progress(&format!("Reading what {domain} publishes now…"));
@@ -677,41 +682,51 @@ fn plan<'a>(world: &dyn World, args: &'a Args, part: Part) -> Result<Plan<'a>> {
         }
     };
     let old = present.as_ref().map(|key| root::get(&|key, limit| world.get(key, limit), key).map_err(unread));
-    let (root, said) = old.transpose()?.unwrap_or_default().with(part);
-    Ok(Plan { domain: Some(domain), present, trusted, raw: root.raw()?, said })
+    let (root, said) = old.transpose()?.unwrap_or_default().with(part.clone());
+    root.raw()?;
+    Ok(Plan { domain: Some(domain), present, trusted, part, root, said })
 }
 
 impl Plan<'_> {
     /// Send the root, and say which record names it.
     fn finish(self, world: &dyn World) -> Result<String> {
-        let key = publish(world, "root", &self.raw)?;
+        let key = publish(world, "root", &self.root.raw()?)?;
         let Some(domain) = self.domain else {
             world.progress(
                 "It has only what this command publishes. With --domain DOMAIN it keeps the rest of a domain.",
             );
             return Ok(key);
         };
-        match &self.present {
-            Some(present) if *present == key => {
-                world.progress(&format!("{domain} names this root already, so there is no record to change."));
-                return Ok(key);
-            }
-            Some(present) => {
-                world.progress(&format!("Compared with {present}, the present root of {domain}: {}.", self.said));
-                world.progress(
-                    "Put this record in place of the present one, before you publish anything else for the domain:",
-                );
-            }
-            None => {
-                world.progress(&format!("The first root of {domain}: {}.", self.said));
-                world.progress(if self.trusted {
-                    "Add this record. If there is one with this name already, do not replace it, because its notices would \
-                     be lost. Publish again without --first then:"
-                } else {
-                    "Add this record, before you publish anything else for the domain:"
-                });
-            }
+        let present = self.present.as_deref();
+        if present == Some(&key) {
+            world.progress(&format!("{domain} names this root already, so there is no record to change."));
+            return Ok(key);
         }
+        world.progress(&match present {
+            Some(present) => format!("Compared with {present}, the present root of {domain}: {}.", self.said),
+            None => format!("The first root of {domain}: {}.", self.said),
+        });
+        // A text record of ENS is there as soon as its transaction is.
+        let slow = if domain.ends_with(".eth") { "" } else { " DNS can take a while to show a new record." };
+        let folder = world.pending();
+        let lost = folder.map(|folder| pending::lost(&folder, domain, present, &self.root, &self.part));
+        for (root, types) in lost.into_iter().flatten() {
+            world.progress(&format!(
+                "WARNING {domain} does not name {root}, which you have published for it from this computer. The new root \
+                 lacks the {} of that one, so they would be lost.{slow} Set the record for \
+                 {root} first, wait until {domain} names it, and publish this again. Use the record below only \
+                 if you have dropped that root on purpose, or if somebody has changed the domain since.",
+                types.join(", ")
+            ));
+        }
+        world.progress(match present {
+            Some(_) => "Put this record in place of the present one, before you publish anything else for the domain:",
+            None if self.trusted => {
+                "Add this record. If there is one with this name already, do not replace it, because its notices would \
+                 be lost. Publish again without --first then:"
+            }
+            None => "Add this record, before you publish anything else for the domain:",
+        });
         world.progress(&domains::record(domain, &key)?);
         if self.trusted {
             world.progress(&format!(
@@ -2149,6 +2164,51 @@ mod tests {
             let args = [&command[..], &["--domain", "plain.org"]].concat();
             let next = format!("publish its first root with ethotype {} --first", args.join(" "));
             refused(&args, &["nothing proves that there is none", "show no record _dnslink.etho.plain.org,", &next]);
+        }
+    }
+
+    /// Two publications in a row, and the domain does not show the first one yet. See also the tests of `pending`.
+    #[test]
+    fn a_publication_that_the_domain_does_not_name_yet() {
+        let (mut world, _, commands, _) = publisher();
+        world.pending = Some(world.folder.path().join("cache/roots"));
+        let [project, _, notes] = &commands;
+        let old = Root { rules: Some(cid(b"rules", Codec::Raw)), ..Root::default() };
+        let old = world.block(&old.raw().unwrap(), Codec::Raw);
+        for (domain, present) in [("new.org", None), (DOMAIN, Some(old))] {
+            world.domains.extend(present.clone().map(|key| (domain.to_string(), key)));
+            for (one, two, lost) in [(notes, project, "notices"), (project, notes, "rules, proofs")] {
+                let publish = |world: &Fake, command: &[&str]| {
+                    let (status, out, err) = run(world, &[command, &["--domain", domain]].concat());
+                    assert_eq!(status, 0, "{err}");
+                    (out.trim().to_string(), err)
+                };
+                let _ = fs::remove_file(world.folder.path().join(format!("cache/roots/{domain}.roots")));
+                let (first, err) = publish(&world, one);
+                assert!(!err.contains("WARNING"), "{err}");
+                // The warning stands right above the record, and the root is the same as without it.
+                let (second, err) = publish(&world, two);
+                let warning = format!(
+                    "WARNING {domain} does not name {first}, which you have published for it from this computer. The new \
+                     root lacks the {lost} of that one, so they would be lost. DNS can take a while to show a new record. \
+                     Set the record for {first} first, wait until {domain} names it, and publish this again."
+                );
+                let lines: Vec<_> = err.lines().collect();
+                let at = lines.iter().position(|line| line.starts_with(&warning)).expect(&err);
+                assert_eq!(at + 3, lines.len(), "{err}");
+                assert_eq!(lines[at + 2], domains::record(domain, &second).unwrap());
+                let kept = std::mem::take(&mut world.pending);
+                assert_eq!(publish(&world, two).0, second);
+                world.pending = kept;
+                // The advice of the warning leads to a root with both, without another warning.
+                world.domains.insert(domain.into(), first);
+                let (third, err) = publish(&world, two);
+                assert!(!err.contains("WARNING") && third != second, "{err}");
+                let root = root::decode(&world.blocks.borrow()[&third]).unwrap();
+                assert!(root.rules.is_some() && root.notices.is_some() && !root.proofs.is_empty(), "{root:?}");
+                world.domains.remove(domain);
+                world.domains.extend(present.clone().map(|key| (domain.to_string(), key)));
+            }
         }
     }
 

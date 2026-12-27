@@ -1,5 +1,6 @@
 //! Everything a command needs from outside this program. Tests bring their own answers.
 use crate::{
+    cache,
     catalog::Catalog,
     content::Codec,
     domains::{self, Record},
@@ -62,6 +63,11 @@ pub trait World {
 
     fn put(&self, data: &[u8], codec: Codec) -> Result<String> {
         ipfs::put(data, codec)
+    }
+
+    /// The folder with the roots that this user has published for a domain. None if someone else could change it.
+    fn pending(&self) -> Option<PathBuf> {
+        cache::notes("roots")
     }
 
     /// What publish sends for the project in this directory.
@@ -245,6 +251,8 @@ pub mod fake {
         pub absent: Vec<String>,
         /// Domains that have no record, which nothing proves.
         pub unproved: Vec<String>,
+        /// Where the roots that were published for a domain are kept, if they are.
+        pub pending: Option<PathBuf>,
         pub blocks: RefCell<BTreeMap<String, Vec<u8>>>,
         /// Rules by property CID, for tests with made-up CIDs. The others are read from blocks.
         pub rules: BTreeMap<String, Rule>,
@@ -426,6 +434,10 @@ pub mod fake {
             let data = self.blocks.borrow().get(key).cloned();
             data.filter(|data| data.len() <= limit)
                 .ok_or_else(|| crate::error::Error::new(crate::error::Kind::Ipfs, format!("No block {key}")))
+        }
+
+        fn pending(&self) -> Option<PathBuf> {
+            self.pending.clone()
         }
 
         fn publisher(&self) -> Result {

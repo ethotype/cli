@@ -174,6 +174,17 @@ def main():
             assert "text record of the name itself, so it needs no subname" in said.stderr, said
             whole = json.loads((work / "node" / new).read_bytes())
             assert whole["rules"] == rules and whole["notices"] != notices and sent[-1] == new, whole
+            # The name shows the old root until its owner has set the record. What is made from that one has no notices.
+            reader.write({"choice.toml": f'[properties]\nother = "{rule}"\n'})
+            memory = work / "home/cache/ethotype/roots"
+            assert memory.stat().st_mode & 0o777 == 0o700 and (memory / "wallet.eth.roots").read_bytes() == canonical(whole) + b"\n"
+            warning = (f"\nWARNING wallet.eth does not name {new}, which you have published for it from this computer. The new "
+                       f"root lacks the notices of that one, so they would be lost. Set the record for {new} first, wait ")
+            for broken in (False, True):
+                said, sent = reader.publish(work / "node", "catalog", "choice.toml", "--domain", "wallet.eth")
+                assert (warning in said.stderr) != broken, said
+                assert json.loads((work / "node" / sent[-1]).read_bytes())["notices"] == notices, sent
+                (memory / "wallet.eth.roots").write_text("PASS\n")
             said, sent = reader.publish(work / "node", *publish, "wallet.eth", "--first", status=2)
             assert "wallet.eth has a record already" in said.stderr and not sent, said
 

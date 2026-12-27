@@ -98,6 +98,19 @@ impl Root {
         root.proofs = new.proofs.unwrap_or(root.proofs);
         (root, said.join(", "))
     }
+
+    /// The types that this root has and that a new one has not or has otherwise, apart from what the command with the
+    /// new one has published itself.
+    pub fn lost(&self, new: &Self, part: &Part) -> Vec<String> {
+        let known = [
+            ("rules", part.rules.is_none() && self.rules.is_some() && self.rules != new.rules),
+            ("notices", part.notices.is_none() && self.notices.is_some() && self.notices != new.notices),
+            ("proofs", part.proofs.is_none() && !self.proofs.is_empty() && self.proofs != new.proofs),
+        ];
+        let known = known.into_iter().filter(|(_, lost)| *lost).map(|(name, _)| name.to_string());
+        let others = self.others.iter().filter(|(name, value)| new.others.get(*name) != Some(value));
+        known.chain(others.map(|(name, _)| name.clone())).collect()
+    }
 }
 
 /// What one command publishes for a domain. None leaves this type of the present root as it is.

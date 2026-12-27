@@ -76,6 +76,8 @@ Compared with bafkrei…, the present root of example.org: rules replaced, notic
 
 So set the record before you publish something else for the domain. DNS servers can repeat an old answer for the time that the record says (its TTL), and the message names the root that the command has read.
 
+If you publish twice in a row and the domain does not show the first root yet, the second root is made without it. Ethotype remembers the roots that you have published for a domain from this computer, and warns right above the record if one of them has something that the new root lacks. Then set the first record, wait until the domain names it, and publish again. Take the second record only if you have dropped the first root on purpose, or if somebody has changed the domain from another computer since. The warning never changes what is published.
+
 **A root without the notices that a domain had would turn UNKNOWN into PASS for its readers.** So nothing is published if the present root cannot be read, whatever the reason. Only a domain that provably has no record starts with a new root. A signed DNS answer proves that, and for ENS an empty text record on the chain.
 
 Many machines cannot get such a proof from DNS: it needs [`delv`](install.md) and a signed zone. The command then stops and names the option for this case. Use it only if the settings of your domain show no record `_dnslink.etho.example.org`.

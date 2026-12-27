@@ -49,6 +49,7 @@ Ethotype also keeps files of its own outside of projects. Nobody else can read t
 | `~/.cache/ethotype/projects`, `builds` | Which projects you have built yourself on this computer. Compiling Lean runs code, so only `build` and `prove` do that in a project that is not among them. |
 | `~/.cache/ethotype/modules`, `texts`, `author` | Compiled files and results of earlier steps. |
 | `~/.cache/ethotype/library`, `notices`, `blocks` | What you have read: [domains](saving.md#find-saved-copies-and-domains), [notices](notices.md#how-old-a-list-can-be) and [blocks](ipfs.md#reading-through-https). |
+| `~/.cache/ethotype/roots` | The roots that you have published for each domain and that it may not name yet. `publish --domain` [warns](catalogs.md#what-a-command-replaces-and-what-it-keeps) if a new one lacks something of them. |
 | `~/.cache/ethotype-lean` | The compiled checker, and [models and libraries that Lean's kernel has checked](ipfs.md#checked-once-then-kept). |
 | `~/.local/share/ethotype` | The pinned Lean, if Ethotype has installed it. |
 | `~/.local/state/pcc` | A lock for each [index with an IPNS name](ipfs.md#proof-indexes) that you publish to. Its key is in your Kubo node. |

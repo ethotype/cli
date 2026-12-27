@@ -229,7 +229,8 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
     page.paragraph(
         "ETHOTYPE_NO_CACHE",
         "Set to 1 to skip browsing history, downloaded blocks, the copies of lists of notices and the \
-         compiled Lean module cache. Ethotype still notes which projects you have built.",
+         compiled Lean module cache. Ethotype still notes which projects you have built and which roots you have \
+         published for a domain.",
     );
     page.raw(".SH FILES");
     page.paragraph(
@@ -261,6 +262,11 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
         "$XDG_CACHE_HOME/ethotype/notices",
         "The last list of notices that each domain published, with the time when it was read. \
          Defaults to ~/.cache/ethotype/notices. A copy serves for a day. Delete the folder to ask again.",
+    );
+    page.paragraph(
+        "$XDG_CACHE_HOME/ethotype/roots",
+        "The roots that ethotype publish --domain has printed a record for. It warns if a new root lacks something \
+         of one that the domain does not name yet. Defaults to ~/.cache/ethotype/roots.",
     );
     page.paragraph(
         "~/.cache/ethotype-lean",
