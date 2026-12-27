@@ -39,7 +39,7 @@ ethotype check manager-only-entry wethhook/wethhook.hex \
   --input manager=0x000000000004444c5dc75cB358380D2e3dE08A90
 ```
 
-Each answers PASS. `signer-only-payment` reads a storage slot, so it needs an account on a chain and `ETH_RPC_URL`. [`tests/full-model`](../../tests/full-model) does all of this. It builds, compares the CID of the [root](../../docs/catalogs.md), and then checks the six proofs as a wallet with a new home and nothing but the blocks. It also asks about contracts and a library with one changed byte, about another signer and about another pool manager.
+Each answers PASS. `signer-only-payment` reads a storage slot, so it needs an account on a chain and `ETH_RPC_URL`. [`tests/full-model`](../../tests/full-model) does all of this. It builds, compares the CID of the [document](../../docs/catalogs.md), and then checks the six proofs as a wallet with a new home and nothing but the blocks. It also asks about contracts and a library with one changed byte, about another signer and about another pool manager.
 
 `lake build` compiles every file here, also those that no block needs: the checks that each rule says something, and the audits. An audit walks through everything that a theorem depends on and fails if it finds an axiom other than Lean's own three, `propext`, `Classical.choice` and `Quot.sound`.
 
@@ -242,13 +242,11 @@ and `NAME.+` to the `globs` in `lakefile.toml`. `ethotype build` compiles and ch
 
 ## The blocks
 
-These CIDs come from the files here, and `tests/full-model` compares the first one. All blocks are on IPFS. The [catalogs](../../catalogs/) list each rule with its proof index.
+These CIDs come from the files here, and `tests/full-model` compares the first one. The rules, the model, the libraries and the proofs are on IPFS. The [catalogs](../../catalogs/) list the rules and proofs.
 
 | What | CID | Text | Compressed | Steps of the kernel |
 | --- | --- | --- | --- | --- |
-| Root | `bafkreidn3bllbyxdyclcy2kbyielq67nmajz7fb4465nt2jqaswk2elvra` | | | |
-| Catalog of the rules | `bafkreigu3mdsana4ijglruzyuosddy6hsogdzhjybp4tatzeslhik6yb7e` | | | |
-| Index of the proofs | `bafyreidrytytbi3ieek5kpiqzg4e4gw2n6hnwbtmbgpvrmw2wg5s3il3aa` | | | |
+| Document | `bafyreibq2umwcrcedoj24r5ifwnoe2e476npx7uxtijswkasl37ol7naam` | | | |
 | Rule `quiet-transfer` | `bafyreiep2fzcoz7hr2ljh4kb6kqmuiv4xifvnywt6di6qdihiq6svfvcca` | 2,459 bytes | | |
 | Rule `exact-transfer` | `bafyreid3i7mbv4mq6qp6jdb4ypfswc5ve4w4ssqfbp6bbztng332htkghy` | 5,488 bytes | | |
 | Rule `manager-only-entry` | `bafyreicydwcoieddc65xd53gels4eqdrmoumpdy7owdehl473j2zdhephu` | 4,076 bytes | | |
@@ -260,6 +258,6 @@ These CIDs come from the files here, and `tests/full-model` compares the first o
 | Library for WETHHook | `bafyreidxxcelghgkmbu5nzucw2vgbt3vjisxln2an25gidjca72fe5566e` | 1.3 MB in 2 blocks | 216 KB | 1,363,840 |
 | Library for the account | `bafyreiff4npmucolay7i7klkxrtge27bz2iyipuhe5l6fgmlxrx4ebymri` | 0.9 MB in 1 block | 147 KB | 308,832 |
 
-Six proofs of 194 to 378 bytes and four files of [names](../../docs/format.md#names) for `ethotype show`, of 3 to 7 KB, come with them, and so does the bytecode of the four contracts. That makes 63 blocks and 11.4 MB. The first check takes a wallet about 50 seconds and 1.1 GB of memory, because the kernel goes through the model and the libraries once. After that a check takes about 4 seconds.
+Six proofs of 194 to 378 bytes and four files of [names](../../docs/format.md#names) for `ethotype show`, of 3 to 7 KB, come with them, and so does the bytecode of the four contracts. That makes 60 blocks and 11.4 MB. The first check takes a wallet about 50 seconds and 1.1 GB of memory, because the kernel goes through the model and the libraries once. After that a check takes about 4 seconds.
 
 The library for all contracts has what a proof about the next contract needs too: `kit/` and Blanc's lemmas for single instructions. So a proof for a further contract adds one library of a few hundred kilobytes and one small table. The certificate of a contract costs the kernel 140 to 240 steps for each byte.

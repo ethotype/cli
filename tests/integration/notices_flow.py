@@ -152,7 +152,7 @@ def run_flow():
                      'reason = "Another chain."\n')
         # Nothing goes out if the present root cannot be read, whatever the publisher says about it.
         for said, reason in ((None, "No validated DNS response"), (f"unsigned {first}", "is not signed and may be forged"),
-                             (f"signed {prop}", "Expected a direct DNSLink to the CID of an Ethotype root")):
+                             (f"signed {prop}", "Expected a direct DNSLink to the CID of a document")):
             lab.answer(DOMAIN, said)
             for options in ((), ("--first",)):
                 out, err = lab.publish(covers, DOMAIN, *options, status=2)

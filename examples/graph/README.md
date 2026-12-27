@@ -28,7 +28,7 @@ The demo checks the six proof CIDs against the online result, then passes the sa
 
 ## What the proof authors publish
 
-The examples use the [Guarded](../composition/Guarded.lean) property and [A](../composition/A.lean) and [B](../composition/B.lean) proofs from the proxy example. Each of the others has a project with the published rules and a theorem of their own. Each publisher sets `ETHOTYPE_PUBLISH_INDEX` to their [index name](../../docs/ipfs.md#proof-indexes) and runs `ethotype build` and `ethotype publish`. The wallet includes all those names in `ETHOTYPE_INDEXES`.
+The examples use the [Guarded](../composition/Guarded.lean) property and [A](../composition/A.lean) and [B](../composition/B.lean) proofs from the proxy example. Each of the others has a project with the published rules and a theorem of their own. Each publisher runs `ethotype build` and `ethotype publish`, which prints the CID of their [document](../../docs/catalogs.md). The wallet names all of them in [`ETHOTYPE_INDEXES`](../../docs/ipfs.md#where-a-check-looks-for-proofs).
 
 | Theorem | Its premises |
 | --- | --- |

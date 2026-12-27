@@ -2,12 +2,12 @@
 #   ethotype publish catalog catalogs/johba37.eth.toml --domain johba37.eth
 # Names follow sole-<action>-permission[-<limit>] if the owner's approval is both required and enough, and
 # expected-<thing> for facts.
-# The indexes are those of the projects with the proofs: examples/restore, the two exit contracts of tests/contracts, and
-# examples/safe.
-indexes = [
-  "bafyreic6e2q6nqo32uu432o4rk5f27dggoskj6pfi7a476innboqkcpmi4",
-  "bafyreihdptglwhdz6ucc45wvpaapk3p2yzs5y4ahqbkvfnkowefqgnsl3q",
-  "bafyreihgqqgmgp4uys3sssabkqvauf5g6cjxib6auh26w76jqwop2qtslm",
+proofs = [
+  "bafkreieck4m4keox33avsw4yzs3jme453bvalxjxwnpjnbmvyqnu63g2ai",
+  "bafkreia4dtgxtgabpppriguj7sg27wwvjsecwofxodva3y2dwswn6rkopi",
+  "bafkreig34vbcddun7njuwew2zlmmbmpitttq3fzfyc2sgcwdqpqxrqs6q4",
+  "bafkreian64a2obuvp3qjcqkv6xc3mx67d3yrcvfeqd6im53ajqb5snsbuy",
+  "bafkreigoqqutthqt5av24aniiwilxgwzisdb6qb5z2gru25bw46k7w6kbq",
 ]
 
 [properties.sole-spending-permission]

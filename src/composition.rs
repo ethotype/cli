@@ -106,18 +106,21 @@ pub struct About {
     /// The SHA-256 of the contract.
     pub digest: String,
     pub library: Option<String>,
+    /// The rules that somebody else has to show for it.
+    pub premises: Vec<String>,
 }
 
 /// Nothing here is checked but the form. None for a block that is no proof.
 pub fn about(raw: &[u8]) -> Option<About> {
     let words: Vec<&str> = first(raw)?.split(' ').collect();
-    let ["pcc-proof-v1", claim, rule, _, digest, library, ..] = words[..] else { return None };
+    let ["pcc-proof-v1", claim, rule, _, digest, library, ref rest @ ..] = words[..] else { return None };
     let library = Some(library).filter(|key| valid(key, Codec::Dag)).map(String::from);
     valid(rule, Codec::Dag).then(|| About {
         claim: Claim::named(claim),
         rule: rule.into(),
         digest: digest.into(),
         library,
+        premises: rest.iter().skip(1).filter_map(|word| Some(premise(word)?.1)).collect(),
     })
 }
 

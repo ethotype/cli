@@ -9,7 +9,7 @@ use crate::{
     domains::{self, Record as Named},
     error::{Error, Kind, Result},
     ethereum::{Snapshot, Target},
-    identity,
+    http, identity,
     inputs::{self, Wallet},
     invalid, json, lean, library, limits,
     models::Rule,
@@ -278,7 +278,7 @@ impl<'a> Question<'a> {
         });
         let answered = results.iter().any(Option::is_some);
         let unread = match searched {
-            Ok(unread) => unread.map(|source| format!(" The root of {source} could not be read.")),
+            Ok(unread) => unread.map(|source| format!(" The document of {source} could not be read.")),
             // What is known about other targets stays.
             Err(err) if answered => Some(format!(" The search for another one failed. {err}")),
             Err(err) if uncovered[0] => {
@@ -337,7 +337,7 @@ impl<'a> Question<'a> {
             format!("No published proof found for this contract and rule.{}", unread.unwrap_or_default())
         } else {
             let advice = " Name the rule as DOMAIN/NAME, or use --proof CID_OR_FILE.";
-            let nowhere = "No proof can be found without a root that says where proofs are, or a proof file.";
+            let nowhere = "No proof can be found without a document that lists proofs, or a proof file.";
             format!("{nowhere}{}", unread.unwrap_or(advice))
         };
         if let Some(name) = self.given.reference.filter(|name| content::slug(name)) {
@@ -481,7 +481,7 @@ fn check_all(
         None => catalog::load(world, source, false)?.entries,
     };
     let sources = if source.is_none() { saved_sources(world)? } else { BTreeMap::new() };
-    // The root of these rules can name notices, and so can each one that a choice was saved from.
+    // The document of these rules can have notices, and so can each one that a choice was saved from.
     let asked: Vec<&str> = source.into_iter().chain(sources.values().map(String::as_str)).collect();
     let watch = Watch::start(world, &asked, accepted)?;
     let snapshot = world.subject(target)?;
@@ -629,7 +629,7 @@ fn publish_rules(world: &dyn World, rules: &BTreeMap<String, Rule>) -> Result {
     let (mut blocks, mut required) = (vec![], vec![]);
     for (key, rule) in rules {
         let block = identity::predicate(rule)?;
-        need!(cid(&block, Codec::Dag) == *key, "Rule differs from catalog");
+        need!(cid(&block, Codec::Dag) == *key, "Rule differs from the list");
         world.inspect(rule, None)?;
         blocks.push((rule, block));
         required.push(&**rule.model());
@@ -891,6 +891,42 @@ fn publish_project(world: &dyn World, args: &Args) -> Result<String> {
     plan.finish(world)
 }
 
+/// Hand the proofs of the last build to an indexer. That needs neither a domain nor an IPFS node.
+fn hand_over(world: &dyn World, args: &Args, address: &str) -> Result<String> {
+    need!(world.authored()?, "No proof of your own here");
+    let parcel = world.parcel()?;
+    need!(!parcel.part.proofs.is_empty(), "The last build has no proof. Whoever has only rules needs a domain");
+    let mut proofs = parcel.part.proofs;
+    if args.has("--without-code") {
+        proofs.iter_mut().for_each(|proof| proof.code = None);
+    }
+    let (document, left) = publication::loose(&proofs, &|key, limit| world.get(key, limit))?;
+    let raw = document.raw()?;
+    let key = cid(&raw, Codec::Dag);
+    let count = |count: usize| if count == 1 { "1 proof".into() } else { format!("{count} proofs") };
+    world.progress(&format!("Sending {} to {address}, {} bytes…", count(document.proofs.len()), raw.len()));
+    if !left.is_empty() {
+        world.progress(&format!(
+            "WARNING there is no room for {}, so somebody has to keep that online on IPFS, or nobody can check the \
+             proofs.",
+            left.join(", ")
+        ));
+    }
+    let answer = world.hand_over(address, &raw)?;
+    let answer = json::parse(&answer).map_err(|_| invalid!("{address} is no indexer of proofs"))?;
+    if let Some(why) = answer["error"].as_str() {
+        return Err(invalid!("{address} did not take the proofs. {}", http::escaped(why, 300)));
+    }
+    need!(answer["document"] == *key, "{address} is no indexer of proofs");
+    let taken: Vec<_> = answer["proofs"].as_array().into_iter().flatten().filter_map(|proof| proof.as_str()).collect();
+    for proof in &document.proofs {
+        let line = if taken.contains(&&*proof.proof) { "Listed" } else { "Not listed" };
+        world.progress(&format!("{line}: {}", proof.proof));
+    }
+    need!(!taken.is_empty(), "{address} did not take the proofs");
+    Ok(key)
+}
+
 /// Send what a file lists: rules and proofs that others have published, what is replaced, and what describes a chain.
 fn publish_file(world: &dyn World, args: &Args) -> Result<String> {
     let file = world.folder().join(path(args.get("FILE").unwrap_or(catalog::FILE)));
@@ -929,7 +965,7 @@ fn publish_catalog(world: &dyn World, source: &Catalog, rules: &BTreeMap<String,
     for (label, key) in &source.names {
         let found = world.get(key, limits::NAMES)?;
         if let Err(why) = world.named(&rules[&source.entries[label]], &found)? {
-            return Err(invalid!("The names for {label} do not fit it: {why}. Remove them from the catalog"));
+            return Err(invalid!("The names for {label} do not fit it: {why}. Remove them from the file"));
         }
         names.push(found);
     }
@@ -1037,7 +1073,7 @@ fn track(world: &dyn World, reference: &str, update: bool, expected: Option<&str
     let file = world.folder().join(catalog::FILE);
     need!(!bundle::saved(world.folder())?, "Use a separate directory for saved choices");
     if update {
-        need!(!root::is_key(source), "A root with a CID never changes. Update works for DOMAIN/NAME");
+        need!(!root::is_key(source), "A document with a CID never changes. Update works for DOMAIN/NAME");
         need!(
             saved_source(world, label)?.is_some_and(|known| known == source),
             "No tracked property {reference}. Run ethotype add {reference} first"
@@ -1146,6 +1182,16 @@ fn publish_command(world: &dyn World, args: &Args) -> Result {
         return Err(args.command.error("--first says that the domain has no record yet, so it needs --domain"));
     }
     args.get("--domain").map(domains::name).transpose()?;
+    if let Some(address) = args.get("--to") {
+        if ["--domain", "--on", "--expect"].iter().any(|option| args.has(option)) {
+            return Err(args.command.error("--to hands proofs to an indexer, and that needs no domain"));
+        }
+        need!(
+            document::is_address(address),
+            "Expected the HTTPS address of an indexer without a path after --to, like https://index.example.org"
+        );
+        return world.print(&hand_over(world, args, address)?);
+    }
     world.publisher()?;
     let key = if kind.is_none() { publish_project(world, args)? } else { publish_file(world, args)? };
     world.print(&key)
@@ -1279,7 +1325,7 @@ mod tests {
     const TERM: &str = "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
     const DOMAIN: &str = "example.org";
     /// What a check says if no proof index is known.
-    const NOWHERE: &str = "No proof can be found without a root that says where proofs are, or a proof file. \
+    const NOWHERE: &str = "No proof can be found without a document that lists proofs, or a proof file. \
                            Name the rule as DOMAIN/NAME, or use --proof CID_OR_FILE.";
     const FIRST: &str = "0x0101010101010101010101010101010101010101";
     const SECOND: &str = "0x0202020202020202020202020202020202020202";
@@ -1757,7 +1803,7 @@ mod tests {
         assert_eq!(catalog::indexes(&world, "old.example").unwrap(), std::slice::from_ref(&gone));
         world.broken = vec![gone];
         let lost = "IPFS proof discovery failed. Retry or use --proof CID_OR_FILE. Could not read a list of proofs.";
-        // The root of the choice cannot be read either, or names nothing new. Then the first error stands.
+        // The document of the choice cannot be read either, or names nothing new. Then the first error stands.
         for step in 0..2 {
             library::start(Some(cache.path().join("library")));
             let (status, out, _) = run(&world, &["check", "rule", &code]);
@@ -1775,8 +1821,8 @@ mod tests {
 
     #[test]
     fn an_unreadable_source_leaves_the_answer_unknown() {
-        let unread = format!("The root of {DOMAIN} could not be read.");
-        let without = "No proof can be found without a root that says where proofs are, or a proof file.";
+        let unread = format!("The document of {DOMAIN} could not be read.");
+        let without = "No proof can be found without a document that lists proofs, or a proof file.";
         let mut world = Fake::new();
         let (prop, code) = choice(&world);
         let hint = format!("To prove it yourself, run ethotype prove rule {}", display::shell(&code));
@@ -2335,7 +2381,7 @@ mod tests {
         }
         // A rule that is not the one in the list.
         let rules = BTreeMap::from([(a.clone(), term()), (b, term())]);
-        assert_eq!(publish_catalog(&world, &source, &rules).unwrap_err().text, "Rule differs from catalog");
+        assert_eq!(publish_catalog(&world, &source, &rules).unwrap_err().text, "Rule differs from the list");
         assert!(publish_catalog(&world, &source, &BTreeMap::from([(a, term())])).is_err());
         assert_eq!(world.called("put"), 0);
     }
@@ -2571,6 +2617,60 @@ mod tests {
             assert_eq!(run(&world, &[&command[..], &["--domain", "Bad_domain"]].concat()).0, 2);
         }
         assert!(world.calls.take().iter().all(|call| !call.starts_with("put") && !call.starts_with("present")));
+    }
+
+    /// Whoever has neither a domain nor a node can still give a proof to everybody who needs it.
+    #[test]
+    fn proofs_are_handed_to_an_indexer() {
+        const INDEXER: &str = "https://index.example.org";
+        let (mut world, parcel) = built(&[("a", term())]);
+        world.block(b"\x01", Codec::Raw);
+        let proof = &parcel.part.proofs[0].proof;
+        let command = ["publish", "--to", INDEXER];
+        let document = |world: &Fake, more: &[&str]| {
+            run(world, &[&command, more].concat());
+            let calls = world.calls.take();
+            // Nothing goes to an IPFS node, and nobody has to have one.
+            assert!(!calls.iter().any(|call| call == "publisher" || call.starts_with("put")), "{calls:?}");
+            let known = |raw: &Vec<u8>| Document::decode(raw).ok().map(|document| (cid(raw, Codec::Dag), document));
+            let sent = world.blocks.borrow().values().find_map(known).unwrap();
+            world.blocks.borrow_mut().remove(&sent.0);
+            sent
+        };
+        let (key, whole) = document(&world, &[]);
+        assert!(whole.rules.is_empty() && whole.proofs == parcel.part.proofs && whole.blocks.len() == 2);
+        let (other, less) = document(&world, &["--without-code"]);
+        assert!(key != other && less.proofs[0].code.is_none() && less.blocks.len() == 1);
+        let answer = |world: &mut Fake, text: String| {
+            world.answers.insert(INDEXER.into(), text.into_bytes());
+            run(world, &command)
+        };
+        let (status, out, err) = answer(&mut world, format!("{{\"document\":\"{key}\",\"proofs\":[\"{proof}\"]}}"));
+        assert_eq!((status, out), (0, format!("{key}\n")), "{err}");
+        assert!(err.starts_with("Sending 1 proof to https://index.example.org, "), "{err}");
+        assert!(err.ends_with(&format!("\nListed: {proof}\n")), "{err}");
+        for (text, why) in [
+            (format!("{{\"document\":\"{key}\",\"proofs\":[]}}"), "did not take the proofs"),
+            (
+                "{\"error\":\"No name has published the rule\\u001b[1m\"}".into(),
+                "No name has published the rule\\x1b[1m",
+            ),
+            (format!("{{\"document\":\"{other}\",\"proofs\":[\"{proof}\"]}}"), "is no indexer of proofs"),
+            ("<html>".into(), "is no indexer of proofs"),
+        ] {
+            let (status, out, err) = answer(&mut world, text);
+            assert!(status == 2 && out.is_empty() && err.contains(why), "{err}");
+        }
+        world.calls.take();
+        for (args, status) in [
+            (&["publish", "--to", "http://index.example.org"][..], 2),
+            (&["publish", "--to", "example.org"], 2),
+            (&["publish", "--to", INDEXER, "--domain", DOMAIN], 64),
+            (&["publish", "catalog", "--to", INDEXER], 64),
+        ] {
+            assert_eq!(run(&world, args).0, status, "{args:?}");
+        }
+        assert!(world.calls.take().is_empty());
     }
 
     #[test]

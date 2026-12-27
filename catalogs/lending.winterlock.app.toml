@@ -1,5 +1,11 @@
-# lending.winterlock.app · bafkreifq4z6k5sstccohcyvgit5scvl2ewuxeb2nwizorlgr4tncuoqtua
-indexes = ["bafyreic7vxaylndlmczplicqq72t77xbpuwiiewansuvphade272y3ux6y"]
+# Source of lending.winterlock.app. Publish it with
+#   ethotype publish catalog catalogs/lending.winterlock.app.toml --domain lending.winterlock.app
+proofs = [
+  "bafkreigcbfiyj2374soeolvgemejtysyr3vu2g3crwsp2yb6jotrkabss4",
+  "bafkreigsxwvqflxkjh6mnxqluaeuc7cghimk2bsqji6j4h2gzubcpiwdrm",
+  "bafkreiet552jd7iepukjbibmip3qsyjv3letucbfj4ronj3eptih3xv6le",
+  "bafkreibls3onmo26relzavfpbof57hxbtfcwl65a6365oprohatn2t3tj4",
+]
 
 [properties.exact-transfer]
 cid = "bafyreid3i7mbv4mq6qp6jdb4ypfswc5ve4w4ssqfbp6bbztng332htkghy"
@@ -12,3 +18,33 @@ cid = "bafyreiep2fzcoz7hr2ljh4kb6kqmuiv4xifvnywt6di6qdihiq6svfvcca"
 details = "Asked of a token, for example by a lending market that must not be re-entered. For every message whose calldata begins with the selector of transfer(address,uint256) or transferFrom(address,address,uint256), and for every execution of it, whatever its outcome: no instruction starts a message. That covers CALL, CALLCODE, DELEGATECALL, STATICCALL, CREATE and CREATE2, to any address. Caller, value, gas, state and block are arbitrary. The rule says nothing about what a transfer does to balances, and nothing about other functions. Model: the EVM of Jaune for the forks Prague, Osaka, BPO1 and BPO2. It says nothing about later forks such as Amsterdam."
 fail = "Some execution of transfer or transferFrom starts a call or a contract creation."
 summary = "Do transfer and transferFrom run without starting any call or contract creation?"
+
+[[places]]
+chain = "eip155:1"
+from = 1746612311
+fork = "0xc376cf8b"
+model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+[[places]]
+chain = "eip155:1"
+from = 1764798551
+fork = "0x5167e2a6"
+model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+[[places]]
+chain = "eip155:1"
+from = 1765290071
+fork = "0xcba2a1c0"
+model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+[[places]]
+chain = "eip155:1"
+from = 1767747671
+fork = "0x07c9462e"
+model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+[[places]]
+chain = "eip155:1"
+from = 1800974423
+fork = "0xb58019c7"
+reason = "Amsterdam changes the EVM."

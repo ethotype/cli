@@ -1,5 +1,13 @@
-# wallet.winterlock.app · bafkreid3l7ilq2n3vxhpvpmsrfqcuqu4b3fknz7hyabwlnp5ckin3qlzo4
-indexes = ["bafyreifdv4x633afmnjyg5foka5l7pszlul2u23qz7ctxlw34ph7u7pho4"]
+# Source of wallet.winterlock.app. Publish it with
+#   ethotype publish catalog catalogs/wallet.winterlock.app.toml --domain wallet.winterlock.app
+proofs = [
+  "bafkreieck4m4keox33avsw4yzs3jme453bvalxjxwnpjnbmvyqnu63g2ai",
+  "bafkreia4dtgxtgabpppriguj7sg27wwvjsecwofxodva3y2dwswn6rkopi",
+  "bafkreig34vbcddun7njuwew2zlmmbmpitttq3fzfyc2sgcwdqpqxrqs6q4",
+  "bafkreian64a2obuvp3qjcqkv6xc3mx67d3yrcvfeqd6im53ajqb5snsbuy",
+  "bafkreig46czxlq2iuz4y23vrugtrj7j7ogc3rhzqe5dfidjv5ye7m4penm",
+  "bafkreigoqqutthqt5av24aniiwilxgwzisdb6qb5z2gru25bw46k7w6kbq",
+]
 
 [properties.sole-spending-permission]
 cid = "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
@@ -24,3 +32,33 @@ cid = "bafyreifcgdxacndgz6pujwrsrlreggumjwyfeqy3mkwn2j5bceysoo7pxe"
 details = "Asked by a wallet of a single-signer account before it shows the account as the user's own. Name your signer with --input signer=ADDRESS. The rule holds when storage slot 0 of the account holds that address, the address is not zero, and this is true of every message that runs the code for the account and of every execution of it that succeeds: With empty calldata, no account of the world has changed. With calldata, the calldata has 160 bytes: recipient, amount, v, r, s, and ECRECOVER resolves the signature to your signer, over 0x19 0x00, the account, the chain id, the nonce in slot 2, the recipient and the amount. About what such a call then does the rule says little: the accounts at the end are those that a successful message of that amount to the recipient leaves, from some state in which slot 2 holds the next nonce. It does not say that the call was in that state, or that nothing else changed. It assumes that address 1 holds no EIP-7702 delegation. Model: the EVM of Jaune for the forks Prague, Osaka, BPO1 and BPO2. It says nothing about later forks such as Amsterdam."
 fail = "Storage slot 0 of the account does not hold your signer, or some call with calldata succeeds without such a signature."
 summary = "Does every successful call with calldata to this account need a signature of your signer over the recipient and the amount?"
+
+[[places]]
+chain = "eip155:1"
+from = 1746612311
+fork = "0xc376cf8b"
+model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+[[places]]
+chain = "eip155:1"
+from = 1764798551
+fork = "0x5167e2a6"
+model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+[[places]]
+chain = "eip155:1"
+from = 1765290071
+fork = "0xcba2a1c0"
+model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+[[places]]
+chain = "eip155:1"
+from = 1767747671
+fork = "0x07c9462e"
+model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+[[places]]
+chain = "eip155:1"
+from = 1800974423
+fork = "0xb58019c7"
+reason = "Amsterdam changes the EVM."

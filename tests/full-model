@@ -37,7 +37,7 @@ ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/
 PROOFS = {("account", "signer-only-payment"): "IFF", ("dai", "exact-transfer"): "PASS", ("dai", "quiet-transfer"): "PASS",
           ("weth9", "exact-transfer"): "PASS", ("weth9", "quiet-transfer"): "PASS", ("wethhook", "manager-only-entry"): "IF"}
 # Whoever changes a definition, a rule or the exporter gets other ones, and writes them here if that is meant.
-BUILT = "bafkreidn3bllbyxdyclcy2kbyielq67nmajz7fb4465nt2jqaswk2elvra"
+BUILT = "bafyreibq2umwcrcedoj24r5ifwnoe2e476npx7uxtijswkasl37ol7naam"
 MANAGER, OTHER = "0x000000000004444c5dc75cB358380D2e3dE08A90", "0x498581fF718922c3f8e6A244956aF099B2652b2b"
 SIGNER, THIEF = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8", "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"
 ACCOUNT, CHANGED = "0x00000000000000000000000000000000000acc01", "0x00000000000000000000000000000000000acc02"
@@ -160,7 +160,7 @@ def main(work, project, built):
     note = json.loads((project / ".ethotype/build.json").read_text())
     proofs = {(proof["contract"], proof["rule"]): proof for proof in note["proofs"]}
     assert {key: proof["claim"] for key, proof in proofs.items()} == PROOFS, proofs
-    assert note["root"] == BUILT, f"the root is {note['root']} and not {BUILT}"
+    assert note["document"] == BUILT, f"the document is {note['document']} and not {BUILT}"
     contracts = tomllib.loads((project / "ethotype.toml").read_text())["contracts"]
     codes = {name: bytes.fromhex((project / spec["code"]).read_text().strip().removeprefix("0x"))
              for name, spec in contracts.items()}

@@ -6,8 +6,9 @@ use crate::{
     domains::{self, Record},
     error::{Error, Result},
     ethereum::{self, Snapshot, Target},
+    http,
     index::Listing,
-    ipfs, lean, library,
+    ipfs, lean, library, limits,
     models::Rule,
     notices::{self, Answer, Source},
     project::{self, Parcel, Terms},
@@ -68,6 +69,11 @@ pub trait World {
     /// Publish a block with links after what it links. Returns its CID, and why something behind it is missing.
     fn keep(&self, data: &[u8]) -> Result<(String, Option<Error>)> {
         ipfs::keep(data)
+    }
+
+    /// Hand a document to the indexer at this address. Returns its answer.
+    fn hand_over(&self, address: &str, document: &[u8]) -> Result<Vec<u8>> {
+        http::send(&format!("{address}/document"), document, limits::BLOCK)
     }
 
     /// The folder with what this user has published for a domain. None if someone else could change it.
@@ -266,6 +272,8 @@ pub mod fake {
         /// Where the roots that were published for a domain are kept, if they are.
         pub pending: Option<PathBuf>,
         pub blocks: RefCell<BTreeMap<String, Vec<u8>>>,
+        /// What indexers say when they get a document, by address.
+        pub answers: BTreeMap<String, Vec<u8>>,
         /// Rules by property CID, for tests with made-up CIDs. The others are read from blocks.
         pub rules: BTreeMap<String, Rule>,
         /// Proof CIDs by property CID and hash of the code.
@@ -484,6 +492,12 @@ pub mod fake {
 
         fn keep(&self, data: &[u8]) -> Result<(String, Option<Error>)> {
             self.put(data, Codec::Dag).map(|key| (key, None))
+        }
+
+        fn hand_over(&self, address: &str, document: &[u8]) -> Result<Vec<u8>> {
+            self.call(format!("hand over {address}"));
+            self.block(document, Codec::Dag);
+            self.answers.get(address).cloned().ok_or_else(|| invalid!("offline"))
         }
 
         fn rule(&self, key: &str) -> Result<Rule> {

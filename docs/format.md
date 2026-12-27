@@ -430,7 +430,7 @@ pcc-proof-v1 CLAIM RULE SIZE SHA256 LIBRARY EVALUATOR PREMISE…
 - `EVALUATOR` is the number of a row for `IFF` and `IF`, and `-` for `PASS` and `FAIL`.
 - Then come 0 to 8 premises. Each one is `CONTRACTS:RULE`, the CID of a rule and the contracts that it is about, with commas between them. `0` is the contract of this proof, and `i` the i-th `code:` input of its rule. There is one contract for the premise's own contract and one for each of its `code:` inputs, and none is named twice.
 
-The head says what a proof is about, so that a proof from an unknown source needs nothing else to be found or to be put into an index. **It decides nothing.** Whoever checks a proof compares the head with the rule and the contract that he asks about, and refuses another one before Lean starts. The [statement](#statements) comes from that rule and those bytes alone.
+The head says what a proof is about, so that a proof from an unknown source needs nothing else to be found or to be put into a list. **It decides nothing.** Whoever checks a proof compares the head with the rule and the contract that he asks about, and refuses another one before Lean starts. The [statement](#statements) comes from that rule and those bytes alone.
 
 The head has at most 838 bytes. The rows are those of a rule, without `t` and with `r`. All numbers and names are read as in a rule. The last row is the proof.
 
@@ -627,75 +627,140 @@ With values, a check has 1 to 100 rows of them. Each value is below 2^256. For e
 
 A row that uses up its steps never changes the answer for another one, because all rows together fit into the time of a check. Everything that goes wrong before this step gives UNKNOWN for all rows, and so does a check that runs out of its time or memory.
 
-A verdict is about the model. Somebody can publish a [notice](#notices-about-models) that a model is wrong. Then a wallet answers UNKNOWN in place of PASS or FAIL.
+A verdict is about the model. Somebody can publish that the rule or the model is [wrong](#what-is-replaced), or that the model [no longer describes the chain](#which-model-describes-a-chain). Then a wallet answers UNKNOWN in place of PASS or FAIL.
 
-## Proof indexes
+## Documents of publishers
 
-An index says where proofs are. It is a DAG-CBOR block, and nobody has to trust it, because every proof is checked:
+A publisher has one document. It gives rules a name, lists proofs, and says what is replaced and which model describes a chain. Nobody has to trust its list of proofs, because every proof is checked. The rest is the word of whoever controls the domain.
 
-```
-map
-  "format"  "pcc-index-v1"
-  "proofs"  map
-    RULE      map
-      CONTRACT  link to a raw block, a proof
-      …
-    …
-```
+**Links go from what changes to what never changes.** The document is the only thing that a publisher can change, and everything that it links is fixed. It repeats some facts about what it links, so that a reader needs fewer blocks. Such a copy cannot get old, and a false one is found.
 
-`RULE` is the CID of a rule in its 59 characters, and `CONTRACT` is the SHA-256 of a contract in lowercase hex. An index has one proof for each pair of them. Every tool that reads DAG-CBOR can show what is in an index, and the first line of each proof says the same again. So anybody can write an index from proofs alone, and can put two indexes together.
+It is a DAG-CBOR block of at most 1,048,576 bytes with these keys. Each one except `format` is optional, and an empty list is left out:
 
-The code of `CONTRACT`, if a publisher shares it, is the raw block with that SHA-256. Its CID is `b` and the base32 of the bytes `01 55 12 20` and the hash, and a reader who has the block can check the proof without a chain. A missing block is no error of the index.
+| Key | What it has |
+| --- | --- |
+| `format` | `pcc-root-v2` |
+| `rules` | Maps with `name`, `rule`, `model`, `summary?`, `fail?`, `details?`, `names?` |
+| `replaced` | Maps with `old`, `by?`, `kind`, `reason` |
+| `places` | Maps with `chain`, `from`, `fork?`, `model?`, `reason?` |
+| `proofs` | Maps with `rule`, `contract`, `claim`, `proof`, `library?`, `code?` |
+| `older` | Links to [pages with older proofs](#older-proofs) |
+| `indexers` | Addresses of services that collect proofs |
+| `blocks` | Blocks as strings of bytes |
 
-The block has the canonical form of DAG-CBOR. A map with up to 23 entries has the head `a0` to `b7`, one with up to 255 has `b8` and a byte, and a larger one `b9` and two bytes. The keys of a map are in the order of their characters. A `RULE` is `78 3b` and its characters, and a `CONTRACT` `78 40` and its characters. The map of a rule has at least one contract. `proofs` can be empty, as in the first index of a new IPNS name.
-
-An index has at most 8,192 proofs, which also fit into one block if they are all about one rule. If they are about many rules, the size of a block is reached first: with one proof for each, 6,204 rules fit.
-
-`bafyreihkdevl4qn3qz3hilzz5wj4kha46rctnbgc2uyhsot7tx7we7oeui` has three proofs. Two are for the contract `60f400` and one is for `60f4`:
+`bafyreicdtia6oijsmhzbmgz3zxmagztqa4n3o33ckebwu745bgznqi4gna` names one rule and leads to it from an older one. It has two places and one proof with the code of its contract:
 
 ```
-a266666f726d61746c7063632d696e6465782d76316670726f6f6673a2783b626166797265696335337162346a75616c
-6b68673433617034346f757070347935783466746d366678736f7a686f37767a326a726f696b636a6e65a17840343830
-633138646435613931363339613736363033656361343836346639373365323565326161303331353638643962633463
-31383138616464633935616639d82a5825000155122033f14ae3d4dbd819091d452d20c8e33a3c6b498dadb883f9ad5c
-f3871a870476783b6261667972656968793570796b7a643533703576327a627262356a686c73746d6b7a62616c376134
-3479726f6e347536686e6634636137686c7161a278403438306331386464356139313633396137363630336563613438
-3634663937336532356532616130333135363864396263346331383138616464633935616639d82a582500015512208f
-9d5ceb9ff953953cff6f6297e2364bf3570b5f7c94ab88a02164cb62833fa07840616530393132323136633038316330
-303962666633313964326236383737616234613337656361386561646438393734663561386164383339373639633132
-38d82a58250001551220ea4f060ff3b68848c3d1fec7f35824bb3856145fc875f0ac06e9d9d83beac332
+a56572756c657381a4646e616d656b74687265652d62797465736472756c65d82a58250001711220f8ebf0ac8fbb7f6b
+ac8621ea4eb94d8ac840bf839cc45cde53c76978207ceb80656d6f64656cd82a58250001711220a49965cc8ebcbfe0a3
+b71857cf7f66722b63a44ea26787f4413d876b5fa77f486773756d6d617279781d4861732074686520636f6e74726163
+742074687265652062797465733f66666f726d61746b7063632d726f6f742d763266706c6163657382a464666f726b6a
+307830376339343632656466726f6d1a695db05765636861696e686569703135353a31656d6f64656cd82a5825000171
+1220a49965cc8ebcbfe0a3b71857cf7f66722b63a44ea26787f4413d876b5fa77f48a364666f726b6a30786235383031
+3963376466726f6d1a6b58b05765636861696e686569703135353a316670726f6f667381a564636f6465d82a58250001
+551220480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af96472756c65d82a582500017112
+20f8ebf0ac8fbb7f6bac8621ea4eb94d8ac840bf839cc45cde53c76978207ceb8065636c61696d64504153536570726f
+6f66d82a582500015512208f9d5ceb9ff953953cff6f6297e2364bf3570b5f7c94ab88a02164cb62833fa068636f6e74
+726163745820480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9687265706c6163656481
+a4626279d82a58250001711220f8ebf0ac8fbb7f6bac8621ea4eb94d8ac840bf839cc45cde53c76978207ceb80636f6c
+64783b62616679726569637167666a66326f69633469377133776a79756c6c717637756f79713432686e6a7065756537
+6a63626c6b616c64357674627969646b696e64686f7574646174656466726561736f6e6b416e206578616d706c652e
 ```
 
-## Roots
+**One encoding.** Every number and every length takes as few bytes as possible. The keys of a map are in order: a shorter one comes before a longer one, and two of the same length are in the order of their bytes. No key is there twice. `true`, `false` and `null` are the only simple values, a floating point number has 64 bits and is finite, and the only tag is 42, for a link. The document is level 0, what a list or a map holds is one level below it, and level 16 is the last one.
 
-A root is the one block that a domain names. It says where a publisher has rules, notices about models and proofs. It is a raw block of canonical JSON of at most 4,096 bytes. `bafkreigsjq4hatb2oofw7u3mkytfufmoaktnhue55juokakotniu6f5oge` is one:
+**A reader refuses the whole document** if a field is missing or has a wrong type, order, length or spelling. It treats this one as a lookup that failed, so the last document that it has keeps counting. If only a copy is false, that ends its row and no other one.
 
-```
-{"format":"pcc-root-v1","notices":"bafkreigmqo6aunsy3bi3qinvnudvkrrqsul2dlqtlw2oj6ykcuejnkafzm","proofs":["bafyreihkdevl4qn3qz3hilzz5wj4kha46rctnbgc2uyhsot7tx7we7oeui","k51aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"rules":"bafkreidzb32bbrnknsjur7socz2yg2narq3hudcqz3ryorjcstnhn6epce"}
-```
+**Unknown keys are ignored,** in the document and in a row, whatever value they have. Whoever writes a new document for the same name keeps them. So a later version can add something, on one condition: it may only add places to look. An old reader has the same verdicts then, or UNKNOWN because it finds less. Whatever can take a verdict away and is not described here needs `pcc-root-v3`, which an old reader refuses.
 
-**Canonical JSON** has the keys of every object in the order of their characters, no spaces between the parts and no line end. Every character outside of ASCII and every control character is written as `\n`, `\r`, `\t`, `\b`, `\f` or `\u` and four lowercase hex digits, as two of these if it is above U+FFFF. A quotation mark and a backslash have a backslash before them, and nothing else has one.
+**Links and texts.** `rule`, `model`, `by`, `library` and `older` link DAG-CBOR blocks. `names`, `proof` and `code` link raw blocks. A text in the lists below is one line. It has none of these code points, in hex: 0-1F, 7F-A0, AD, 600-605, 61C, 6DD, 70F, 890-891, 8E2, 1680, 180E, 2000-200F, 2028-202F, 205F-2064, 2066-206F, 3000, E000-F8FF, FEFF, FFF9-FFFB, 110BD, 110CD, 13430-1343F, 1BCA0-1BCA3, 1D173-1D17A, E0001, E0020-E007F, F0000-FFFFD, 100000-10FFFD. They are control characters, spaces other than the usual one, and characters that are invisible or have no fixed meaning. The list does not follow new versions of Unicode, so two readers always agree. Lengths of texts count code points.
 
-- `format` is `pcc-root-v1`.
-- `rules` is the CID of a [catalog](#catalogs).
-- `notices` is the CID of a [list of notices](#notices-about-models). A root without it says that this publisher has no notices.
-- `proofs` is a list of 1 to 4 [indexes](#proof-indexes), each the CID of a DAG-CBOR block or an IPNS name. A name begins with `k51` and has 62 lowercase letters and digits.
+A list has at most 8,192 rows. They are in order, and no two are the same in what orders them. Links are compared as the bytes of their CIDs, and texts as UTF-8 bytes.
 
-Each of the three is optional, and a root has at least one of them. A type that a publisher does not have has no key: `null` or an empty list in its place is wrong.
+### Rules with names
 
-**A later version can add a type under another key.** The key has the form of a [name](#the-head-of-a-table), and its value is any canonical JSON in which every number is whole, from 0 to 2^64 - 1. A reader ignores what it does not know, and whoever publishes a new root for the domain keeps it. So this one is a root too, and it leads this version to the rules alone:
+In the order of `name`.
 
-```
-{"attestations":{"chain":1,"schemas":["x"]},"format":"pcc-root-v1","rules":"bafkreidzb32bbrnknsjur7socz2yg2narq3hudcqz3ryorjcstnhn6epce"}
-```
+- `name` has the form of an [input of a wallet](#the-head-of-a-table) and is not the CID of a block.
+- `model` is a copy from the block of the rule.
+- `summary` and `fail` have 1 to 160 characters and `details` has 1 to 1,200.
+- `names` is a block with [names](#names) for the rule.
 
-This has one condition. **A new type may only add places to look.** An old reader ignores it and has the same verdicts, or UNKNOWN because it finds less. Whatever can take a verdict away needs a new version of the format, `pcc-root-v2`, which an old reader refuses. The same holds if one of the three known types gets another meaning.
+The texts and the names are the word of the publisher. A checker does not read them.
 
-### Where a domain names its root
+### What is replaced
 
-A name in DNS has one TXT record at `_dnslink.etho.DOMAIN` with the text `dnslink=/ipfs/ROOT`.
+In the order of `old`, with one row for each. `old` is a text and no link, so that nobody who pins the document has to keep what is wrong. It is one of these:
 
-A name in ENS has the text record with the key `eth.ethotype` on `NAME.eth` itself. Its value is `ipfs://ROOT`, 66 characters with nothing before or after them. An IPNS name, a path, a CID alone and the address of a gateway are wrong. Only an empty value says that the name has no root. A reader that gets anything else, or an error, has not found out what the name publishes.
+| `old` | What it is | Whose rows count |
+| --- | --- | --- |
+| The CID of a rule | What an author asks | Only the domain that the rule was taken from |
+| The CID of a model | The description of a machine | That domain, for its own rules, and `ethotype.eth`, for all |
+| `lean:4.37.1` | The version of Lean whose kernel checks | Only `ethotype.eth` |
+| `checker:3d42af42ff2d` | The checker of Ethotype, as `ethotype --version` prints it | Only `ethotype.eth` |
+
+- `kind` is `outdated` or `wrong`. After `outdated` a verdict stands, and the reader hears about `by`. After `wrong` the answer is UNKNOWN. Any other kind counts as `wrong`. It has the form of a name and at most 32 characters.
+- `by` is the rule or the model that takes its place. It is only there for a rule or a model.
+- `reason` has 1 to 160 characters.
+- A program is a word of 1 to 16 small letters, a colon, and 1 to 64 small letters, digits, dots and hyphens. A reader ignores a word that it does not know. It compares the row with the program that has checked, and not with the version that the model names.
+
+A publisher keeps these rows, because following `by` leads from any old CID to the present one. A circle is an error for whoever follows it.
+
+### Which model describes a chain
+
+In the order of `chain`, `from` and `model`, a row without `model` before one with it. A row says that from this time on the model describes this chain. It counts until a later row for the same chain, and there is no end date. **Without `model` it says that a fork begins that nobody has described yet.**
+
+- `chain` is written as in [CAIP-2](https://chainagnostic.org/CAIPs/caip-2). After `eip155:` come digits that do not begin with 0.
+- `from` is a Unix time before the year 10000. 0 is the beginning of the chain.
+- `fork` is the ID of the fork that a node reports with [`eth_config`](https://eips.ethereum.org/EIPS/eip-7910): `0x` and 8 small hex digits for `eip155`, and otherwise 1 to 32 small letters, digits, dots and hyphens. Two rows with the same chain and time have the same one, or both have none. For `eip155`, each ID is the CRC-32 of `from` as 8 bytes, the highest first, continued from the ID before.
+- `reason` has 1 to 160 characters. A reader shows it if the row speaks against a verdict.
+
+This is asked after Lean has accepted a proof about a contract on a chain, of the document of the domain that the rule was taken from and of that of `ethotype.eth`:
+
+1. A list knows the model on this chain if it has a row with both.
+2. In such a list, the rows count that have the latest `from` not after the time of the block. One of them must have the model.
+3. If this row has a `fork` and the node reports one, they must be the same.
+4. **Every list that knows the model has to agree, and at least one has to know it.**
+
+Otherwise the answer is UNKNOWN. If no node reports a fork, or the row has none, the time alone decides, and the result says that the fork is not confirmed. A question about bytes that are on no chain needs no place, and neither does a rule on the [model without parts](#models).
+
+### Proofs of rules
+
+In the order of `rule`, `contract` and `proof`, with at most four for the same rule and contract.
+
+- `contract` is a string of 32 bytes, the SHA-256 of the contract that the question is about. The contracts of its `code:` inputs are not named.
+- `claim` and `library` are copies from the [head of the proof](#the-head-of-a-proof). `library` is left out if the proof has none. **A copied claim is no verdict.**
+- `code` links the raw block with the code, if the publisher shares it. Its hash is `contract`. A reader who has the block can check the proof without a chain.
+
+A [premise](#premises) is a rule that somebody else has to show, so its proof needs a row of its own, here or elsewhere.
+
+### Older proofs
+
+`older` has up to 16 different links to blocks with the keys `format`, which is `pcc-page-v1`, and `proofs`, with at least one row of the form above. A reader looks into the document first and then into these pages in their order. The number of four proofs counts for each block alone. Whoever writes a document moves all of its proofs into a new page when it would get larger than 262,144 bytes. A page never changes.
+
+### Indexers
+
+`indexers` has 1 to 8 different addresses in the order in which they are asked. Each is `https://`, a host of small letters, digits, dots and hyphens, and maybe a colon and a port from 1 to 65535 that does not begin with 0. There is nothing after that, and an address has at most 255 characters. Only the list of `ethotype.eth` counts.
+
+An indexer is a service with a document that lists the proofs of everybody. It has an address in place of a domain. It can leave a proof out and cannot make a verdict.
+
+| Request | Answer |
+| --- | --- |
+| `GET ADDRESS/document` | The bytes of its document, as `application/vnd.ipld.dag-cbor`, with the CID in quotation marks as `ETag`. With the same `If-None-Match` the answer is 304. |
+| `GET ADDRESS/ipfs/CID` | The bytes of a block that the document or one of its pages links, as `application/vnd.ipld.raw` |
+| `POST ADDRESS/document` | Takes a document with `proofs`, and with the proofs themselves in `blocks`. The answer is JSON, `{"document": CID, "proofs": [CID]}` with the proofs that it lists now, or `{"error": TEXT}`. |
+
+Both answers to `GET` have the header `Access-Control-Allow-Origin: *`, so that a page in a browser can read them. All answers have at most 1,048,576 bytes, and a reader follows no redirect. It checks each block against its CID, and the form of the document, because it knows no CID for that one.
+
+### Blocks that come along
+
+`blocks` has blocks that a reader would ask for next, in any order: rules and their tables, the lists of parts of models and libraries, proofs. None is empty, and each is written as it is published. A reader computes its SHA-256 and uses it where a link asks for this hash. All of them are published on their own too, so leaving them out changes no answer.
+
+### Where a domain names its document
+
+A name in DNS has one TXT record at `_dnslink.etho.DOMAIN` with the text `dnslink=/ipfs/DOCUMENT`.
+
+A name in ENS has the text record with the key `eth.ethotype` on `NAME.eth` itself. Its value is `ipfs://DOCUMENT`, 66 characters with nothing before or after them. An IPNS name, a path, a CID alone and the address of a gateway are wrong. Only an empty value says that the name has no document. A reader that gets anything else, or an error, has not found out what the name publishes.
 
 ENS has a record for the address of a website, which one name can use once and for one purpose. A text record leaves that one alone and needs no subname. It also makes publishers possible to find, because a resolver writes each change into its log. The second search field of these two events is the Keccak-256 of the key, for `eth.ethotype` `87ef8a99d159d868c9cba060bec7dde91443534383c6b69a5dbc5344f257f57d`:
 
@@ -706,24 +771,13 @@ So one query for each of the two events finds the candidates, and the names have
 
 [Publishing under a domain](catalogs.md) and [notices](notices.md) say how Ethotype looks a record up. A checker of proofs needs none of this.
 
-## Catalogs
+### Roots of version 0.3
 
-A catalog is a list of rules with names. It is a raw block of canonical JSON of at most 32,768 bytes. `bafkreidzb32bbrnknsjur7socz2yg2narq3hudcqz3ryorjcstnhn6epce` is one:
-
-```
-{"format":"pcc-catalog-v1","properties":{"room":{"cid":"bafyreicqgfjf2oic4i7q3wjyullqv7uoyq42hnjpeue7jcblkald5vtbyi","names":"bafkreiejf3axil2bblovsw2cf5iecamyiqx6ixeda66wdgh6otytajsmpi"},"three-bytes":{"cid":"bafyreihy5pykzd53p5v2zbrb5jhlstmkzbal7a44yron4u6hnf4ca7hlqa","summary":"Has the contract three bytes?"}}}
-```
-
-- `format` is `pcc-catalog-v1`, and there is no other key beside it and `properties`. So the CID of a catalog changes only when a rule or its words change. Where the proofs are is in the [root](#roots).
-- `properties` has at least one name. A name has the form of an [input of a wallet](#the-head-of-a-table).
-- `cid` is the CID of the rule. `summary` and `fail` have 1 to 160 characters and `details` has 1 to 1,200. All three are optional. They are one line and have no control characters and no invisible ones.
-- `names` is the CID of a raw block with [names](#names) for the rule. It is optional too. There are no other keys.
-
-The texts and the names are the word of the publisher. A checker does not read them.
+A record of version 0.3 names a raw block, a root, which leads to a catalog, a list of notices and indexes of proofs. Ethotype still reads these and writes none. [The description of version 0.3](https://github.com/winterlock-eth/ethotype/blob/v0.3.0/docs/format.md#proof-indexes) has their form. A notice that a model covers a chain until some time is read as a list of its own with two places, this model from 0 on and none from that time on. If that time is 0, the list withholds the verdict at any time. Every other notice is read as a row in `replaced` with the kind `wrong`.
 
 ## Names
 
-A table has no names for its definitions, types and variables. Its author had some, and with them the rule is easier to read. A block of names gives them back. **It is no part of a rule.** Only the entry of a catalog leads to it, so no CID of a rule, a proof or an index depends on it, and no checker needs it for an answer. `ethotype show` prints the rule with the names if they fit, and without them otherwise.
+A table has no names for its definitions, types and variables. Its author had some, and with them the rule is easier to read. A block of names gives them back. **It is no part of a rule.** Only the [document of a publisher](#rules-with-names) leads to it, so no CID of a rule or a proof depends on it, and no checker needs it for an answer. `ethotype show` prints the rule with the names if they fit, and without them otherwise.
 
 The block is text of at most 262,144 bytes. `bafkreicoj7uravqyadrqqyepklj7s5igmlxpyjsfan4lu5r5ddxymkn64m` has names for [the rule that brings a type](#types-that-a-rule-brings):
 
@@ -797,20 +851,6 @@ A name also has to be safe to show:
 
 If any of this is not so, no name of the block is used. What a name suggests is the word of the publisher all the same, and `ethotype show` says so.
 
-## Notices about models
-
-A publisher says in such a list that a model is wrong, or that it describes a chain only before some time. [Notices](notices.md) explains where a wallet finds the lists and what it does with them. A list is a raw block of canonical JSON of at most 32,768 bytes. `bafkreigmqo6aunsy3bi3qinvnudvkrrqsul2dlqtlw2oj6ykcuejnkafzm` is one:
-
-```
-{"format":"pcc-notices-v1","models":{"bafyreifetfs4zdv4x7qkhnyyk7hx6ztsfnr2itvcm6d7iqj5q5vv7j37ja":[{"kind":"wrong","reason":"A test."}]}}
-```
-
-- `format` is `pcc-notices-v1`, and `models` maps up to 64 CIDs of models to 1 to 8 notices each. It is there, also if it is empty. There are no other keys.
-- `{"kind":"wrong","reason":TEXT}` says that the model is wrong. It counts against every verdict on this model.
-- `{"chain":N,"kind":"covers","reason":TEXT,"until":TIME}` says that the model describes this chain, only before this Unix time. It counts against a verdict about a block of this chain that is as late or later, and against a verdict about any chain that no notice of this kind about the model names. `N` is 1 or more and below 2^64, and the time is before the year 10000.
-- `reason` is one line of 1 to 160 characters without control and invisible characters.
-- `kind` has the form of a name with at most 32 characters. A notice of another kind, or one with other fields, stays in the list and counts against the model, because nobody knows what it says.
-
 ## Limits
 
 These are all limits, for the program and for its checker in Lean. They are in one file, [PccLimits.lean](../lean/PccLimits.lean).
@@ -824,7 +864,7 @@ These are all limits, for the program and for its checker in Lean. They are in o
 | `text` | 67,108,864 | Bytes of the text of a model, or of the library on it |
 | `upperText` | 16,777,216 | Bytes of the text of a library that rests on another library |
 | `libraries` | 4 | Libraries in one check, each on the one before |
-| `entries` | 8,192 | Proofs in an index |
+| `entries` | 8,192 | Rows in each list of a document |
 | `ruleBytes` | 262,144 | Bytes of the table of a rule |
 | `ruleRows` | 2,048 | Rows of a rule |
 | `proofBytes` | 1,048,576 | Bytes of the table of a proof |
@@ -866,6 +906,6 @@ The limits down to `rows` are part of the format. Whatever exceeds them is UNKNO
 
 - `blocks` maps each CID to its block in base64.
 - `checks` has a question under each name. `contracts` are the contract and then the contracts of its `code:` inputs, in hex. `values` are the rows of values. `proofs` are all proofs, premises first and the proof of the question last, each with the CID of its rule, its own CID, the `contracts` that it is about and the places of its `premises` in this list. `answers` has PASS, FAIL, UNKNOWN or UNCOVERED for each row. UNCOVERED is an UNKNOWN of the claim `IF`. If `answers` is null, a checker must refuse, and `because` says why.
-- `lists` has the blocks of the other kinds: indexes, catalogs, lists of notices, roots and names for a rule. `good` says whether a reader accepts the block, and `because` why it does not. A reader gets a catalog or a list of notices only through a root that names it.
+- `lists` has the blocks of the other kinds: documents, pages and names for a rule, and the indexes, catalogs, lists of notices and roots of version 0.3. `good` says whether a reader accepts the block, and `because` why it does not. A reader gets a catalog or a list of notices only through a root that names it, and a page only through a document.
 
 The other keys of the file are the CIDs and verdicts of the examples in this repository.

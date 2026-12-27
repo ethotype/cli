@@ -2205,7 +2205,7 @@
       "rule": "bafyreifcvdeydhjfrquzedw6z4eue6f7di37nntx4qfy6jyefvnbwfexwi"
     },
     "a document": {
-      "cid": "bafyreihbz2inzafv3mv3yh7tvxp7qch75qyvtw7jglkdvdsl7gpjsxzdgi",
+      "cid": "bafyreicdtia6oijsmhzbmgz3zxmagztqa4n3o33ckebwu745bgznqi4gna",
       "good": true,
       "kind": "document"
     },
@@ -2275,8 +2275,8 @@
       "good": false,
       "kind": "document"
     },
-    "a document with a rule that holds": {
-      "cid": "bafyreicdtia6oijsmhzbmgz3zxmagztqa4n3o33ckebwu745bgznqi4gna",
+    "a document with a rule that Lean refuses": {
+      "cid": "bafyreihbz2inzafv3mv3yh7tvxp7qch75qyvtw7jglkdvdsl7gpjsxzdgi",
       "good": true,
       "kind": "document"
     },

@@ -125,7 +125,7 @@ def run_code():
         document = project.publish()
         assert document != closed and has(author, block) and not has(reader, block)
         assert proved(document) == ({**links, "code": block}, digest)
-        said = shell(documented("Get a contract by its hash"), document=document, rule=links["rule"], code=block)
+        said = shell(documented("Get a contract by its hash"), document=document, property=links["rule"], code=block)
         assert links["rule"] in shell('ethotype list "$document"', document=document)
         expect_proof(said, "PASS", None, links["proof"], runtime_digest(project.folder / "vault.hex"))
         print("From a document alone:", said)

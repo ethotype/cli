@@ -5,6 +5,7 @@
 //! withdraws it by name.
 use crate::{
     catalog::Catalog,
+    composition,
     content::{Codec, cid},
     document::{self, Document, Page, Place, Proof, Replaced, Row, Rule},
     error::Result,
@@ -80,6 +81,7 @@ pub fn make(old: Document, part: &Part, get: Get) -> Result<Whole> {
     name(&mut new, &before, part, &mut said)?;
     place(&mut new, &before, part, &mut said)?;
     prove(&mut new, part, &mut said);
+    said.extend(lacking(&new, part, get));
     if let Some(indexers) = &part.indexers
         && *indexers != new.indexers
     {
@@ -104,6 +106,37 @@ pub fn make(old: Document, part: &Part, get: Get) -> Result<Whole> {
         said.push("The document is full, so its proofs move into a page of their own.".into());
     }
     Ok(Whole { document, pages, said })
+}
+
+/// A document for an indexer: proofs with what Lean needs to check them, as far as there is room. Returns the CIDs of
+/// what has none too.
+pub fn loose(proofs: &[Proof], get: Get) -> Result<(Document, Vec<String>)> {
+    let mut document = Document { proofs: proofs.to_vec(), ..Document::default() };
+    document.sort();
+    document.proofs.dedup();
+    let mut more: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for proof in &document.proofs {
+        document.blocks.push(get(&proof.proof, limits::BLOCK)?);
+        // Whoever has published the rule has its blocks, but not those of a library that this author has made.
+        let mut keys = vec![];
+        property_dag::blocks(get, &proof.rule, &mut keys)?;
+        let known = keys.len();
+        proof.library.iter().try_for_each(|library| property_dag::blocks(get, library, &mut keys))?;
+        for key in keys.drain(known..).chain(proof.code.clone()) {
+            more.insert(key.clone(), get(&key, limits::BLOCK)?);
+        }
+    }
+    document.raw()?;
+    let (mut more, mut left): (Vec<_>, _) = (more.into_iter().collect(), vec![]);
+    more.sort_by_key(|(key, block)| (block.len(), key.clone()));
+    for (key, block) in more {
+        document.blocks.push(block);
+        if document.raw().is_err() {
+            document.blocks.pop();
+            left.push(key);
+        }
+    }
+    Ok((document, left))
 }
 
 fn replace(new: &mut Document, part: &Part, said: &mut Vec<String>) -> Result {
@@ -223,8 +256,8 @@ fn gaps(places: &[Place]) -> Vec<String> {
 
 /// Add the proofs. The new ones come first if there is no room for all that answer the same question.
 fn prove(new: &mut Document, part: &Part, said: &mut Vec<String>) {
-    let known: BTreeSet<_> = new.proofs.iter().map(Row::order).collect();
-    let fresh = part.proofs.iter().filter(|proof| !known.contains(&proof.order())).count();
+    let known: BTreeMap<_, _> = new.proofs.iter().map(|proof| (proof.order(), proof.code.clone())).collect();
+    let fresh = part.proofs.iter().filter(|proof| !known.contains_key(&proof.order())).count();
     let mut count: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut seen = BTreeSet::new();
     let (mut kept, mut left) = (vec![], 0);
@@ -238,7 +271,9 @@ fn prove(new: &mut Document, part: &Part, said: &mut Vec<String>) {
             left += 1;
             continue;
         }
-        kept.push(proof.clone());
+        // The code that is there already stays, also if this command does not send it.
+        let code = proof.code.clone().or_else(|| known.get(&proof.order()).cloned().flatten());
+        kept.push(Proof { code, ..proof.clone() });
     }
     new.proofs = kept;
     match fresh {
@@ -250,6 +285,23 @@ fn prove(new: &mut Document, part: &Part, said: &mut Vec<String>) {
         let most = document::TRIES;
         said.push(format!("{left} proofs left out, because there are {most} others about the same rule and contract"));
     }
+}
+
+/// Rules that a new proof takes for granted and that no proof here shows. A reader has to find such a proof elsewhere.
+fn lacking(new: &Document, part: &Part, get: Get) -> Vec<String> {
+    let premises = |proof: &Proof| {
+        let block = get(&proof.proof, limits::BLOCK).ok()?;
+        Some(composition::about(&composition::unpack(&block).ok()?)?.premises)
+    };
+    let mut lines = vec![];
+    for proof in &part.proofs {
+        for rule in premises(proof).unwrap_or_default() {
+            if new.older.is_empty() && !new.proofs.iter().any(|proof| proof.rule == rule) {
+                lines.push(format!("{} needs a proof of {rule}, and none is listed here", proof.proof));
+            }
+        }
+    }
+    lines
 }
 
 /// The small blocks that a reader asks for next: the rules with what they link, and the proofs with their libraries. What
@@ -287,7 +339,12 @@ fn beside(document: &Document, old: &[Vec<u8>], mine: &dyn Fn(&str) -> bool, get
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::composition::Claim;
+    use crate::{
+        composition::{Claim, Header},
+        content::{hex, sha256},
+        identity, models,
+        world::{World, fake::Fake},
+    };
 
     fn key(text: &str) -> String {
         cid(text.as_bytes(), Codec::Dag)
@@ -437,6 +494,11 @@ mod tests {
         let old = add(&Document::default(), &["1", "2", "3"]);
         assert_eq!((old.document.proofs.len(), &old.said[..]), (3, &["3 new proofs".to_string()][..]));
         assert!(add(&old.document, &["2"]).said.is_empty());
+        // Whoever lists a proof again does not take away the code that its author has shared.
+        let code = crate::content::cid_of(&proof("9").contract);
+        let shared = Part { proofs: vec![Proof { code: code.clone(), ..proof("9") }], ..Part::default() };
+        let again = add(&put(&Document::default(), &shared).document, &["9"]);
+        assert_eq!((&again.document.proofs[0].code, again.said.len()), (&code, 0));
         let full = add(&old.document, &["4", "5"]);
         assert_eq!(full.document.proofs.len(), document::TRIES);
         for name in ["4", "5"] {
@@ -446,14 +508,67 @@ mod tests {
         assert!(full.said[1].starts_with("1 proofs left out, because there are 4 others"), "{:?}", full.said);
     }
 
+    /// Whoever cannot find the proof of a premise gets no verdict, so the publisher should know.
+    #[test]
+    fn a_proof_that_rests_on_another_rule() {
+        let block = |rule: &str, premises: &[&str]| {
+            let premises = premises.iter().map(|rule| (vec![0], key(rule))).collect();
+            let header = Header { premises, ..Header::new(Claim::Pass) };
+            models::deflate(format!("{}\n", header.line(&key(rule), b"\x07")).as_bytes(), 6)
+        };
+        let blocks = [block("upper", &["lower", "other"]), block("lower", &[])];
+        let rows = blocks.each_ref().map(|block| Proof::of(block).unwrap());
+        let get = |key: &str, _: usize| {
+            let found = blocks.iter().find(|block| cid(block, Codec::Raw) == key);
+            found.cloned().ok_or_else(|| crate::invalid!("offline"))
+        };
+        let said = |rows: &[Proof]| {
+            let part = Part { proofs: rows.to_vec(), ..Part::default() };
+            make(Document::default(), &part, &get).unwrap().said
+        };
+        let line = |rule: &str| format!("{} needs a proof of {}, and none is listed here", rows[0].proof, key(rule));
+        assert_eq!(said(&rows[..1])[1..], [line("lower"), line("other")]);
+        assert_eq!(said(&rows)[1..], [line("other")]);
+        assert_eq!(said(&rows[1..]).len(), 1);
+    }
+
+    #[test]
+    fn proofs_for_an_indexer() {
+        let world = Fake::new();
+        let rule = world.publish(&models::Rule::plain("pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n"));
+        let library = models::Text::cut(b"own\n").unwrap();
+        let library = models::Library::new(&identity::model_cid(&models::Text::default()), library).unwrap();
+        library.text.blocks().iter().for_each(|block| drop(world.block(block, Codec::Raw)));
+        let own = world.block(&identity::library(&library), Codec::Dag);
+        let get = |key: &str, limit: usize| world.get(key, limit);
+        let row = |text: &str, code: &[u8]| Proof {
+            rule: rule.clone(),
+            contract: hex(&sha256(code)),
+            proof: world.block(text.as_bytes(), Codec::Raw),
+            library: Some(own.clone()),
+            code: Some(world.block(code, Codec::Raw)),
+            ..proof(text)
+        };
+        let (small, large) = (row("1", b"\x07"), row("2", &vec![7; limits::BLOCK - 100]));
+        let (document, left) = loose(&[small.clone(), small.clone()], &get).unwrap();
+        // The proof, the library with its part, and the code. Nothing of the rule, because its publisher has that.
+        assert_eq!((document.proofs.len(), document.blocks.len(), left.len()), (1, 4, 0));
+        for key in [&own, &small.proof, small.code.as_ref().unwrap()] {
+            assert!(document.block(key).is_some(), "{key}");
+        }
+        assert!(document.block(&rule).is_none());
+        // What has no room is named, and the rest goes.
+        let (document, left) = loose(&[small, large.clone()], &get).unwrap();
+        assert_eq!((document.proofs.len(), document.blocks.len(), left), (2, 5, vec![large.code.unwrap()]));
+        assert!(loose(&[Proof { proof: cid(b"gone", Codec::Raw), ..row("3", b"") }], &get).is_err());
+    }
+
     #[test]
     fn the_blocks_beside_the_rows() {
         let (one, two) = (b"one".to_vec(), b"two".to_vec());
         let part = |names: &[&Vec<u8>]| {
-            let row = |raw: &&Vec<u8>| Proof {
-                contract: crate::content::hex(&crate::content::sha256(raw)),
-                ..proof(std::str::from_utf8(raw).unwrap())
-            };
+            let row =
+                |raw: &&Vec<u8>| Proof { contract: hex(&sha256(raw)), ..proof(std::str::from_utf8(raw).unwrap()) };
             Part { proofs: names.iter().map(row).collect(), ..Part::default() }
         };
         let get = |known: &[&Vec<u8>]| {

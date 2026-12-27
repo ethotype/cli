@@ -517,9 +517,10 @@ def documents(v, found, rules, names):
                     {"chain": "eip155:1", "from": 1800974423, "fork": "0xb58019c7"}],
             proofs=[proof_row(proof["rule"], sha256(THREE).hexdigest(), proof["proof"], code=v.block(THREE))])
 
-    # Nobody checks a rule for being in a list, so a document can have one that Lean refuses.
-    v.list("document", "a document", example("the contract in a rule", rules["three-bytes"]), codec=DAG)
-    v.list("document", "a document with a rule that holds", example("PASS", rules["room"]), codec=DAG)
+    # docs/format.md shows this one.
+    v.list("document", "a document", example("PASS", rules["room"]), codec=DAG)
+    # Whoever reads a list does not check the rules in it, so there can be one that Lean refuses.
+    v.list("document", "a document with a rule that Lean refuses", example("the contract in a rule", rules["three-bytes"]), codec=DAG)
 
     # This one has every key, and leads to a verdict.
     proofs = [proof_row(rule, sha256(code).hexdigest(), proof, "FAIL" if code == TWO else "PASS", code=v.block(code))

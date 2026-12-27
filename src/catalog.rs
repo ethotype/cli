@@ -406,7 +406,7 @@ fn check_source(source: &str) -> Result {
 pub fn source<'a>(label: &str, source: &'a toml::Value) -> Result<&'a str> {
     let source = source.as_str().unwrap_or_default();
     check_source(source)
-        .map_err(|err| invalid!("Expected a domain or the CID of a root as the source of {label}. {err}"))?;
+        .map_err(|err| invalid!("Expected a domain or the CID of a document as the source of {label}. {err}"))?;
     Ok(source)
 }
 
