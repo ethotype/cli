@@ -133,6 +133,33 @@ pub fn model_text(get: Get, key: &str) -> Result<Text> {
     fetch_text(get, &parts.ok_or_else(|| invalid!("{key} is not a model, which is a list of Lean definitions"))?)
 }
 
+/// The CIDs of every block that a rule, a model or a library consists of, each one after those that it links. What has
+/// been found already is not read again.
+pub fn blocks(get: Get, key: &str, found: &mut Vec<String>) -> Result {
+    if found.iter().any(|known| known == key) {
+        return Ok(());
+    }
+    let raw = get(key, MAX_INDEX)?;
+    let (below, parts) = if let Ok((model, expression)) = links(&raw) {
+        (Some(model), vec![expression])
+    } else if let Some((base, parts)) = library(&raw) {
+        (Some(base), parts)
+    } else {
+        (None, model(&raw)?.ok_or_else(|| invalid!("{key} is neither a rule nor a model or a library"))?)
+    };
+    if let Some(below) = below {
+        blocks(get, &below, found)?;
+    }
+    for part in parts {
+        if !found.contains(&part) {
+            get(&part, limits::BLOCK)?;
+            found.push(part);
+        }
+    }
+    found.push(key.into());
+    Ok(())
+}
+
 /// Pin every block of these models once, and then their lists of links.
 pub fn publish_models(put: &dyn Fn(&[u8], Codec) -> Result<String>, models: &[&Text]) -> Result {
     let mut done = BTreeSet::new();

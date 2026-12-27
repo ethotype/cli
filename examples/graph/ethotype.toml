@@ -1,4 +1,17 @@
 [properties]
+guarded = "Guarded.lean"
 outsider-safe = "OutsiderSafe.lean"
 owner-paid = "OwnerPaid.lean"
 candidates = { file = "Candidates.lean", inputs = ["code:1", "code:2", "storage:0", "wallet:owner"] }
+
+[contracts.proxy]
+code = "proxy.hex"
+proofs = ["Link.lean"]
+
+[contracts.a]
+code = "a.hex"
+proofs = ["SafeA.lean", "PaidA.lean"]
+
+[contracts.b]
+code = "b.hex"
+proofs = ["SafeB.lean"]

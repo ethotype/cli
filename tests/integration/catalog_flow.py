@@ -2,8 +2,8 @@
 import os
 
 from chain import rpc
-from e2e import controller_proof, exit_model, publish_rule
-from flow import PUBLISHER, expect_proof, fetch, cli, runtime_digest, scenario
+from e2e import prove_exits, publish_rule
+from flow import expect_proof, fetch, runtime_digest, scenario
 from formats import ROOT, unpack
 
 
@@ -42,9 +42,7 @@ echo "_dnslink.pcc.example.org. TXT \\"dnslink=/ipfs/$TEST_RECORD\\""
         assert not lab.wallet("outdated")
         assert original in lab.wallet("list")
         runtime = lab.build / "DelayedExit.hex"
-        exit_model(lab.developer["HOME"])
-        proof = cli(lab.developer, PUBLISHER, "publish", "proof", ref, runtime,
-                    "--lean", controller_proof(lab.build, "DelayedExit"))
+        proof = prove_exits(lab.developer, ref, lab.build, ["DelayedExit"])["DelayedExit"]
         block = rpc(lab.url, "eth_blockNumber")
 
         def check_catalog(*args):

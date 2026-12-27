@@ -12,7 +12,7 @@ import subprocess
 import time
 
 from chain import rpc
-from e2e import controller_proof, exit_model, publish_rule
+from e2e import prove_exits, publish_rule
 from flow import PUBLISHER, cli, expect_proof, runtime_digest, scenario
 
 DOMAIN, DEFAULT = "example.org", "winterlock.app"
@@ -130,9 +130,7 @@ def run_flow():
         prop, catalog = publish_rule(flow.community, "48", domain=DOMAIN)
         lab.answer(f"_dnslink.pcc.{DOMAIN}.", f"signed {catalog}")
         ref = f"{DOMAIN}/exit"
-        exit_model(flow.developer["HOME"])
-        proof = cli(flow.developer, PUBLISHER, "publish", "proof", ref, runtime,
-                    "--lean", controller_proof(flow.build, "DelayedExit"), quiet=True)
+        proof = prove_exits(flow.developer, ref, flow.build, ["DelayedExit"])["DelayedExit"]
         digest = runtime_digest(runtime)
 
         def passes(out):

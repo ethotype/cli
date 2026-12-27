@@ -2077,79 +2077,89 @@
     }
   },
   "proofs": {
-    "composition/A": {
-      "proof": "bafkreidx767nsdzz7agt4bbhq2qlec2u5vpagwtxnca5cte4njfmrtt5la",
-      "rule": "composition/guarded",
-      "verdict": "PASS"
+    "composition/a/guarded": {
+      "claim": "PASS",
+      "proof": "bafkreidx767nsdzz7agt4bbhq2qlec2u5vpagwtxnca5cte4njfmrtt5la"
     },
-    "composition/B": {
-      "proof": "bafkreiaqjzc3zjdacoauz6hao5mtzywkusfmcuxgwslnvtzljqjizx5eue",
-      "rule": "composition/guarded",
-      "verdict": "PASS"
+    "composition/b/guarded": {
+      "claim": "PASS",
+      "proof": "bafkreiaqjzc3zjdacoauz6hao5mtzywkusfmcuxgwslnvtzljqjizx5eue"
     },
-    "composition/Link": {
-      "proof": "bafkreic65f7bvavm3nnpdsamasxv5ifazqgqpq4ykv3r3jpzhlxzrutkqu",
-      "rule": "composition/owner-only"
+    "composition/proxy/delegates": {
+      "claim": "PASS",
+      "proof": "bafkreiayxlcdcanepn2rziiq6bri7vdmffuw4vhbfq5va4e7wnfm45lunu"
     },
-    "composition/Proxy": {
-      "proof": "bafkreiayxlcdcanepn2rziiq6bri7vdmffuw4vhbfq5va4e7wnfm45lunu",
-      "rule": "composition/delegates",
-      "verdict": "PASS"
+    "composition/proxy/owner-only": {
+      "claim": "IFF",
+      "proof": "bafkreic65f7bvavm3nnpdsamasxv5ifazqgqpq4ykv3r3jpzhlxzrutkqu"
     },
-    "graph/Link": {
-      "proof": "bafkreiduxg3j27kgyrpy35rxkm7ntruxzy3miwzuxesrdjtku3bc6adtt4",
-      "rule": "graph/candidates"
+    "graph/a/outsider-safe": {
+      "claim": "PASS",
+      "proof": "bafkreibmhfrhkn4biblzxtmwa2xecnpp7d2sjzeoxkhtu75w3rc7ka4mgu"
     },
-    "graph/PaidA": {
-      "proof": "bafkreighivbtybphhzovwz5mvtr44bkfvgknpw52b536yuhckeqrxv4kiy",
-      "rule": "graph/owner-paid"
+    "graph/a/owner-paid": {
+      "claim": "PASS",
+      "proof": "bafkreighivbtybphhzovwz5mvtr44bkfvgknpw52b536yuhckeqrxv4kiy"
     },
-    "graph/SafeA": {
-      "proof": "bafkreibmhfrhkn4biblzxtmwa2xecnpp7d2sjzeoxkhtu75w3rc7ka4mgu",
-      "rule": "graph/outsider-safe"
+    "graph/b/outsider-safe": {
+      "claim": "PASS",
+      "proof": "bafkreigesusrbqbfk7jwxnmfy7hzrsqfpl2fr6iwfvkxyxvayh6lwsf46e"
     },
-    "graph/SafeB": {
-      "proof": "bafkreigesusrbqbfk7jwxnmfy7hzrsqfpl2fr6iwfvkxyxvayh6lwsf46e",
-      "rule": "graph/outsider-safe"
+    "graph/proxy/candidates": {
+      "claim": "IFF",
+      "proof": "bafkreiduxg3j27kgyrpy35rxkm7ntruxzy3miwzuxesrdjtku3bc6adtt4"
     },
-    "own-model/Push": {
-      "proof": "bafkreiapgyxszx2xolqs7ofjpz5r3mjmr3q74dr552lgr7bubgtjiegyee",
-      "rule": "own-model/own-code-only",
-      "verdict": "PASS"
+    "lean-account/proxy/lean-account": {
+      "claim": "IFF",
+      "proof": "bafkreibdqt2sfrqthazkqk6hcdsjzo4hs4jkq7mp2izyh7gdb3l6tz76iq"
     },
-    "own-model/Simple": {
-      "proof": "bafkreiemmhfb4ob2udt7zdcsyr45ljwbmdjgtn7ou5actvpfihc32stjla",
-      "rule": "own-model/own-code-only",
-      "verdict": "PASS"
+    "own-model/data/own-code-only": {
+      "claim": "PASS",
+      "proof": "bafkreiapgyxszx2xolqs7ofjpz5r3mjmr3q74dr552lgr7bubgtjiegyee"
     },
-    "owner-check/ImmediateExit": {
-      "proof": "bafkreiepwqwkxcgosab77ipg24zssvhpkesqg5lyfakczavailvgumx7b4",
-      "rule": "owner-check/owner-check"
+    "own-model/proxy/own-code-only": {
+      "claim": "FAIL",
+      "proof": "bafkreiazsp2byli5uhmlzon574frebjpu7joicw3x2p4f64bumuasquffm"
     },
-    "restore/Backdoor": {
-      "proof": "bafkreidh4f4cavaglyte2kmgue3gveiisnktpijw2jl67zz6g4unhxeor4",
-      "rule": "restore/restore-both-keys",
-      "verdict": "FAIL"
+    "owner-check/immediate-exit/owner-check": {
+      "claim": "IFF",
+      "proof": "bafkreiepwqwkxcgosab77ipg24zssvhpkesqg5lyfakczavailvgumx7b4"
     },
-    "restore/PhoneFirst": {
-      "proof": "bafkreiel3iohwwk653gwnnd7phrsyfu7sqzivr4sfxsrj6mrpaofmdc34a",
-      "rule": "restore/restore-both-keys",
-      "verdict": "PASS"
+    "recovery/shared/sole-signer": {
+      "claim": "IFF",
+      "proof": "bafkreicmvmmqhwbgm5wcg7gx7zxhx6zurs5nnvet4l7elhd5yunknqnj3m"
     },
-    "wallet-rules/DelayedExit": {
-      "proof": "bafkreifvb5x7eai4jleo6bh46ou54lmvkbkfqqyvtqqggnggyeormlnvsa",
-      "rule": "wallet-rules/right-to-exit",
-      "verdict": "PASS"
+    "recovery/single/sole-signer": {
+      "claim": "IFF",
+      "proof": "bafkreig6tfacdlb3whpzdq7o5wa2sjl4qymhzkdssks3vl3o6rgcalzcsm"
     },
-    "wallet-rules/ImmediateExit": {
-      "proof": "bafkreiaczgmuwdbw5jqqpbkpy7qtub7u2x2rjdojgqvrhxe752nbwjlpkm",
-      "rule": "wallet-rules/right-to-exit",
-      "verdict": "PASS"
+    "restore/backdoor/restore-both-keys": {
+      "claim": "FAIL",
+      "proof": "bafkreidh4f4cavaglyte2kmgue3gveiisnktpijw2jl67zz6g4unhxeor4"
     },
-    "wallet-rules/VendorVeto": {
-      "proof": "bafkreigy3im22bjrv2nkdde5nuy33lv4c4rkm7xg2xkfwxyxrmwq2gkn24",
-      "rule": "wallet-rules/right-to-exit",
-      "verdict": "FAIL"
+    "restore/phone-first/restore-both-keys": {
+      "claim": "PASS",
+      "proof": "bafkreiel3iohwwk653gwnnd7phrsyfu7sqzivr4sfxsrj6mrpaofmdc34a"
+    },
+    "safe/proxy/safe-implementation": {
+      "claim": "IFF",
+      "proof": "bafkreidnqtjeprnazfj5wxxa2uezeacv5nlslzsblr2k22zdb3reytadxa"
+    },
+    "strict-exit/strict-exit/right-to-exit": {
+      "claim": "PASS",
+      "proof": "bafkreickjxe4qy2ugf3jo5ohlrvo2tr5rdggg53c4rpht2pjx3xk32nime"
+    },
+    "wallet-rules/delayed-exit/right-to-exit": {
+      "claim": "PASS",
+      "proof": "bafkreifvb5x7eai4jleo6bh46ou54lmvkbkfqqyvtqqggnggyeormlnvsa"
+    },
+    "wallet-rules/immediate-exit/right-to-exit": {
+      "claim": "PASS",
+      "proof": "bafkreiaczgmuwdbw5jqqpbkpy7qtub7u2x2rjdojgqvrhxe752nbwjlpkm"
+    },
+    "wallet-rules/vendor-veto/right-to-exit": {
+      "claim": "FAIL",
+      "proof": "bafkreigy3im22bjrv2nkdde5nuy33lv4c4rkm7xg2xkfwxyxrmwq2gkn24"
     }
   },
   "replays": {
@@ -2171,6 +2181,7 @@
     "composition/guarded": "bafyreidhyjhq2xasmkaalcoow6scyqn3m2vxojk6i2qy7obl7cn3fd4uzm",
     "composition/owner-only": "bafyreie5cvrsmy3o7prbhlqy4mqh3s4rpxqxp653fbktbvob4yerfi2llu",
     "graph/candidates": "bafyreicjcyav74b5cpiiuloav6th2vtbjcu7oo5bw44tia3yzi4zirmtcy",
+    "graph/guarded": "bafyreidhyjhq2xasmkaalcoow6scyqn3m2vxojk6i2qy7obl7cn3fd4uzm",
     "graph/outsider-safe": "bafyreihxz5fffas25xnwmbwiesjgoa54r6tje66w3ru3mgcn7xqvnw5ibm",
     "graph/owner-paid": "bafyreickgvr62phm5spyxjduvxzbo7g56bz5kizcvvgecy3cvkyb6czd2q",
     "lean-account/lean-account": "bafyreid7fc6xy4pv27aourt34ihpo3tvtglxayhuv3wefjb4dqdco4kegu",
@@ -2179,6 +2190,7 @@
     "recovery/sole-signer": "bafyreicwpwjh3lhtgqlo7ps77gacpmfcrrucnizbdteqipbbyaoapctrju",
     "restore/restore-both-keys": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a",
     "safe/safe-implementation": "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue",
+    "strict-exit/right-to-exit": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe",
     "wallet-rules/no-outsider-writes": "bafyreigbmyg5p73qzp5akxyt4lej5a6imr7ogyls4lyldfrzhebem56ari",
     "wallet-rules/right-to-exit": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
   }

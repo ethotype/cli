@@ -177,20 +177,20 @@ def exercise(url, verify):
 
 def publish(directory, publisher):
     """Compile reusable artifacts before the mnemonic or chain exists."""
-    for name in ("ethotype.toml", "SoleSigner.lean", "Single.lean", "Shared.lean"):
+    for name in ("ethotype.toml", "SoleSigner.lean", "Single.lean", "Shared.lean", "single.hex", "shared.hex"):
         shutil.copyfile(EXAMPLE / name, directory / name)
+    for name, code in (("single", account.SOLE_CODE), ("shared", account.SHARED_CODE)):
+        require(bytes.fromhex((directory / f"{name}.hex").read_text()) == code, f"{name}.hex differs from account.py")
 
     def cli(*args):
         return run(ETHOTYPE, *args, cwd=directory, env=publisher, timeout=360)
 
     cli("build")
     require(cli("id", "sole-signer") == wallet.PROPERTY, "Review the changed wallet property")
-    require(cli("publish", "property", "sole-signer") == wallet.PROPERTY, "Publication mismatch")
     print("Wallet property", wallet.PROPERTY, flush=True)
-    for code, source in ((account.SOLE_CODE, "Single.lean"), (account.SHARED_CODE, "Shared.lean")):
-        (directory / "runtime.hex").write_text(hx(code))
-        key = cli("publish", "proof", "sole-signer", "runtime.hex", "--lean", source)
-        print(f"Published {source} for {len(code)} bytes  {key}", flush=True)
+    print("Published the catalog", cli("publish"), flush=True)
+    for proof in json.loads((directory / ".ethotype/build.json").read_text())["proofs"]:
+        print(f"Published {proof['theorem']}  {proof['proof']}", flush=True)
 
 
 def prepare_wallet(directory, reader):

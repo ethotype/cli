@@ -5,8 +5,8 @@ import shutil
 import tempfile
 
 from chain import build_and_run, deploy, rpc
-from e2e import exit_model, publish_rule
-from flow import PUBLISHER, expect_proof, cli, received, runtime_digest, size
+from e2e import publish_rule
+from flow import Project, expect_proof, cli, received, runtime_digest, size
 from formats import ROOT
 from local import run, swarm, wallet
 
@@ -14,12 +14,27 @@ from local import run, swarm, wallet
 def prepare(tmp):
     project = tmp / "strict-exit"
     (project / "src").mkdir(parents=True)
-    for name in ("foundry.toml", "src/StrictExit.sol", "Proof.lean"):
+    for name in ("foundry.toml", "src/StrictExit.sol"):
         shutil.copyfile(ROOT / "examples/strict-exit" / name, project / name)
     return project
 
 
-def negative_tests(developer, prop, runtime):
+def develop(developer, rule, runtime):
+    """The project in examples/strict-exit, from the first command on."""
+    example, project = ROOT / "examples/strict-exit", Project(developer)
+    print(f"$ ethotype init {rule}")
+    project.run("init", rule)
+    if (example / "runtime.hex").read_text().strip().removeprefix("0x") != runtime.read_text():
+        raise RuntimeError("The contract differs from the one in examples/strict-exit")
+    project.contract("strict-exit", runtime.read_text(), "Proof")
+    # What the example has, apart from the comment and the name of the file.
+    wanted = (example / "ethotype.toml").read_text().split("\n", 1)[1].replace("runtime.hex", "strict-exit.hex")
+    if (project.folder / "ethotype.toml").read_text() != wanted:
+        raise RuntimeError("examples/strict-exit has another ethotype.toml than init writes")
+    return project
+
+
+def negative_tests(developer, project):
     def state():
         pins = run("ipfs", "pin", "ls", "--type=recursive", "-q", env=developer)
         return sorted(pins.splitlines()), run("ipfs", "--offline", "name", "resolve",
@@ -27,12 +42,11 @@ def negative_tests(developer, prop, runtime):
 
     original = state()
     for label, declaration in [
-        ("unrelated theorem", "theorem certificate : True := trivial"),
-        ("sorry", "theorem certificate : Target.property Target.runtime := by sorry"),
+        ("unrelated theorem", "theorem StrictExit.right_to_exit : True := trivial"),
+        ("sorry", "theorem StrictExit.right_to_exit : RightToExit StrictExit.code := by sorry"),
     ]:
-        source = runtime.parent / "Invalid.lean"
-        source.write_text(f"import Target\n{declaration}\n", encoding="utf-8")
-        out = cli(developer, PUBLISHER, "publish", "proof", prop, runtime, "--lean", source, status=2)
+        project.write(Proof=f"import Ethotype.RightToExit\nimport Ethotype.StrictExit\n{declaration}\n")
+        out = project.run("build", status=2) + project.run("publish", status=2)
         if out or state() != original:
             raise RuntimeError(f"Rejected {label} produced a CID, pin or publication")
         print(f"Rejected {label} without publication.")
@@ -45,11 +59,11 @@ def exercise(reader, project, negatives):
         first = rpc(url, "eth_accounts")[1]
         address = deploy(url, project, "StrictExit", first, source="StrictExit.sol")
         runtime = project / "StrictExit.hex"
-        prop, snapshot = publish_rule(community)
-        exit_model(developer["HOME"])
+        prop, snapshot = publish_rule(community, label="right-to-exit")
         print(f"Catalog {snapshot}")
+        work = develop(developer, f"{snapshot}/right-to-exit", runtime)
         if negatives:
-            negative_tests(developer, prop, runtime)
+            negative_tests(developer, work)
 
         print(f"$ ethotype check {prop} {address}")
         block = rpc(url, "eth_blockNumber")
@@ -58,8 +72,10 @@ def exercise(reader, project, negatives):
         if not missing.startswith(f"UNKNOWN block={block} No "):
             raise RuntimeError("Expected no evidence for the new contract")
 
-        print(f"$ ethotype publish proof {prop} StrictExit.hex --lean Proof.lean")
-        proof = cli(developer, PUBLISHER, "publish", "proof", prop, runtime, "--lean", project / "Proof.lean")
+        print("$ ethotype build && ethotype publish")
+        work.write(Proof=(ROOT / "examples/strict-exit/Proof.lean").read_text())
+        work.publish()
+        proof = work.proof("right-to-exit", "strict-exit")
         before = received(client)
         print(f"$ ethotype check {prop} {address}")
         result = cli(client, reader, "check", prop, address)

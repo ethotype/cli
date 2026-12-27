@@ -1,12 +1,13 @@
-import Target
+import SoleSigner
+import Ethotype.Single
 
 set_option maxRecDepth 8192
 
 def evaluate (primary _secondary expected : Nat) : Bool :=
   decide (expected ≠ 0 ∧ primary = expected)
 
-theorem certificate (primary secondary expected : Nat) :
-    Target.property Target.runtime primary secondary expected ↔
+theorem Single.sole_signer (primary secondary expected : Nat) :
+    SoleSigner Single.code primary secondary expected ↔
       evaluate primary secondary expected = true := by
   simp only [evaluate, decide_eq_true_eq]
   constructor

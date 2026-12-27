@@ -2,3 +2,15 @@
 delegates = "Delegates.lean"
 guarded = "Guarded.lean"
 owner-only = { file = "OwnerOnly.lean", inputs = ["code:1", "storage:0", "wallet:owner"] }
+
+[contracts.proxy]
+code = "proxy.hex"
+proofs = ["Proxy.lean", "Link.lean"]
+
+[contracts.a]
+code = "a.hex"
+proofs = ["A.lean"]
+
+[contracts.b]
+code = "b.hex"
+proofs = ["B.lean"]

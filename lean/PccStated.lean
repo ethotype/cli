@@ -212,13 +212,14 @@ private def reading (rules : Array Known) (info : ConstantInfo) : MetaM (Option 
             pure (claim, some value, proof)
           else decided claim test tests proof
         | none => decided claim test tests proof
-    let evaluator ← evaluator.mapM fun value => mkLambdaFVars numbers.toArray value
+    -- A function of these numbers alone stands for itself. `ethotype prepare` reads what it does.
+    let evaluator ← evaluator.mapM fun value => mkLambdaFVars numbers.toArray value (etaReduce := true)
     let named ← premises.toList.mapM fun premise => do
       let type ← inferType premise
       let places := type.getAppArgs.toList.map fun arg => if arg == code then some 0 else (others.idxOf? arg).map (· + 1)
       let some places := places.mapM id | refuse "a premise is about a contract that the rule is not about"
       return ((about type).getD 0, places)
-    let proof ← mkLambdaFVars (others.toArray ++ premises ++ numbers.toArray) proof
+    let proof ← mkLambdaFVars (others.toArray ++ premises ++ numbers.toArray) proof (etaReduce := true)
     return some { theorem_ := info.name, rule := index, claim, code, evaluator, premises := named, proof }
 where
   /-- A condition that Lean can decide, as the function that decides it. -/

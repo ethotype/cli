@@ -1,3 +1,11 @@
 [properties.sole-signer]
 file = "SoleSigner.lean"
 inputs = ["storage:0", "storage:1", "wallet:signer"]
+
+[contracts.single]
+code = "single.hex"
+proofs = ["Single.lean"]
+
+[contracts.shared]
+code = "shared.hex"
+proofs = ["Shared.lean"]

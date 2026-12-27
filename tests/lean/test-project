@@ -18,10 +18,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
+sys.path.insert(0, str(ROOT / "tests/integration"))
+from formats import DAG, cid, model_block, property_block  # noqa: E402
+
 LAKE = shutil.which("lake", path=os.pathsep.join([os.environ["PATH"], str(Path.home() / ".elan/bin")]))
 # A stranger has no network. Whoever asks for a block that is not there fails at once.
 NOWHERE = dict(HTTPS_PROXY="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9", ALL_PROXY="http://127.0.0.1:9")
@@ -123,6 +127,23 @@ CLAIMS = {("token", "short"): "FAIL", ("token", "counted"): "PASS", ("token", "f
           ("empty", "paired"): "PASS"}
 
 
+# A node that keeps every block as a file with its CID for a name. So readers can use the folder without a network.
+IPFS = f"""#!{sys.executable} -IB
+import base64, hashlib, os, pathlib, sys
+if "swarm" in sys.argv:
+    sys.exit()
+assert sys.argv[2:5] == ["block", "put", "--pin"] and sys.argv[6] == "--mhtype=sha2-256", sys.argv
+data = sys.stdin.buffer.read()
+codec = {{"raw": 0x55, "dag-cbor": 0x71}}[sys.argv[5].removeprefix("--cid-codec=")]
+key = "b" + base64.b32encode(bytes([1, codec, 0x12, 0x20]) + hashlib.sha256(data).digest()).decode().lower().rstrip("=")
+folder = pathlib.Path(os.environ["IPFS_PATH"])
+(folder / key).write_bytes(data)
+with (folder / "order").open("a") as order:
+    print(key, file=order)
+print(key)
+"""
+
+
 class Project:
     """A folder with these files, and a home that nobody else has."""
 
@@ -148,6 +169,20 @@ class Project:
         assert done.returncode == status, (args, done.returncode, done.stdout[-500:], done.stderr[-3000:])
         return done
 
+    def publish(self, folder, *args, status=0):
+        """Publish on a node that has this folder. Returns the output, and the CIDs in the order in which they came."""
+        folder.mkdir(exist_ok=True)
+        (folder / "order").write_text("")
+        programs = self.folder.parent / "programs"
+        programs.mkdir(exist_ok=True)
+        if not (programs / "ipfs").exists():
+            (programs / "ipfs").write_text(IPFS)
+            (programs / "ipfs").chmod(0o755)
+        env = dict(self.env, PATH=os.pathsep.join([str(programs), self.env["PATH"]]), IPFS_PATH=str(folder))
+        done = subprocess.run([ETHOTYPE, "publish", *args], cwd=self.folder, env=env, capture_output=True, text=True, timeout=600)
+        assert done.returncode == status, done
+        return done, (folder / "order").read_text().split()
+
     def note(self):
         return json.loads((self.folder / ".ethotype/build.json").read_text())
 
@@ -168,7 +203,7 @@ def author(work, home):
     assert proofs["empty", "short"]["theorem"] == "Empty.short"
     # The same definition with other inputs is another rule, and one block proves both.
     assert proofs["token", "bounded"]["proof"] == proofs["token", "limited"]["proof"]
-    assert note["rules"]["catalog"] == first.stdout.strip()
+    assert note["catalog"] == first.stdout.strip()
     for words in ("of 20,000,000 steps", "of 120,000,000 steps", "of 5,000,000 steps", "of 50,000 steps", "of 16 parts",
                   "short: FAIL, by Token.not_short", "T1.c0 : "):
         assert words in first.stderr, (words, first.stderr)
@@ -178,7 +213,7 @@ def author(work, home):
     assert not any(word in again.stderr for word in ("Compiling", "Reading", "Checking", "Writing")), again.stderr
     assert "counted: PASS, by Token.counted" in again.stderr
     # A rule is printed once. Another one with its name is printed again.
-    assert "T1.c0" not in again.stderr and "fun (" not in again.stderr and f"short {note['rules']['properties']['short']}" in again.stderr
+    assert "T1.c0" not in again.stderr and "fun (" not in again.stderr and f"short {note['properties']['short']}" in again.stderr
     assert (project.folder / "Ethotype/.gitignore").read_text() == "*\n"
     # What a wallet says with these blocks.
     for args, answer, status in [
@@ -190,17 +225,75 @@ def author(work, home):
     # Another proof is compiled alone, and another rule changes nothing for the others.
     project.write({"Values.lean": AUTHOR["Values.lean"].replace("7 ≤ most", "6 < most") + "  exact Iff.rfl\n"})
     changed = project.run("build")
-    assert changed.stdout == first.stdout and "Compiling Values.lean" in changed.stderr
+    # The catalog names the index with the new proof.
+    assert changed.stdout != first.stdout and "Compiling Values.lean" in changed.stderr
+    assert project.note()["properties"] == note["properties"]
     assert "Compiling Token.lean" not in changed.stderr and "Compiling rules" not in changed.stderr
     new = {(proof["contract"], proof["rule"]): proof["proof"] for proof in project.note()["proofs"]}
     assert {key for key in new if new[key] != proofs[key]["proof"]} == {("token", "bounded"), ("token", "limited")}
-    return note
+    return project
+
+
+def published(work, project):
+    """What `publish` sends is the last build, and it is all that a wallet needs."""
+    note, folder = project.note(), work / "published"
+    said, sent = project.publish(folder, "--expect", note["catalog"], "--domain", "example.org")
+    assert said.stdout == note["catalog"] + "\n" and note["catalog"] in said.stderr and note["index"] in said.stderr
+    assert "Publishing the model, 6 rules, 2 libraries, 7 proofs, the index and the catalog" in said.stderr, said.stderr
+    assert "Compiling" not in said.stderr and "From others" not in said.stderr
+    # Each block once, after everything that it links.
+    assert len(set(sent)) == len(sent) and sent[-2:] == [note["index"], note["catalog"]]
+    assert set(note["properties"].values()) | {proof["proof"] for proof in note["proofs"]} < set(sent)
+    # Lists of links are the only blocks that name others. A CID in one of them is 36 bytes after a tag.
+    from base64 import b32encode
+    for at, key in enumerate(sent):
+        raw = (folder / key).read_bytes()
+        links = raw.split(b"\xd8\x2a\x58\x25\x00")[1:] if key.startswith("bafyrei") else []
+        for link in links:
+            assert "b" + b32encode(link[:36]).decode().lower().rstrip("=") in sent[:at], (key, link[:36])
+    # A wallet that has never heard of any of this gets the catalog, and it leads to the proofs.
+    (work / "wallet").mkdir()
+    wallet = Project(work / "wallet/folder", {"token.hex": AUTHOR["token.hex"], "empty.hex": AUTHOR["empty.hex"]},
+                     work / "wallet/home", ETHOTYPE_BLOCKS=str(folder), **NOWHERE)
+    for args, answer, status in [
+            (("counted", "token.hex"), "PASS", 0), (("fits", "token.hex"), "PASS", 0), (("short", "token.hex"), "FAIL", 1),
+            (("short", "empty.hex"), "PASS", 0), (("counted", "empty.hex"), "UNKNOWN", 2),
+            (("bounded", "token.hex", "--input", "most=7"), "PASS", 0), (("bounded", "token.hex", "--input", "most=6"), "FAIL", 1)]:
+        found = wallet.run("check", f"{note['catalog']}/{args[0]}", *args[1:], status=status)
+        assert found.stdout.startswith(answer), (args, answer, found)
+    # Whatever has changed since the build is not published.
+    before = project.publish(folder)
+    for name, text, reason in [
+            ("Token.lean", AUTHOR["Token.lean"] + "\n", "The proofs in Token.lean about token have not passed since the last change"),
+            ("token.hex", "6001ff", "about token have not passed since the last change"),
+            ("kit/Facts.lean", AUTHOR["kit/Facts.lean"] + "\n", "The library has not passed since the last change"),
+            ("rules/Short.lean", AUTHOR["rules/Short.lean"] + "\n", "Project changed. Run ethotype build again"),
+            ("ethotype.toml", AUTHOR["ethotype.toml"].replace("[contracts.empty]", "[contracts.other]"), "about other have not passed")]:
+        project.write({name: text})
+        said, sent = project.publish(folder, status=2)
+        assert reason in said.stderr and not sent, (name, said, sent)
+        project.write({name: AUTHOR[name]})
+    assert project.publish(folder)[1] == before[1]
+    # `prove` checks one file, and the others are as they were.
+    project.write({"Token.lean": AUTHOR["Token.lean"] + "\n-- the same proofs\n"})
+    assert project.publish(folder, status=2)
+    project.run("prove", "short", "token")
+    assert project.publish(folder)[1] == before[1]
+    # A proof with a mistake is not published, and the others are not sent without it.
+    project.write({"Token.lean": AUTHOR["Token.lean"] + "\ntheorem Token.more : Short Token.code := sorry\n"})
+    project.refused("Token has several theorems about Short")
+    said, sent = project.publish(folder, status=2)
+    assert "The proofs in Token.lean about token have not passed" in said.stderr and not sent, said
+    project.write({"Token.lean": AUTHOR["Token.lean"]})
+    project.run("build")
+    assert project.publish(folder)[1] == before[1]
+    return folder
 
 
 def stranger(work, blocks, note):
     """A published rule has a name in Lean, also one that brings a type. The library of its author helps as well."""
-    rules = note["rules"]["properties"]
-    model, library = layers(blocks, rules["counted"], note)
+    rules = note["properties"]
+    model, library = note["model"], note["library"]
     files = {
         "ethotype.toml": f"""
 model = "{model}"
@@ -246,7 +339,7 @@ theorem Mine.short : Short Mine.code := by unfold Short; decide +kernel
 
 def newcomer(work, blocks, note):
     """The shortest way: an empty folder, the CID of somebody's rule and a contract. `ethotype prove` writes the rest."""
-    rules = note["rules"]["properties"]
+    rules = note["properties"]
     project = Project(work / "newcomer", {"Small.hex": "6001ff", "Large.hex": "00" * 9}, work / "other-home",
                       ETHOTYPE_BLOCKS=str(blocks), **NOWHERE)
     label = f"rule-{rules['short'][-8:]}"
@@ -268,28 +361,60 @@ def newcomer(work, blocks, note):
         assert project.run("check", bounded, "Small.hex", "--input", f"most={most}", status=status).stdout.startswith(verdict)
     # Lean cannot compute this one alone. The author sees what is missing, and the file stays as it was.
     said = project.refused("This proof is not enough. Edit Small", command=("prove", rules["counted"], "Small.hex"))
-    assert "Decidable" in said and f'model = "{layers(blocks, rules["counted"], note)[0]}"' in (
-        project.folder / "ethotype.toml").read_text()
+    assert "Decidable" in said and f'model = "{note["model"]}"' in (project.folder / "ethotype.toml").read_text()
     # A rule about two contracts has no first theorem.
     project.refused("speaks about 2 contracts", command=("prove", rules["paired"], "Small.hex"))
     # Every proof is there after all that.
     assert len(project.note()["proofs"]) == 3
-    # The block of a proof for somebody else.
-    project.run("prove", rules["short"], "small", "--out", "small.pcc")
-    assert (project.folder / "small.pcc").read_bytes()
-    project.refused("Refusing to overwrite small.pcc", command=("prove", rules["short"], "small", "--out", "small.pcc"))
 
 
-def layers(blocks, rule, note):
-    """The model that a rule links, and the library on it that a proof names or that lies below it. Each list of links
-    has the CID of what it rests on in a fixed place."""
-    from base64 import b32encode
-    text = lambda link: "b" + b32encode(link).decode().lower().rstrip("=")  # noqa: E731
-    model = text((blocks / rule).read_bytes()[12:48])
-    lists = {path.name: path.read_bytes() for path in blocks.iterdir() if path.name.startswith("bafyrei")}
-    on_model = [name for name, raw in lists.items() if raw[1:6] == b"\x64base" and text(raw[11:47]) == model]
-    assert len(on_model) == 1, on_model
-    return model, on_model[0]
+def prover(work, blocks, note):
+    """`init` with a published rule. Its catalog leads to the library that the proofs of its author share."""
+    project = Project(work / "prover", {}, work / "prover-home", ETHOTYPE_BLOCKS=str(blocks), **NOWHERE)
+    rule = f"{note['catalog']}/counted"
+    said = project.run("init", rule)
+    assert "with the rule counted and the library that other proofs use" in said.stdout, said
+    assert (project.folder / "ethotype.toml").read_text() == (
+        f'model = "{note["model"]}"\nlibrary = "{note["library"]}"\n\n[properties]\ncounted = "{note["properties"]["counted"]}"\n')
+    project.refused("This directory has an ethotype.toml", command=("init", rule))
+    # From here on nothing is fetched. Lean cannot compute this rule, and the library has the lemma for it.
+    del project.env["ETHOTYPE_BLOCKS"]
+    project.write({"small.hex": "6001ff"})
+    assert "Decidable" in project.refused("This proof is not enough. Edit SmallCounted.lean", command=("prove", "counted", "small.hex"))
+    project.write({"SmallCounted.lean": """
+import Library
+import Ethotype.Counted
+import Ethotype.Small
+-- Lean knows from the text alone which functions are the fields of a structure.
+example (n : Nat) (h : ({ start := n, size := 2 } : Words.Part).start = 1) : n = 1 := by simp at h; exact h
+theorem Small.counted : Counted Small.code :=
+  ⟨by decide +kernel, Words.all_start _, Words.le_of _ _ (by decide +kernel)⟩
+"""})
+    assert project.run("prove", "counted", "small.hex").stdout.startswith("CHECKED Small.counted ")
+    # The proof goes out with all that it rests on, and a wallet finds it by the catalog of the prover.
+    folder = work / "proved"
+    said, sent = project.publish(folder)
+    assert f"From others, by CID, and sent along: the model {note['model']}, the library {note['library']}, the rule counted " in said.stderr
+    wallet = Project(work / "prover-wallet", {"small.hex": "6001ff"}, work / "prover-wallet-home", ETHOTYPE_BLOCKS=str(folder), **NOWHERE)
+    assert wallet.run("check", f"{said.stdout.strip()}/counted", "small.hex").stdout.startswith("PASS")
+    # A reader of the author's catalog needs the index of the prover.
+    wallet.env["ETHOTYPE_INDEXES"] = project.note()["index"]
+    shutil.copy2(blocks / note["catalog"], folder)
+    assert wallet.run("check", rule, "small.hex").stdout.startswith("PASS")
+    # Without a proof there is no library to find, and the project is there nevertheless.
+    alone = work / "alone"
+    shutil.copytree(blocks, alone)
+    for name in {note["index"], *(proof["proof"] for proof in note["proofs"])}:
+        (alone / name).unlink()
+    project = Project(work / "prover-alone", {}, work / "prover-alone-home", ETHOTYPE_BLOCKS=str(alone), **NOWHERE)
+    project.run("init", rule)
+    assert "library" not in (project.folder / "ethotype.toml").read_text()
+    # The catalog of a project lists its published rules too. So a build finds out whether they are rules.
+    table = b"pcc-rule-v1\nc Nat\n"
+    for key, block in ((cid(table), table), (cid(model_block(), DAG), model_block()), (cid(property_block(table), DAG), property_block(table))):
+        (alone / key).write_bytes(block)
+    project.write({"ethotype.toml": f'[properties]\nnumber = "{cid(property_block(table), DAG)}"\n'})
+    project.refused("The published rule number: ")
 
 
 def tampered(project, found, library):
@@ -325,7 +450,7 @@ def lake(work, home, note):
     project.refused("Lake could not build Empty Empty2", "It said why above", 'globs = ["Ethotype.+"]')
     project.write({"lakefile.toml": config + '[[lean_lib]]\nname = "Ethotype"\nglobs = ["Ethotype.+"]\n'})
     project.run("build")
-    assert project.note() == dict(note, rules=dict(note["rules"], sources=project.note()["rules"]["sources"]))
+    assert {**project.note(), "sources": note["sources"]} == note
     assert (project.folder / ".lake/build/lib/lean/rules/Short.olean").is_file()
 
 
@@ -445,16 +570,19 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ethotype-project-") as folder:
         work = Path(folder)
         home = work / "home"
-        note = author(work, home)
-        blocks = work / "published"
-        shutil.copytree(work / "author/.ethotype/blocks", blocks)
+        project = author(work, home)
+        note = project.note()
+        # Everything below is about the last version of the project.
+        AUTHOR["Values.lean"] = (project.folder / "Values.lean").read_text()
+        blocks = published(work, project)
         with ThreadPoolExecutor(2) as pool:
             jobs = [pool.submit(stranger, work, blocks, note), pool.submit(newcomer, work, blocks, note),
+                    pool.submit(prover, work, blocks, note),
                     pool.submit(mistakes, work, home), pool.submit(unasked, work, home),
                     pool.submit(meaning, work, home), pool.submit(lake, work, home, note)]
             for job in jobs:
                 job.result()
-    print("A project, a stranger's proofs of its rules, Lake, and what each of them can get wrong")
+    print("A project, what it publishes, a stranger's proofs of its rules, Lake, and what each of them can get wrong")
 
 
 main()

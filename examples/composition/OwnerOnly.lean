@@ -1,11 +1,11 @@
 -- `width` bytes from place `pc` on, as one number, the first byte first.
-def ByteArray.read (code : ByteArray) (pc width : Nat) : Nat :=
+private def ByteArray.read (code : ByteArray) (pc width : Nat) : Nat :=
   ((code.data.toList.drop pc).take width).foldl (fun number byte => number * 256 + byte.toNat) 0
 
 -- Decode the exact empty-calldata proxy. Four PUSH0s supply the input and
 -- output offsets and lengths. PUSH1 k, SLOAD, GAS, DELEGATECALL, STOP
 -- executes the code at storage[k] with this account's storage and caller.
-def delegateSlot (proxy : ByteArray) : Option Nat :=
+private def delegateSlot (proxy : ByteArray) : Option Nat :=
   if proxy.size = 10 ∧ proxy.read 0 5 = 0x5f5f5f5f60 ∧ proxy.read 6 4 = 0x545af400 then
     some (proxy.read 5 1)
   else none
@@ -14,7 +14,7 @@ def delegateSlot (proxy : ByteArray) : Option Nat :=
 -- blocks are STOP and a CALL with empty data, all available gas, and value
 -- SELFBALANCE. Ignore call success and later execution by the recipient.
 -- Unsupported paths return none, distinct from a modeled zero payment.
-def payment (code : ByteArray) (owner caller balance : Nat) : Option Nat :=
+private def payment (code : ByteArray) (owner caller balance : Nat) : Option Nat :=
   let send (pc : Nat) :=
     -- PUSH0 × 4, SELFBALANCE, CALLER, GAS, CALL, STOP
     if code.size = pc + 9 ∧ code.read pc 9 = 0x5f5f5f5f47335af100 then some balance else none

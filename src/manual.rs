@@ -65,7 +65,7 @@ ethotype \- verify security properties of smart contract bytecode
     page.raw(
         r"Run ethotype list DOMAIN to read the rules that a domain publishes, or ethotype help tutorial for a complete local proof.
 Run ethotype help COMMAND or ethotype COMMAND \-\-help for any command below.
-Use ethotype help publish proof for a nested command.
+Use ethotype help publish catalog for a nested command.
 .SH CONCEPTS",
     );
     page.paragraph(
@@ -198,8 +198,8 @@ For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. etho
     );
     page.paragraph(
         "ETHOTYPE_PUBLISH_INDEX",
-        "Optional secondary IPNS name from ethotype init --index. Each proof \
-         updates this collection. Without it, publish proof creates a one-entry snapshot. \
+        "Optional secondary IPNS name from ethotype init --index. ethotype publish adds the proofs of the project \
+         to this collection. Without it, they are only in the index that the published catalog names. \
          The node's own IPNS name and mutable files stay untouched.",
     );
     page.paragraph(
@@ -278,23 +278,16 @@ ethotype show right-to-exit",
     );
     page.raw(
         ".SS Publish the tutorial project
-This makes the rules and proof available on the configured IPFS network. Review the files first. With your node running and IPFS_PATH set, create one index for this publisher.",
+This makes the rules and proofs available on the configured IPFS network. Review the files first. Start your node and set IPFS_PATH.",
     );
     page.literal(
-        r#"index=$(ethotype init --index)
-echo "$index"
-export ETHOTYPE_PUBLISH_INDEX="$index"
+        r#"ethotype build
 catalog=$(ethotype publish --domain example.org)
-echo "$catalog"
-ethotype publish proof size-limit runtime.hex --lean Proof.lean"#,
+ethotype check "$catalog/size-limit" stop.hex"#,
     );
     page.raw(
         ".PP
-Replace example.org with a domain you control. Install the printed DNS or ENS record separately. Give readers the index name and catalog CID.",
-    );
-    page.literal(
-        r#"export ETHOTYPE_INDEXES="$index"
-ethotype check "$catalog/size-limit" runtime.hex"#,
+Replace example.org with a domain you control. Install the printed DNS or ENS record separately. The catalog names the index of your proofs, so readers need nothing but the domain or the catalog CID.",
     );
     page.raw(".SH SEE ALSO\n.BR man (1)");
     page.0

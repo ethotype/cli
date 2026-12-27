@@ -20,7 +20,7 @@ use crate::{
     project::{self, Choice, Terms},
     property_dag, proving,
     resolver::{self, Observed, Proof},
-    sys, toolchain,
+    shared, sys, toolchain,
     verifier::{Evidence, UNCOVERED, Verdict, status},
     world::{Real, World},
 };
@@ -60,18 +60,6 @@ fn publish(world: &dyn World, label: &str, data: &[u8]) -> Result<String> {
     let key = world.put(data, Codec::Raw)?;
     world.progress(&format!("{label} {key} ({} bytes)", data.len()));
     Ok(key)
-}
-
-fn publish_proof(world: &dyn World, prop: &str, args: &Args, using: &[(usize, String)]) -> Result<String> {
-    let (runtime, source) = (path(args.need("RUNTIME")?), path(args.need("--lean")?));
-    let (code, block) = proving::compile_proof(&world.rule(prop)?, &runtime, &source, using)?;
-    let proof = publish(world, "proof", &block)?;
-    let index = ipfs::announce(prop, &hex(&sha256(&code)), &proof)?;
-    world.progress(&format!(
-        "Proof index snapshot · export ETHOTYPE_INDEXES={index}\n\
-         To give it to every reader of your catalog, set indexes = [\"{index}\"] above [properties]."
-    ));
-    Ok(proof)
 }
 
 /// The value of --proof, a CID or a file. The file is read before anything else happens.
@@ -671,12 +659,42 @@ fn publish_rules(world: &dyn World, rules: &BTreeMap<String, Rule>) -> Result {
     Ok(())
 }
 
+/// Send all blocks of the last build. Nothing is compiled, and everything is there and checked before the first one goes.
+fn publish_project(world: &dyn World, domain: Option<&str>, expected: Option<&str>) -> Result<String> {
+    if let Some(domain) = domain {
+        domains::name(domain)?;
+    }
+    need!(
+        world.authored()?,
+        "No rule and no proof of your own here. To publish a list of published rules, use ethotype publish catalog"
+    );
+    let parcel = world.parcel()?;
+    need!(expected.is_none_or(|expected| parcel.catalog == expected), "Catalog differs from the reviewed build");
+    if !parcel.foreign.is_empty() {
+        world.progress(&format!("From others, by CID, and sent along: {}.", parcel.foreign.join(", ")));
+    }
+    world.progress(&format!("Publishing {}, {} blocks…", parcel.summary, parcel.blocks.len()));
+    for key in &parcel.blocks {
+        let codec = if valid(key, Codec::Dag) { Codec::Dag } else { Codec::Raw };
+        world.put(&world.get(key, limits::BLOCK)?, codec)?;
+    }
+    if let Some(index) = &parcel.index {
+        world.progress(&format!("Index of the proofs {index}"));
+        if let Some(name) = world.announce(&parcel.proofs)? {
+            world.progress(&format!("Added them to the index {name} as well."));
+        }
+    }
+    if let Some(domain) = domain {
+        world.progress(&domains::record(domain, &parcel.catalog)?);
+    }
+    Ok(parcel.catalog)
+}
+
 fn publish_catalog(
     world: &dyn World,
     source: &Catalog,
     rules: &BTreeMap<String, Rule>,
     domain: Option<&str>,
-    expected: Option<&str>,
 ) -> Result<String> {
     if let Some(domain) = domain {
         domains::name(domain)?;
@@ -684,7 +702,6 @@ fn publish_catalog(
     let raw = source.raw();
     let keys: BTreeSet<_> = source.entries.values().collect();
     need!(keys.into_iter().eq(rules.keys()), "Missing or unexpected catalog entries");
-    need!(expected.is_none_or(|expected| cid(&raw, Codec::Raw) == expected), "Catalog differs from the reviewed build");
     publish_rules(world, rules)?;
     let key = publish(world, "catalog", &raw)?;
     if let Some(domain) = domain {
@@ -871,28 +888,13 @@ fn check_command(world: &dyn World, args: &Args) -> Result<i32> {
 /// ethotype publish and its nested commands
 fn publish_command(world: &dyn World, args: &Args) -> Result {
     let kind = args.command.name.strip_prefix("publish ");
-    if kind == Some("property") {
-        validate_name(args.need("NAME")?)?;
-    }
     if !args.outer.is_empty() {
         return Err(commands::find("publish")
             .error("Use project flags with bare publish, or put --domain after publish catalog or publish notices."));
     }
     world.publisher()?;
     let key = match kind {
-        None => {
-            let mut terms = world.terms(false)?;
-            let source = world.described(&terms)?;
-            let rules = source.entries.iter().filter_map(|(name, key)| Some((key.clone(), terms.remove(name)?)));
-            publish_catalog(world, &source, &rules.collect(), args.get("--domain"), args.get("--expect"))?
-        }
-        Some("property") => {
-            let rule = world.terms(false)?.remove(args.need("NAME")?);
-            let rule = rule.ok_or_else(|| invalid!("Expected a built property name from ethotype list"))?;
-            let key = identity::property_id(&rule)?;
-            publish_rules(world, &BTreeMap::from([(key.clone(), rule)]))?;
-            key
-        }
+        None => publish_project(world, args.get("--domain"), args.get("--expect"))?,
         Some("notices") => {
             let domain = args.get("--domain");
             if let Some(domain) = domain {
@@ -911,25 +913,14 @@ fn publish_command(world: &dyn World, args: &Args) -> Result {
             }
             key
         }
-        Some("catalog") => {
+        Some(_) => {
             let file = path(args.get("FILE").unwrap_or(catalog::FILE));
             let source = catalog::described(&world.folder().join(file))?;
             let mut rules = BTreeMap::new();
             for key in source.entries.values().collect::<BTreeSet<_>>() {
                 rules.insert(key.clone(), world.rule(key)?);
             }
-            publish_catalog(world, &source, &rules, args.get("--domain"), None)?
-        }
-        Some(_) => {
-            let (prop, _) = resolve(world, args.need("PROPERTY")?, false)?;
-            let mut using = vec![];
-            for spec in args.all("--using") {
-                let wrong = || invalid!("Expected INDEX:PROPERTY, with index 0–8");
-                let (index, reference) = spec.split_once(':').filter(|(_, name)| !name.is_empty()).ok_or_else(wrong)?;
-                let index = (0..=8).find(|known: &usize| known.to_string() == index).ok_or_else(wrong)?;
-                using.push((index, resolve(world, reference, false)?.0));
-            }
-            publish_proof(world, &prop, args, &using)?
+            publish_catalog(world, &source, &rules, args.get("--domain"))?
         }
     };
     world.print(&key)
@@ -940,7 +931,20 @@ fn main(world: &dyn World, args: &Args) -> Result<i32> {
     match args.command.name {
         "setup" => toolchain::setup()?,
         "init" if args.has("--index") => world.print(&ipfs::init_index()?)?,
-        "init" => project::init()?,
+        "init" => match args.get("RULE") {
+            None => project::init()?,
+            Some(reference) => {
+                need!(
+                    !sys::present(&file),
+                    "This directory has an ethotype.toml. ethotype prove {reference} RUNTIME.hex adds the rule to it"
+                );
+                let choice = choice(world, reference)?;
+                let Choice::Published { rule, .. } = &choice else { return Err(invalid!("Expected a published rule")) };
+                world.progress("Looking for the library that proofs of this rule use…");
+                let library = shared::library(world, rule)?;
+                world.print(&harmless(&project::adopt(&choice, library.as_ref())?))?;
+            }
+        },
         "build" => {
             need!(file.is_file(), "No ethotype.toml here. Run ethotype init in a new directory or enter your project.");
             world.require()?;
@@ -1041,7 +1045,9 @@ mod tests {
     use crate::{
         catalog::Note,
         composition::{Claim, Header},
+        ipfs::Listed,
         models::deflate,
+        project::Parcel,
         verifier::Verdict::{Fail, Pass, Uncovered, Unknown},
         world::fake::Fake,
     };
@@ -1673,7 +1679,7 @@ mod tests {
             &["evaluate", &code, &code, "--expect", &raw, "--input", "a=1", "--input", "a=1"],
             &["update", "example.org/rule"],
             &["update", "example.org/rule", "--expect", "bad"],
-            &["publish", "--domain", DOMAIN, "property", "rule"],
+            &["publish", "--domain", DOMAIN, "catalog", "rule"],
         ] {
             let (status, out, err) = run(&world, args);
             assert_eq!((status, &out[..]), (64, ""), "{args:?}");
@@ -1855,50 +1861,81 @@ mod tests {
         assert_eq!(reads, [2, 2 + 2, 1 + 3]);
     }
 
-    #[test]
-    fn publishing_checks_everything_first() {
+    /// A world with a build of these rules and a proof.
+    fn built(rules: &[(&str, Rule)]) -> (Fake, Parcel) {
         let mut world = Fake::new();
-        let (a, b) = (key(&term()), key(&other()));
-        world.terms = Some(Terms::from([("a".into(), term()), ("b".into(), other())]));
-        let source = catalog(&[("a", &a), ("b", &b)]);
-        let (status, out, _) = run(&world, &["publish"]);
-        assert_eq!((status, out), (0, cid(&source.raw(), Codec::Raw) + "\n"));
+        world.terms = Some(rules.iter().map(|(label, rule)| (label.to_string(), rule.clone())).collect());
+        let mut blocks: Vec<String> = rules.iter().map(|(_, rule)| world.publish(rule)).collect();
+        let (proof, index) = (world.block(b"proof", Codec::Raw), world.block(b"index", Codec::Dag));
+        let entries = rules.iter().map(|(label, rule)| (label.to_string(), key(rule))).collect();
+        let raw = Catalog::new(entries, BTreeMap::new(), vec![index.clone()]).unwrap().raw();
+        let catalog = world.block(&raw, Codec::Raw);
+        blocks.extend([proof.clone(), index.clone(), catalog.clone()]);
+        let proofs = vec![Listed { property: blocks[0].clone(), digest: "00".repeat(32), proof }];
+        let summary = "2 rules and the catalog".into();
+        let parcel = Parcel { blocks, catalog, index: Some(index), proofs, summary, foreign: vec![] };
+        world.parcel = Some(parcel.clone());
+        (world, parcel)
+    }
+
+    #[test]
+    fn a_project_goes_out_as_it_was_built() {
+        let (mut world, parcel) = built(&[("a", term()), ("b", other())]);
+        world.calls.take();
+        let (status, out, err) = run(&world, &["publish"]);
+        assert_eq!((status, out), (0, parcel.catalog.clone() + "\n"));
+        assert_eq!(
+            err.lines().collect::<Vec<_>>(),
+            [
+                "Publishing 2 rules and the catalog, 5 blocks…",
+                &format!("Index of the proofs {}", parcel.index.clone().unwrap()),
+            ]
+        );
+        // Every block in this order, the catalog last. Lean has nothing to do.
         let calls = world.calls.take();
-        let first_put = calls.iter().position(|call| call.starts_with("put")).unwrap();
-        assert!(calls[first_put..].iter().all(|call| call.starts_with("put")), "{calls:?}");
-        assert_eq!(calls[..first_put].iter().filter(|call| call.starts_with("inspect")).count(), 2);
-        // The model once, two blocks for each rule and the catalog.
-        assert_eq!(calls.len() - first_put, 1 + 4 + 1);
-        for expected in [&a, &b, &cid(&term(), Codec::Raw), &identity::model_cid(term().model())] {
-            assert!(calls.contains(&format!("put {expected}")), "{expected}");
-        }
+        assert_eq!(calls[0], "publisher");
+        let sent: Vec<_> = calls.iter().filter_map(|call| call.strip_prefix("put ")).collect();
+        assert_eq!(sent, parcel.blocks);
+        assert!(!calls.iter().any(|call| call.starts_with("inspect") || call == "require"), "{calls:?}");
+        assert_eq!(calls.last().unwrap(), "announce 1");
+        // The user's own index, and what somebody else has made.
+        world.name = Some("k51own".into());
+        world.parcel.as_mut().unwrap().foreign = vec!["the model bafy".into(), "the rule x bafy".into()];
+        let err = run(&world, &["publish", "--expect", &parcel.catalog]).2;
+        assert!(err.contains("Added them to the index k51own as well."), "{err}");
+        assert!(err.starts_with("From others, by CID, and sent along: the model bafy, the rule x bafy.\n"), "{err}");
+        world.calls.take();
+
         let (status, _, err) = run(&world, &["publish", "--expect", &cid(b"x", Codec::Raw)]);
         assert_eq!((status, &err[..]), (2, "ERROR Catalog differs from the reviewed build\n"));
-        assert_eq!(world.called("put"), 0);
-
-        // A rule that is not the one in the catalog.
-        let rules = BTreeMap::from([(a.clone(), term()), (b, term())]);
-        let err = publish_catalog(&world, &source, &rules, None, None).unwrap_err();
-        assert_eq!(err.text, "Rule differs from catalog");
-        let rules = BTreeMap::from([(a, term())]);
-        assert!(publish_catalog(&world, &source, &rules, None, None).is_err());
+        world.parcel = None;
+        assert_eq!(run(&world, &["publish"]).2, "ERROR Run ethotype build again\n");
+        world.terms = None;
+        assert!(run(&world, &["publish"]).2.contains("use ethotype publish catalog"));
         assert_eq!(world.called("put"), 0);
     }
 
     #[test]
-    fn publish_one_rule_or_a_file() {
-        let (mut world, ..) = project();
-        assert_eq!(run(&world, &["publish", "property", "rule"]).1, key(&term()) + "\n");
-        let (status, _, err) = run(&world, &["publish", "property", "absent"]);
-        assert_eq!((status, &err[..]), (2, "ERROR Expected a built property name from ethotype list\n"));
-        world.terms = None;
-        let source = catalog(&[("rule", &key(&term()))]);
-        world.file("ethotype.toml", format!("[properties]\nrule = \"{}\"\n", key(&term())));
+    fn a_catalog_of_published_rules() {
+        let world = Fake::new();
+        let (a, b) = (world.publish(&term()), world.publish(&other()));
+        let source = catalog(&[("a", &a), ("b", &b)]);
+        world.file("ethotype.toml", format!("[properties]\na = \"{a}\"\nb = \"{b}\"\n"));
         for args in [&["publish", "catalog"][..], &["publish", "catalog", "ethotype.toml"]] {
+            world.calls.take();
             assert_eq!(run(&world, args), (0, cid(&source.raw(), Codec::Raw) + "\n", world_label(&source)));
+            let calls = world.calls.take();
+            let first = calls.iter().position(|call| call.starts_with("put")).unwrap();
+            assert!(calls[first..].iter().all(|call| call.starts_with("put")), "{calls:?}");
+            assert_eq!(calls[..first].iter().filter(|call| call.starts_with("inspect")).count(), 2);
+            // The model once, two blocks for each rule and the catalog.
+            assert_eq!(calls.len() - first, 1 + 4 + 1);
         }
-        let args = ["publish", "proof", &key(&term()), "x", "--lean", "y", "--using", "9:rule"];
-        assert_eq!(run(&world, &args).2, "ERROR Expected INDEX:PROPERTY, with index 0–8\n");
+        // A rule that is not the one in the catalog.
+        let rules = BTreeMap::from([(a.clone(), term()), (b, term())]);
+        assert_eq!(publish_catalog(&world, &source, &rules, None).unwrap_err().text, "Rule differs from catalog");
+        assert!(publish_catalog(&world, &source, &BTreeMap::from([(a, term())]), None).is_err());
+        assert_eq!(world.called("put"), 0);
     }
 
     fn world_label(source: &Catalog) -> String {
@@ -1907,8 +1944,7 @@ mod tests {
 
     #[test]
     fn a_domain_gets_its_record() {
-        let mut world = Fake::new();
-        world.terms = Some(Terms::from([("a".into(), term())]));
+        let (world, _) = built(&[("a", term())]);
         let (status, out, err) = run(&world, &["publish", "--domain", DOMAIN]);
         assert_eq!(status, 0);
         assert!(err.contains(DOMAIN) && err.contains(out.trim()), "{err}");

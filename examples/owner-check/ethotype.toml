@@ -1,2 +1,6 @@
 [properties]
 owner-check = { file = "OwnerCheck.lean", inputs = ["storage:0", "wallet:owner"] }
+
+[contracts.immediate-exit]
+code = "immediate-exit.hex"
+proofs = ["Proof.lean"]

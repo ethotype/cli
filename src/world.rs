@@ -5,11 +5,12 @@ use crate::{
     domains,
     error::Result,
     ethereum::{self, Snapshot, Target},
-    ipfs, lean, library,
+    ipfs::{self, Listed},
+    lean, library,
     models::Rule,
     notices::{self, Answer, Source},
     predicate,
-    project::{self, Terms},
+    project::{self, Parcel, Terms},
     property_dag, proving, sys, toolchain,
     uint::U256,
     verifier::{self, Evidence, Verdict},
@@ -58,6 +59,16 @@ pub trait World {
         ipfs::put(data, codec)
     }
 
+    /// What publish sends for the project in this directory.
+    fn parcel(&self) -> Result<Parcel> {
+        project::parcel()
+    }
+
+    /// Add proofs to the user's own index, if there is one. Returns its name.
+    fn announce(&self, proofs: &[Listed]) -> Result<Option<String>> {
+        ipfs::announce(proofs)
+    }
+
     /// Fetch a rule by its property CID.
     fn rule(&self, key: &str) -> Result<Rule> {
         property_dag::read(&|key, limit| self.get(key, limit), key)
@@ -73,6 +84,11 @@ pub trait World {
     fn sources(&self) -> Result<Vec<String>> {
         let (named, known) = library::indexes();
         ipfs::sources(&named, &known)
+    }
+
+    /// All that one of these indexes lists.
+    fn index(&self, source: &str) -> Result<Vec<(String, String)>> {
+        ipfs::listing(source)
     }
 
     /// Whether discover has an index to ask.
@@ -211,6 +227,10 @@ pub mod fake {
         /// Whether stdout is a terminal.
         pub people: bool,
         pub terms: Option<Terms>,
+        /// What the last build has made, if all of it passed.
+        pub parcel: Option<Parcel>,
+        /// The name of the user's own index.
+        pub name: Option<String>,
         /// Catalog CIDs by domain.
         pub domains: BTreeMap<String, String>,
         pub blocks: RefCell<BTreeMap<String, Vec<u8>>>,
@@ -373,6 +393,15 @@ pub mod fake {
             Ok(())
         }
 
+        fn parcel(&self) -> Result<Parcel> {
+            self.parcel.clone().ok_or_else(|| invalid!("Run ethotype build again"))
+        }
+
+        fn announce(&self, proofs: &[Listed]) -> Result<Option<String>> {
+            self.call(format!("announce {}", proofs.len()));
+            Ok(self.name.clone())
+        }
+
         fn put(&self, data: &[u8], codec: Codec) -> Result<String> {
             let key = self.block(data, codec);
             self.call(format!("put {key}"));
@@ -406,6 +435,10 @@ pub mod fake {
         fn sources(&self) -> Result<Vec<String>> {
             let (named, remembered) = library::indexes();
             ipfs::indexes(self.chosen.clone(), &named, &remembered)
+        }
+
+        fn index(&self, source: &str) -> Result<Vec<(String, String)>> {
+            crate::gateway::entries(&self.get(source, crate::limits::BLOCK)?)
         }
 
         fn indexed(&self) -> Result<bool> {

@@ -8,3 +8,7 @@ inputs = [
     "storage:72063964757917922197008548494541479308553304933249625244147077224800302258977", # signers[0].key
     "wallet:bootloader", "wallet:verifier", "wallet:signer",
 ]
+
+[contracts.proxy]
+code = "proxy.hex"
+proofs = ["Proof.lean"]

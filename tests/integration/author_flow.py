@@ -1,10 +1,9 @@
 """Publish a new Lean property, prove it and reject replay against another rule."""
 import json
-import os
 from pathlib import Path
 
 from chain import rpc
-from flow import PUBLISHER, expect_proof, cli, received, runtime_digest, scenario, size
+from flow import Project, expect_proof, cli, received, runtime_digest, scenario, size
 from formats import DAG, cid, model_block, valid
 from local import announce, discover
 
@@ -16,31 +15,19 @@ def run_flow():
         runtime = lab.build / "ImmediateExit.hex"
         digest = runtime_digest(runtime)
 
-        # Keep the author's working tree independent of every IPFS repository.
-        project = lab.work / "project"
-        project.mkdir()
-        lab.community["HOME"] = str(project)
-        offline = dict(lab.community, PATH=str(lab.work) + os.pathsep + lab.community["PATH"])
-        del offline["IPFS_PATH"]
-        guard = lab.work / "ipfs"
-        guard.write_text('#!/bin/sh\ntouch "$HOME/ipfs-called"\nexit 99\n')
-        guard.chmod(0o700)
-        cli(offline, PUBLISHER, "init")
-        config = project / "ethotype.toml"
+        # The author works offline until publish.
+        author = Project(lab.community)
+        author.run("init", IPFS_PATH="/nonexistent")
+        config = author.folder / "ethotype.toml"
         assert config.is_file()
         config.write_text('[properties]\nsmall = "Small.lean"\n')
 
         def publish(bound):
-            (project / "Small.lean").write_text(
-                f"def Small (code : ByteArray) : Prop := code.size < {bound}\n")
-            reviewed = cli(offline, PUBLISHER, "build")
-            local = json.loads(cli(offline, PUBLISHER, "list", "--json"))
-            assert not (project / "ipfs-called").exists()
-            key = cli(lab.community, PUBLISHER, "publish", "--expect", reviewed, "--domain", "example.org")
-            assert key == reviewed
+            author.write(Small=f"def Small (code : ByteArray) : Prop := code.size < {bound}\n")
+            key = author.publish("--domain", "example.org")
             assert valid(key)
             entries = json.loads(lab.wallet("list", key, "--json"))
-            assert entries == local
+            assert entries == json.loads(author.run("list", "--json", IPFS_PATH="/nonexistent"))
             assert set(entries) == {"small"} and valid(entries["small"], DAG)
             ref = f"{key}/small"
             shown = lab.wallet("show", ref)
@@ -54,9 +41,12 @@ def run_flow():
         assert missing.startswith(f"UNKNOWN block={block} No ")
         print("Before publication:", missing)
 
-        source = Path(lab.developer["HOME"]) / "Proof.lean"
-        source.write_text("import Target\ntheorem certificate : Target.property Target.runtime := by\n  change Target.runtime.size < 512\n  decide\n")
-        proof = cli(lab.developer, PUBLISHER, "publish", "proof", ref, runtime, "--lean", source)
+        # The developer knows nothing but the name of the rule. Lean finds this proof alone.
+        developer = Project(lab.developer)
+        developer.run("init", ref)
+        assert developer.run("prove", "small", runtime).startswith("CHECKED ImmediateExit.small ")
+        developer.publish()
+        proof = developer.proof("small", "immediate-exit")
         assert valid(proof)
         before = received(lab.client)
         result = lab.wallet("check", ref, addr)

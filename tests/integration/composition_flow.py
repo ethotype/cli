@@ -2,15 +2,13 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
-import json
 from pathlib import Path
 import tempfile
-import tomllib
 import zlib
 
 from chain import anvil, receipt_of, rpc
-from flow import PUBLISHER, expect_proof, cli, received, size
-from formats import ROOT, proof_head, unpack
+from flow import cli, develop, expect_proof, received, rules_of
+from formats import proof_head, unpack
 from local import announce, discover, get, put, run, swarm, wallet
 
 # Proxy delegates to slot 1. Both guards compare CALLER with slot 0, in opposite
@@ -20,7 +18,6 @@ A = "335f5414600857005b5f5f5f5f47335af100"
 B = "5f543314600857005b5f5f5f5f47335af100"
 OPEN = "5f5f5f5f47335af100"
 PAYMENT = 10**15
-EXAMPLE = ROOT / "examples/composition"
 
 
 def digest(code):
@@ -89,45 +86,6 @@ def set_implementation(url, address, implementation, slot=1):
         raise RuntimeError("Implementation pointer did not change")
 
 
-def publish_rules(community, sources):
-    """Build trusted rules concurrently in the author's own temporary workspaces."""
-    def publish(label):
-        source = sources[label]
-        spec = tomllib.loads((source / "ethotype.toml").read_text())["properties"][label]
-        file = spec if isinstance(spec, str) else spec["file"]
-        if Path(file).name != file or not file.endswith(".lean"):
-            raise ValueError(f"Expected a local Lean file for {label}")
-        entry = json.dumps(file) if isinstance(spec, str) else (
-            f'{{ file = {json.dumps(file)}, inputs = {json.dumps(spec["inputs"])} }}')
-        with tempfile.TemporaryDirectory(prefix="ethotype-rule-") as tmp:
-            directory = Path(tmp)
-            (directory / "ethotype.toml").write_text(f"[properties]\n{label} = {entry}\n")
-            (directory / file).write_bytes((source / file).read_bytes())
-            author = dict(community, HOME=tmp)
-            offline = author.copy()
-            del offline["IPFS_PATH"]
-            run(PUBLISHER, "build", env=offline, cwd=tmp, timeout=600)
-            reviewed = cli(offline, PUBLISHER, "id", label)
-            published = run(PUBLISHER, "publish", "property", label, env=author, cwd=tmp, timeout=600)
-            if reviewed != published:
-                raise RuntimeError(f"Published {label} differs from the offline build")
-            return label, reviewed
-
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        return dict(pool.map(publish, sources))
-
-
-def publish_proof(node, rule, source, code, *premises):
-    uses = ["--using", *(f"{index}:{cid}" for index, cid in premises)] if premises else []
-    with tempfile.TemporaryDirectory(prefix="ethotype-proof-") as tmp:
-        runtime = Path(tmp) / "runtime.hex"
-        runtime.write_text(code)
-        proof = run(PUBLISHER, "publish", "proof", rule, runtime, "--lean", source, *uses,
-                    env=node, cwd=node["HOME"], timeout=600)
-    print(f"{source.stem:<8} {proof}  {size(node, proof)} bytes")
-    return proof
-
-
 def expect_graph(line, verdict, block, link, url, codes, components):
     suffix = f" codes={','.join(codes)} components={','.join(components)}"
     if not line.endswith(suffix):
@@ -141,17 +99,20 @@ def run_flow():
         community, router, developer, architect, client = nodes
         client["ETH_RPC_URL"] = url
         with ThreadPoolExecutor(max_workers=1) as pool:
-            sources = dict.fromkeys(("delegates", "owner-only", "guarded"), EXAMPLE)
-            rules_job = pool.submit(publish_rules, community, sources)
+            rules_job = pool.submit(rules_of, "composition", community)
             accounts, implementations, owner, other = deploy_accounts(url)
-            rules = rules_job.result()
+            rules = rules_job.result().rules()
         target = accounts[0]
         print("Owner-only property", rules["owner-only"])
 
+        def prove(node, contract, code, file):
+            (label, proof), = develop(node, "composition", rules, contract, code, file).items()
+            print(f"{file:<6} {label:<10} {proof}")
+            return proof
+
         with ThreadPoolExecutor(max_workers=2) as pool:
-            proxy_job = pool.submit(publish_proof, router, rules["delegates"], EXAMPLE / "Proxy.lean", PROXY)
-            link = publish_proof(architect, rules["owner-only"], EXAMPLE / "Link.lean", PROXY,
-                                 (0, rules["delegates"]), (1, rules["guarded"]))
+            proxy_job = pool.submit(prove, router, "proxy", PROXY, "Proxy")
+            link = prove(architect, "proxy", PROXY, "Link")
             delegation = proxy_job.result()
         if not received(router) or not received(architect) or received(client):
             raise RuntimeError("Expected developer downloads and a cold wallet")
@@ -183,8 +144,8 @@ def run_flow():
 
         check("A before implementation proof", [target], owner, "UNKNOWN")
         with ThreadPoolExecutor(max_workers=2) as pool:
-            a = pool.submit(publish_proof, developer, rules["guarded"], EXAMPLE / "A.lean", A)
-            proof_b = publish_proof(developer, rules["guarded"], EXAMPLE / "B.lean", B)
+            a = pool.submit(prove, developer, "a", A, "A")
+            proof_b = prove(developer, "b", B, "B")
             proof_a = a.result()
         before = received(client)
         check("100 distinct proxies using implementation A", accounts, owner, "PASS", "A", proof_a)

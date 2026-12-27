@@ -6,16 +6,12 @@ import tempfile
 import zlib
 
 from chain import anvil, rpc
-from composition_flow import (
-    A, B, EXAMPLE as COMPOSITION, OPEN, PROXY, deploy, digest, expect_graph,
-    proxy, publish_proof, publish_rules, set_implementation,
-)
-from flow import cli, fetch, received
-from formats import ROOT, property_cid, unpack
+from composition_flow import A, B, OPEN, PROXY, deploy, digest, expect_graph, proxy, set_implementation
+from flow import cli, develop, fetch, received, rules_of
+from formats import property_cid, unpack
 from local import announce, discover, get, put, swarm, wallet
 from offline import replay
 
-GRAPH = ROOT / "examples/graph"
 # The proofs in the order that the wallet reports them. Each has its rule, the contracts it is about
 # (0 is the account, 1 and 2 are the candidates) and the earlier proofs that it uses.
 CLAIMS = (("guarded", "1", "-"), ("outsider-safe", "1", "0"), ("owner-paid", "1", "0"),
@@ -49,21 +45,22 @@ def run_flow():
         community, developer, safety, payments, architect, client = nodes
         client["ETH_RPC_URL"] = url
         target, owner, other, first, second, unrestricted = deploy_candidates(url)
-        rules = publish_rules(community, {
-            "guarded": COMPOSITION, "outsider-safe": GRAPH, "owner-paid": GRAPH, "candidates": GRAPH,
-        })
+        rules = rules_of("graph", community).rules()
         print("Candidates property", rules["candidates"])
 
         # A publisher can prove an implication before the premise proof is available.
-        guard = (0, rules["guarded"])
+        def prove(node, contract, code, file, example="graph"):
+            (label, proof), = develop(node, example, rules, contract, code, file).items()
+            print(f"{file:<6} {label:<14} {proof}")
+            return proof
+
         with ThreadPoolExecutor(max_workers=3) as pool:
-            final = pool.submit(publish_proof, architect, rules["candidates"], GRAPH / "Link.lean", PROXY,
-                                (1, rules["outsider-safe"]), (1, rules["owner-paid"]), (2, rules["outsider-safe"]))
-            shared = pool.submit(publish_proof, developer, rules["guarded"], COMPOSITION / "A.lean", A)
-            safe_a = pool.submit(publish_proof, safety, rules["outsider-safe"], GRAPH / "Safe.lean", A, guard)
-            paid_a = pool.submit(publish_proof, payments, rules["owner-paid"], GRAPH / "Paid.lean", A, guard)
-            guard_b = pool.submit(publish_proof, developer, rules["guarded"], COMPOSITION / "B.lean", B)
-            safe_b = pool.submit(publish_proof, safety, rules["outsider-safe"], GRAPH / "Safe.lean", B, guard)
+            final = pool.submit(prove, architect, "proxy", PROXY, "Link")
+            shared = pool.submit(prove, developer, "a", A, "A", "composition")
+            safe_a = pool.submit(prove, safety, "a", A, "SafeA")
+            paid_a = pool.submit(prove, payments, "a", A, "PaidA")
+            guard_b = pool.submit(prove, developer, "b", B, "B", "composition")
+            safe_b = pool.submit(prove, safety, "b", B, "SafeB")
             link = final.result()
             # Postorder visits the Guarded(A) proof once, despite its two consumers.
             components = [job.result() for job in (shared, safe_a, paid_a, guard_b, safe_b)]

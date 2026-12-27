@@ -5,7 +5,7 @@ import Lean.Meta.Constructions.RecOn
 /- For the tools of an author: the text of a model or a library as a Lean module that a file can import.
 
    The text has the declarations and no more. Lean keeps other things beside them, which its elaborator needs to
-   read a file: what is a structure and how its fields are called, what is a class, which definitions are instances,
+   read a file: what is a structure and which functions are its fields, what is a class, which definitions are instances,
    what `cases` goes by. All of that is made again here from the declarations alone, so that one text gives one
    module. What a text cannot say is gone: notation, macros, attributes such as `simp`, and the priority of an
    instance. A file that needs these is refused by Lean. Where Lean reads a file otherwise for the lack of them,
@@ -75,6 +75,14 @@ private def structured (env : Kernel.Environment) (own : NameSet) (type : Induct
     mkLambdaFVars xs (mkAppN (mkConst ctor.name (ctor.levelParams.map mkLevelParam)) xs)
   addDecl <| .defnDecl (← mkDefinitionValInferringUnsafe flat ctor.levelParams ctor.type value .abbrev)
 
+/-- The place of the field that this function reads, if it does nothing else. Lean and `simp` then compute it for a
+    value whose fields are written down. -/
+private def projected (env : Kernel.Environment) (info : DefinitionVal) : Option (InductiveVal × Nat) := do
+  let .proj type i (.bvar 0) := info.value.getLambdaBody | none
+  let some (.inductInfo v) := env.find? type | none
+  guard (info.name.getPrefix == type && info.value.getNumHeadLambdas == v.numParams + 1)
+  return (v, i)
+
 /-- Whether Lean can find this by its class: every argument that a reader has to give is in the type of the result. -/
 private def findable (type : Expr) : Bool := Id.run do
   let mut (rest, depth) := (type, 0)
@@ -119,6 +127,8 @@ private def rebuild (env : Kernel.Environment) (own : NameSet) : MetaM Unit := d
     modifyEnv (addNoncomputable · v.name)
     let short := v.hints matches .abbrev
     if short then setReducibilityStatus v.name .reducible
+    if let some (type, i) := projected env v then
+      modifyEnv (addProjectionFnInfo · v.name (type.ctors.headD .anonymous) type.numParams i (marks.contains type.name))
     let given := v.type.getForallBody.getAppFn.constName?.any (isClass (← getEnv))
     if given && findable v.type then
       unless short do setReducibilityStatus v.name .instanceReducible

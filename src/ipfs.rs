@@ -3,11 +3,14 @@ use crate::{
     cache,
     content::{Codec, cid, hex, unhex, valid},
     error::{Error, Kind, Result},
-    gateway, http, invalid, json, limits, need, sys,
+    gateway, http,
+    identity::link,
+    invalid, json, limits, need, sys,
 };
 use ring::rand::{SecureRandom, SystemRandom};
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Command,
@@ -118,7 +121,7 @@ fn get_with(key: &str, limit: usize, folder: Folder, gateway: Option<Gateway>, k
 }
 
 /// The key of a rule and a runtime in every index.
-fn marker(property_cid: &str, runtime_sha256: &str) -> Result<String> {
+pub fn marker(property_cid: &str, runtime_sha256: &str) -> Result<String> {
     let digest = unhex(runtime_sha256.as_bytes()).filter(|digest| digest.len() == 32 && hex(digest) == runtime_sha256);
     let digest = digest.filter(|_| valid(property_cid, Codec::Dag)).ok_or_else(|| invalid!("Invalid discovery key"))?;
     Ok(cid(&[b"pcc\0", property_cid.as_bytes(), &digest].concat(), Codec::Raw))
@@ -134,13 +137,52 @@ pub fn is_index(value: &str) -> bool {
     valid(value, Codec::Dag) || is_name(value)
 }
 
-/// Direct IPLD links let a mirror retain the index and proofs with one pin.
-fn snapshot(mut entries: Map<String, Value>, kubo: Kubo) -> Result<String> {
-    entries.insert("format".into(), "pcc-index-v1".into());
-    let data = json::canonical(&Value::Object(entries));
-    let root = text(kubo, &["dag", "put", "--pin", "--store-codec=dag-cbor"], data.as_bytes(), 12)?;
-    need!(valid(&root, Codec::Dag), "Expected a DAG-CBOR proof index");
-    Ok(root)
+/// A proof as an index lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub property: String,
+    /// The SHA-256 of the contract.
+    pub digest: String,
+    pub proof: String,
+}
+
+/// The CIDs of proofs by their markers.
+type Entries = BTreeMap<String, String>;
+
+fn marked(proofs: &[Listed]) -> Result<Entries> {
+    let mut entries = Entries::new();
+    for Listed { property, digest, proof } in proofs {
+        need!(valid(proof, Codec::Raw), "Invalid proof CID");
+        entries.insert(marker(property, digest)?, proof.clone());
+    }
+    Ok(entries)
+}
+
+/// The block of an index of these proofs.
+pub fn index(proofs: &[Listed]) -> Result<Vec<u8>> {
+    encoded(&marked(proofs)?)
+}
+
+/// Canonical DAG-CBOR, where a shorter key comes first. `gateway::records` reads it. Direct links let a mirror keep the
+/// index and its proofs with one pin.
+fn encoded(entries: &Entries) -> Result<Vec<u8>> {
+    need!(entries.len() <= limits::ENTRIES, "Proof index is full. Start another with ethotype init --index");
+    // The format is an entry of the map too.
+    let count = entries.len() + 1;
+    let mut out = match count {
+        ..24 => vec![0xa0 + count as u8],
+        24..256 => vec![0xb8, count as u8],
+        _ => vec![0xb9, (count >> 8) as u8, count as u8],
+    };
+    out.extend(b"\x66format\x6cpcc-index-v1");
+    for (key, proof) in entries {
+        out.extend([&b"\x78\x3b"[..], key.as_bytes(), &link(proof)].concat());
+    }
+    Ok(out)
+}
+
+fn snapshot(entries: &Entries, kubo: Kubo) -> Result<String> {
+    put_with(&encoded(entries)?, Codec::Dag, kubo)
 }
 
 fn publish(label: &str, root: &str, kubo: Kubo) -> Result {
@@ -160,7 +202,7 @@ fn new_index(kubo: Kubo) -> Result<String> {
     let label = format!("pcc-{}", hex(&random));
     let name = text(kubo, &["key", "gen", "--type=ed25519", &label], b"", 12)?;
     need!(is_name(&name), "Unexpected IPNS key identifier");
-    publish(&label, &snapshot(Map::new(), kubo)?, kubo)?;
+    publish(&label, &snapshot(&Entries::new(), kubo)?, kubo)?;
     Ok(name)
 }
 
@@ -184,7 +226,7 @@ fn publisher_label(name: &str, kubo: Kubo) -> Result<String> {
 }
 
 /// Read the last locally signed version, even after a network timeout.
-fn entries(name: &str, kubo: Kubo) -> Result<Map<String, Value>> {
+fn entries(name: &str, kubo: Kubo) -> Result<Entries> {
     let unrelated = || invalid!("Refusing to overwrite an unrelated IPNS record");
     let path = text(kubo, &["--offline", "name", "resolve", "--recursive=false", name], b"", 12)?;
     let root = path.strip_prefix("/ipfs/").filter(|root| valid(root, Codec::Dag)).ok_or_else(unrelated)?;
@@ -193,38 +235,34 @@ fn entries(name: &str, kubo: Kubo) -> Result<Map<String, Value>> {
     };
     let format = found.remove("format");
     let link = |value: &Value| {
-        value.as_object().filter(|link| link.len() == 1)?.get("/")?.as_str().map(|proof| valid(proof, Codec::Raw))
+        let proof = value.as_object().filter(|link| link.len() == 1)?.get("/")?.as_str()?;
+        valid(proof, Codec::Raw).then(|| proof.to_string())
     };
-    let good = format.is_some_and(|format| format == "pcc-index-v1")
-        && found.iter().all(|(key, value)| valid(key, Codec::Raw) && link(value) == Some(true));
-    if good { Ok(found) } else { Err(unrelated()) }
+    if format.is_none_or(|format| format != "pcc-index-v1") {
+        return Err(unrelated());
+    }
+    let entry = |(key, value): (&String, &Value)| Some((key.clone(), link(value)?));
+    let entries: Option<Entries> = found.iter().filter(|(key, _)| valid(key, Codec::Raw)).map(entry).collect();
+    entries.filter(|entries| entries.len() == found.len()).ok_or_else(unrelated)
 }
 
-/// Pin an immutable index. Updating a separate publisher name is opt-in.
-pub fn announce(property_cid: &str, runtime_sha256: &str, proof_cid: &str) -> Result<String> {
+/// Add proofs to the index of the user with the name in ETHOTYPE_PUBLISH_INDEX. Returns the name, or None without that
+/// setting.
+pub fn announce(proofs: &[Listed]) -> Result<Option<String>> {
+    let Some(name) = sys::setting("PUBLISH_INDEX") else { return Ok(None) };
     let state = || Ok(sys::base("XDG_STATE_HOME", ".local/state")?.join("pcc"));
-    announce_with(property_cid, runtime_sha256, proof_cid, sys::setting("PUBLISH_INDEX"), &state, &kubo).map_err(ours)
+    announce_with(proofs, &name, &state, &kubo).map_err(ours)?;
+    Ok(Some(name))
 }
 
-fn announce_with(
-    property_cid: &str,
-    runtime_sha256: &str,
-    proof_cid: &str,
-    name: Option<String>,
-    state: &dyn Fn() -> Result<PathBuf>,
-    kubo: Kubo,
-) -> Result<String> {
-    let key = marker(property_cid, runtime_sha256)?;
-    need!(valid(proof_cid, Codec::Raw), "Invalid proof CID");
-    let link = json!({"/": proof_cid});
-    let Some(name) = name else { return snapshot(Map::from_iter([(key, link)]), kubo) };
-    let label = publisher_label(&name, kubo)?;
+fn announce_with(proofs: &[Listed], name: &str, state: &dyn Fn() -> Result<PathBuf>, kubo: Kubo) -> Result<String> {
+    let new = marked(proofs)?;
+    let label = publisher_label(name, kubo)?;
     // Serialize read/modify/publish across this user's concurrent commands.
-    let _lock = lock(&state()?, &name)?;
-    let mut entries = entries(&name, kubo)?;
-    entries.insert(key, link);
-    need!(entries.len() <= limits::ENTRIES, "Proof index is full. Start another with ethotype init --index");
-    let root = snapshot(entries, kubo)?;
+    let _lock = lock(&state()?, name)?;
+    let mut entries = entries(name, kubo)?;
+    entries.extend(new);
+    let root = snapshot(&entries, kubo)?;
     publish(&label, &root, kubo)?;
     Ok(root)
 }
@@ -266,16 +304,28 @@ pub fn indexes(chosen: Option<String>, named: &[String], known: &[String]) -> Re
     Ok(found)
 }
 
+/// The index that a name leads to now. A name is one hop.
+fn root(name: &str, kubo: Kubo) -> Result<Option<String>> {
+    let path = text(kubo, &["name", "resolve", "--recursive=false", "--nocache", name], b"", 15)?;
+    Ok(path.strip_prefix("/ipfs/").filter(|root| valid(root, Codec::Dag)).map(String::from))
+}
+
 fn lookup(source: &str, key: &str, kubo: Kubo) -> Result<Option<String>> {
-    let mut root = source.to_string();
-    if is_name(source) {
-        let path = text(kubo, &["name", "resolve", "--recursive=false", "--nocache", source], b"", 15)?;
-        let hop = path.strip_prefix("/ipfs/").filter(|root| valid(root, Codec::Dag));
-        let Some(hop) = hop else { return Ok(None) };
-        root = hop.into();
-    }
+    let root = if is_name(source) { root(source, kubo)? } else { Some(source.into()) };
+    let Some(root) = root else { return Ok(None) };
     let path = text(kubo, &["resolve", &format!("/ipfs/{root}/{key}")], b"", 15)?;
     Ok(path.strip_prefix("/ipfs/").filter(|proof| valid(proof, Codec::Raw)).map(String::from))
+}
+
+/// All that an index lists: the marker and the proof of every entry.
+pub fn listing(source: &str) -> Result<Vec<(String, String)>> {
+    let raw = if use_kubo() {
+        let root = if is_name(source) { root(source, &kubo).map_err(ours)? } else { Some(source.into()) };
+        get(&root.ok_or_else(|| invalid!("No index at {source}"))?, limits::BLOCK)
+    } else {
+        gateway::read(source, (!is_name(source)).then_some(Codec::Dag), limits::BLOCK)
+    };
+    gateway::entries(&raw?)
 }
 
 /// The indexes that discover asks. No index comes with the program, so without one it finds nothing.
@@ -530,20 +580,20 @@ mod tests {
         let (key, proof, old) = (marker(&rule(), DIGEST).unwrap(), cid(b"proof", Codec::Raw), cid(b"old", Codec::Raw));
         let label = format!("pcc-{}", "0f".repeat(16));
         let keys = format!(r#"{{"Keys":[{{"Name":"self","Id":"k51other"}},{{"Name":"{label}","Id":"{}"}}]}}"#, name());
-        let run = |name: Option<String>, answers: &[&str]| {
+        let listed = Listed { property: rule(), digest: DIGEST.into(), proof: proof.clone() };
+        let run = |name: String, answers: &[&str]| {
             let kubo = Fake::new(answers);
             let state = || Ok(folder.path().join("state/pcc"));
-            let result = announce_with(&rule(), DIGEST, &proof, name, &state, &|a, b, c| kubo.answer(a, b, c));
+            let new = std::slice::from_ref(&listed);
+            let result = announce_with(new, &name, &state, &|a, b, c| kubo.answer(a, b, c));
             (result.map_err(|err| err.text), kubo.commands())
         };
-        let link = format!(r#""{key}":{{"/":"{proof}"}}"#);
-        let single = format!(r#"12s dag put --pin --store-codec=dag-cbor < {{{link},"format":"pcc-index-v1"}}"#);
-        assert_eq!(run(None, &[&rule()]), (Ok(rule()), vec![single]));
-        assert!(run(None, &[&proof]).0.is_err());
-        let (path, root) = (format!("/ipfs/{}", rule()), cid(b"new", Codec::Dag));
+        let both = Entries::from([(key, proof.clone()), (old.clone(), old.clone())]);
+        let data = encoded(&both).unwrap();
+        let (path, root) = (format!("/ipfs/{}", rule()), cid(&data, Codec::Dag));
         let entry = format!(r#""{old}":{{"/":"{old}"}}"#);
         let index = format!(r#"{{"format":"pcc-index-v1",{entry}}}"#);
-        let (result, commands) = run(Some(name()), &[&keys, &path, &index, &root, ""]);
+        let (result, commands) = run(name(), &[&keys, &path, &index, &root, ""]);
         assert_eq!(result, Ok(root.clone()));
         assert_eq!(
             commands[..3],
@@ -553,23 +603,23 @@ mod tests {
                 format!("12s --offline dag get {}", rule()),
             ]
         );
-        let mut both = [link, entry];
-        both.sort();
-        let data = format!(r#"{{{},"format":"pcc-index-v1"}}"#, both.join(","));
         assert_eq!(
             commands[3..],
             [
-                format!("12s dag put --pin --store-codec=dag-cbor < {data}"),
+                format!(
+                    "12s block put --pin --cid-codec=dag-cbor --mhtype=sha2-256 < {}",
+                    String::from_utf8_lossy(&data)
+                ),
                 format!("120s name publish --key={label} --ttl=1m /ipfs/{root}"),
             ]
         );
         assert!(folder.path().join(format!("state/pcc/{}.lock", name())).is_file());
         // Never publish under the node identity, another key, or over a record of something else.
-        assert!(run(Some("self".into()), &[]).0.unwrap_err().contains("printed by ethotype init --index"));
+        assert!(run("self".into(), &[]).0.unwrap_err().contains("printed by ethotype init --index"));
         for other in
             [keys.replace("pcc-", "own-"), keys.replace(&label, "self"), keys.replace("k51a", "k51b"), "{}".into()]
         {
-            assert!(run(Some(name()), &[&other]).0.unwrap_err().contains("must be a secondary key"));
+            assert!(run(name(), &[&other]).0.unwrap_err().contains("must be a secondary key"));
         }
         for bad in [
             "{}",
@@ -580,14 +630,32 @@ mod tests {
             &index.replace("\"/\":", "\"x\":"),
             &index.replace(&old, &rule()),
         ] {
-            assert!(run(Some(name()), &[&keys, &path, bad]).0.unwrap_err().contains("unrelated IPNS"), "{bad}");
+            assert!(run(name(), &[&keys, &path, bad]).0.unwrap_err().contains("unrelated IPNS"), "{bad}");
         }
-        assert!(run(Some(name()), &[&keys, &format!("/ipfs/{proof}")]).0.unwrap_err().contains("unrelated IPNS"));
+        assert!(run(name(), &[&keys, &format!("/ipfs/{proof}")]).0.unwrap_err().contains("unrelated IPNS"));
         let full: Vec<_> = (0..limits::ENTRIES)
             .map(|n| format!(r#""{}":{{"/":"{old}"}}"#, cid(&n.to_be_bytes(), Codec::Raw)))
             .collect();
         let full = format!(r#"{{"format":"pcc-index-v1",{}}}"#, full.join(","));
-        assert!(run(Some(name()), &[&keys, &path, &full]).0.unwrap_err().starts_with("Proof index is full"));
+        assert!(run(name(), &[&keys, &path, &full]).0.unwrap_err().starts_with("Proof index is full"));
+    }
+
+    /// What this encoder writes is what a reader of the format accepts, for every size of the map.
+    #[test]
+    fn an_index_is_read_as_it_was_written() {
+        for count in [0, 1, 22, 23, 24, 254, 255, 256, limits::ENTRIES] {
+            let entries: Entries = (0..count)
+                .map(|n| (cid(&n.to_be_bytes(), Codec::Raw), cid(format!("proof {n}").as_bytes(), Codec::Raw)))
+                .collect();
+            let raw = encoded(&entries).unwrap();
+            assert!(raw.len() <= limits::BLOCK);
+            let read = gateway::entries(&raw).unwrap();
+            assert_eq!(read, entries.into_iter().collect::<Vec<_>>(), "{count}");
+        }
+        let listed = |proof: &[u8]| Listed { property: rule(), digest: DIGEST.into(), proof: cid(proof, Codec::Raw) };
+        assert_eq!(gateway::entries(&index(&[listed(b"a")]).unwrap()).unwrap().len(), 1);
+        assert!(index(&[Listed { digest: "ab".into(), ..listed(b"a") }]).is_err());
+        assert!(index(&[Listed { proof: rule(), ..listed(b"a") }]).is_err());
     }
 
     #[test]
@@ -605,13 +673,14 @@ mod tests {
 
     #[test]
     fn new_names() {
-        let kubo = Fake::new(&[&name(), &rule(), ""]);
+        let empty = cid(&encoded(&Entries::new()).unwrap(), Codec::Dag);
+        let kubo = Fake::new(&[&name(), &empty, ""]);
         assert_eq!(new_index(&|a, b, c| kubo.answer(a, b, c)).unwrap(), name());
         let commands = kubo.commands();
         let label = commands[0].strip_prefix("12s key gen --type=ed25519 pcc-").unwrap();
         assert!(label.len() == 32 && unhex(label.as_bytes()).is_some());
-        assert_eq!(commands[1], r#"12s dag put --pin --store-codec=dag-cbor < {"format":"pcc-index-v1"}"#);
-        assert_eq!(commands[2], format!("120s name publish --key=pcc-{label} --ttl=1m /ipfs/{}", rule()));
+        assert!(commands[1].starts_with("12s block put --pin --cid-codec=dag-cbor --mhtype=sha2-256 < "));
+        assert_eq!(commands[2], format!("120s name publish --key=pcc-{label} --ttl=1m /ipfs/{empty}"));
         let kubo = Fake::new(&["QmNode"]);
         assert!(new_index(&|a, b, c| kubo.answer(a, b, c)).is_err());
     }

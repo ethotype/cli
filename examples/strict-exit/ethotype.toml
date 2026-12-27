@@ -1,0 +1,9 @@
+# From ethotype init winterlock.app/right-to-exit
+model = "bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba"
+
+[properties]
+right-to-exit = "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
+
+[contracts.strict-exit]
+code = "runtime.hex"
+proofs = ["Proof.lean"]

@@ -158,6 +158,14 @@ impl Sheet {
         self.take(text, &line, |whole| drop(whole.insert("model".into(), key.into())))
     }
 
+    /// The published library that its proofs rest on, below the model.
+    pub fn library(&mut self, key: &str) -> Result {
+        let line = format!("library = \"{key}\"");
+        let at = if self.text.starts_with("model") { self.text.find('\n').map_or(0, |at| at + 1) } else { 0 };
+        let text = self.insert(at, &line);
+        self.take(text, &line, |whole| drop(whole.insert("library".into(), key.into())))
+    }
+
     pub fn rule(&mut self, label: &str, key: &str, source: Option<&str>) -> Result {
         let line = match source {
             Some(source) => format!("{label} = {{ cid = \"{key}\", source = \"{source}\" }}"),

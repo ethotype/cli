@@ -126,7 +126,7 @@ impl Arg {
 }
 
 pub struct Command {
-    /// Without ethotype, for example publish proof.
+    /// Without ethotype, for example publish catalog.
     pub name: &'static str,
     pub summary: &'static str,
     /// Everything after ethotype and the name, one entry per form.
@@ -157,7 +157,7 @@ const RUNTIME: Arg = place("RUNTIME", "File with deployed runtime hex");
 const TRACKED: Arg = place("DOMAIN/NAME", "Published property name");
 const REVIEWED: Arg = option("--expect", "CID", "Require the reviewed property CID");
 
-pub static COMMANDS: [Command; 20] = [
+pub static COMMANDS: [Command; 18] = [
     Command {
         name: "setup",
         summary: "Install Lean now instead of at the first check",
@@ -313,13 +313,19 @@ pub static COMMANDS: [Command; 20] = [
     },
     Command {
         name: "init",
-        summary: "Create a local project or a proof index",
-        usage: &["[-h] [--index]"],
+        summary: "Create a project, for a rule of your own or a published one",
+        usage: &["[-h] [RULE | --index]"],
         about: "In a new directory, create ethotype.toml and SizeLimit.lean. Edit the rule, then run ethotype prove. \
+                With RULE, create a project for proofs about a published rule. It gets the rule, the model that \
+                the rule is about, and the library that other proofs of the rule share if an index of its \
+                catalog leads to one. Theorems can import the library, and proofs that name it stay small. \
                 With --index instead, generate a secondary key on your own IPFS node, set in IPFS_PATH, and publish \
                 an empty IPNS index. Save its name for future updates and share it with readers.",
-        args: &[flag("--index", "Create a new IPNS proof index")],
-        examples: "ethotype init\nindex=$(ethotype init --index)\nexport ETHOTYPE_PUBLISH_INDEX=\"$index\"\n\
+        args: &[
+            place("RULE", "Published rule as DOMAIN/NAME, CATALOG_CID/NAME or property CID").optional().exclusive(),
+            flag("--index", "Create a new IPNS proof index").exclusive(),
+        ],
+        examples: "ethotype init\nethotype init winterlock.app/right-to-exit\nindex=$(ethotype init --index)\nexport ETHOTYPE_PUBLISH_INDEX=\"$index\"\n\
                    export ETHOTYPE_INDEXES=\"$index\"",
         ..EMPTY
     },
@@ -407,38 +413,27 @@ pub static COMMANDS: [Command; 20] = [
     },
     Command {
         name: "publish",
-        summary: "Publish a project, rule, catalog, proof or notices to IPFS",
+        summary: "Publish a project, a catalog or notices to IPFS",
         usage: &[
             "[--expect CID] [--domain DOMAIN]",
-            "property NAME",
             "catalog [FILE] [--domain DOMAIN]",
             "notices FILE [--domain DOMAIN]",
-            "proof PROPERTY RUNTIME --lean FILE.lean [--using ...]",
         ],
         about: concat!(
-            "With no subcommand, pin all rules and definitions from the current build \
-             and publish the catalog. Its CID goes to stdout. Published data may be \
-             publicly retrievable. ",
+            "With no subcommand, pin all that the last ethotype build has checked: the rules, the model, the \
+             libraries, the proofs, an index of the proofs and the catalog. The catalog names the index, so whoever \
+             reads it finds the proofs. Its CID goes to stdout and is the one that build has printed. Nothing is \
+             compiled. If something has changed since then or has not passed, nothing is sent. Published data may \
+             be publicly retrievable. To add the proofs to an index with a stable name too, set \
+             ETHOTYPE_PUBLISH_INDEX to the name from ethotype init --index. ",
             publisher!()
         ),
         args: &[
             option("--domain", "DOMAIN", "Print a DNS or ENS record on stderr. No domain changes are made"),
             option("--expect", "CID", "Require a reviewed project catalog CID"),
         ],
-        examples: "ethotype publish --domain example.org\nethotype help publish proof",
+        examples: "ethotype build\nethotype publish --domain example.org\nethotype help publish catalog",
         nested: "kind",
-        ..EMPTY
-    },
-    Command {
-        name: "publish property",
-        summary: "Pin one built rule",
-        usage: &["[-h] NAME"],
-        about: concat!(
-            "Pin a built property and its definitions on IPFS and print its CID. Run ethotype build first. ",
-            publisher!()
-        ),
-        args: &[place("NAME", "Local name in the built project")],
-        examples: "ethotype publish property size-limit",
         ..EMPTY
     },
     Command {
@@ -446,8 +441,9 @@ pub static COMMANDS: [Command; 20] = [
         summary: "Pin a catalog of property CIDs",
         usage: &["[-h] [--domain DOMAIN] [FILE]"],
         about: concat!(
-            "Read a TOML catalog of existing CIDs, fetch and check the rules, pin the \
-             catalog and rules on IPFS and print the catalog CID. ",
+            "For a collection of rules that others have published. Read a TOML catalog of existing CIDs, fetch and \
+             check the rules, pin the catalog and rules on IPFS and print the catalog CID. It needs no project and \
+             no build. ",
             publisher!()
         ),
         args: &[
@@ -476,34 +472,6 @@ pub static COMMANDS: [Command; 20] = [
             option("--domain", "DOMAIN", "Print the DNS or ENS record on stderr without setting it"),
         ],
         examples: "ethotype publish notices notices.toml --domain example.org",
-        ..EMPTY
-    },
-    Command {
-        name: "publish proof",
-        summary: "Compile and index proof evidence",
-        usage: &["[-h] --lean FILE.lean
-                              [--using INDEX:PROPERTY [INDEX:PROPERTY ...]]
-                              PROPERTY RUNTIME"],
-        about: concat!(
-            "First publish the rule. Compile trusted Lean source again, check the certificate, pin the proof on IPFS \
-             and print the proof CID. Add the snapshot CID from stderr to indexes in your catalog file, \
-             or share it via ETHOTYPE_INDEXES. \
-             To accumulate proofs under a stable name, set ETHOTYPE_PUBLISH_INDEX to the name \
-             from ethotype init --index. For a local certificate use ethotype prove. ",
-            publisher!()
-        ),
-        args: &[
-            PROPERTY,
-            RUNTIME,
-            option("--lean", "FILE.lean", "Trusted Lean source").required(),
-            option(
-                "--using",
-                "INDEX:PROPERTY",
-                "Premises in theorem order. 0 selects the target and 1 to 8 select declared code inputs",
-            )
-            .takes(Takes::Several),
-        ],
-        examples: "ethotype publish proof size-limit runtime.hex --lean Proof.lean",
         ..EMPTY
     },
 ];
@@ -873,8 +841,8 @@ mod tests {
         }
         let args = read(&["evaluate", "a", "b", "--expect=c=d", "--input", "x=1", "--input=y=2"]).unwrap().unwrap();
         assert_eq!((args.get("--expect"), args.all("--input")), (Some("c=d"), vec!["x=1".into(), "y=2".into()]));
-        let args = read(&["publish", "--domain", "a.b", "property", "x"]).unwrap().unwrap();
-        assert_eq!((args.command.name, args.outer.len(), args.get("--domain")), ("publish property", 1, None));
+        let args = read(&["publish", "--domain", "a.b", "catalog", "x"]).unwrap().unwrap();
+        assert_eq!((args.command.name, args.outer.len(), args.get("--domain")), ("publish catalog", 1, None));
         assert_eq!(read(&["id", "--", "--json"]).unwrap().unwrap().get("PROPERTY"), Some("--json"));
     }
 
@@ -887,6 +855,7 @@ mod tests {
             (&["check", "--js"], "unrecognized arguments: --js\n"),
             (&["list", "x", "y"], "unrecognized arguments: y\n"),
             (&["list", "x", "--all"], "not allowed with"),
+            (&["init", "x", "--index"], "not allowed with"),
             (&["show"], "the following arguments are required: PROPERTY\n"),
             (&["check", "a", "b", "--proof"], "argument --proof: expected one argument\n"),
             (&["check", "a", "b", "--json=1"], "argument --json: ignored explicit argument '1'\n"),
@@ -894,6 +863,7 @@ mod tests {
             (&[""], "Unknown command ."),
             (&["publish", "--"], "unrecognized arguments: --\n"),
             (&["publish", "--domain", "a.b", "--", "catalog"], "invalid choice: '--'"),
+            (&["publish", "proof"], "invalid choice: 'proof'"),
         ] {
             let err = read(args).err().unwrap_or_else(|| panic!("{args:?}"));
             assert_eq!(err.kind, Kind::Usage);

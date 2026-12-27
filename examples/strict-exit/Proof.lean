@@ -1,4 +1,5 @@
-import Target
+import Ethotype.RightToExit
+import Ethotype.StrictExit
 
 open Exit
 set_option maxRecDepth 8192
@@ -7,7 +8,7 @@ set_option maxHeartbeats 2400000
 -- Reduce the actual instructions, for every entry state and call. Both a
 -- getter and a reverted call leave storage untouched in this model.
 private theorem transition (s : State) (c : Call) :
-    run Target.runtime s c =
+    run StrictExit.code s c =
       if c.value ≠ 0 then some s
       else if VM.flag (c.size = 0) ≠ 0 then some s
       else if c.size - 20 ≠ 0 then some s
@@ -28,7 +29,7 @@ private theorem unpack (owner dest time : Word) (fits : Address dest) :
     Nat.mul_lt_mul_of_pos_right (show dest.toNat < 2^160 from fits) (by decide)
   rw [Nat.mod_eq_of_lt bound, Nat.mul_div_cancel _ (by decide)]
 
-theorem certificate : Target.property Target.runtime := by
+theorem StrictExit.right_to_exit : RightToExit StrictExit.code := by
   refine ⟨?_, ?_, ?_⟩
   · intro s now dest _ _ fits nonzero _
     refine ⟨{s with active := dest}, ?_, Or.inl ⟨rfl, rfl⟩⟩

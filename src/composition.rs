@@ -89,6 +89,14 @@ impl Header {
     }
 }
 
+/// The SHA-256 of the contract and the library that a proof names, for a reader who does not have that contract.
+pub fn about(raw: &[u8]) -> Option<(String, String)> {
+    let end = raw.iter().take(limits::HEADER + 1).position(|&c| c == b'\n')?;
+    let words: Vec<&str> = std::str::from_utf8(&raw[..end]).ok()?.split(' ').collect();
+    let ["pcc-proof-v1", _, _, digest, library, ..] = words[..] else { return None };
+    valid(library, Codec::Dag).then(|| (digest.into(), library.into()))
+}
+
 /// `CONTRACTS:RULE`
 fn premise(word: &str) -> Option<(Vec<usize>, String)> {
     let (field, key) = word.split_once(':')?;

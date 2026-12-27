@@ -26,6 +26,7 @@ use crate::{
 };
 use form::{Contract, Entry, Form, Source, camel};
 use modules::{LIBRARY, Lean, MODEL};
+use note::{Note, Proved, listed};
 use serde_json::{Value, json};
 use start::{Sheet, Starter};
 use std::{
@@ -41,8 +42,12 @@ use store::{Memory, Store};
 pub mod form;
 mod generated;
 mod modules;
+mod note;
+mod parcel;
 mod start;
 mod store;
+
+pub use parcel::Parcel;
 
 const STARTER: &str = "-- Example only. Replace this with the condition your application needs.
 -- The definition must match the filename. If you rename SizeLimit,
@@ -59,11 +64,12 @@ const LIBRARY_TEXT: &str = "EthotypeLibraryText";
 
 /// The private notes about the projects of this user.
 const PROJECTS: &str = "projects";
+const BUILDS: &str = "builds";
 const UNBUILT: &str = "The rules in this directory are not compiled yet. Run ethotype build if you trust them";
 
 pub type Terms = BTreeMap<String, Rule>;
 
-/// Digests of the rules that this process compiled.
+/// Digests of the notes about the builds of this process.
 static BUILT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Every path below is relative to the current directory. Tests use another one.
@@ -86,6 +92,36 @@ fn create(here: &Path) -> Result {
         need!(!sys::present(&here.join(name)), "Refusing to overwrite {name}");
     }
     files.iter().try_for_each(|(name, text)| sys::create_new(&here.join(name), text.as_bytes()))
+}
+
+/// ethotype init RULE. A project for proofs about a published rule, with everything that a proof can rest on. Returns the
+/// text for the user.
+pub fn adopt(choice: &Choice, library: Option<&(String, Vec<Arc<Library>>)>) -> Result<String> {
+    let here = Path::new(HERE);
+    let text = adopt_in(here, choice, library)?;
+    mark(here, cache::notes(PROJECTS).as_deref());
+    Ok(text)
+}
+
+fn adopt_in(here: &Path, choice: &Choice, library: Option<&(String, Vec<Arc<Library>>)>) -> Result<String> {
+    let path = here.join(catalog::FILE);
+    need!(!sys::present(&path), "Refusing to overwrite {}", catalog::FILE);
+    let mut sheet = Sheet { text: "[properties]\n".into() };
+    let label = choose(here, &mut sheet, choice, &|_| {})?;
+    if let Some((key, libraries)) = library {
+        let store = Store::new(here);
+        for library in libraries {
+            store.library(library)?;
+        }
+        sheet.library(key)?;
+    }
+    sheet.save(&path, None)?;
+    let more = if library.is_some() { " and the library that other proofs use" } else { "" };
+    Ok(format!(
+        "Created {} with the rule {label}{more}. All of their blocks are here now.\n\
+         Prove the rule for a contract with ethotype prove {label} RUNTIME.hex",
+        catalog::FILE
+    ))
 }
 
 /// The one Lean file with the author's own model, for the commands that take a proof as a file.
@@ -117,20 +153,27 @@ pub fn entries(terms: &Terms) -> Result<BTreeMap<String, String>> {
     terms.iter().map(|(name, rule)| Ok((name.clone(), identity::property_id(rule)?))).collect()
 }
 
-/// The catalog to publish, with the descriptions and proof indexes from ethotype.toml.
+/// The rules with their descriptions and the proof indexes from ethotype.toml.
 pub fn described(terms: &Terms) -> Result<Catalog> {
-    described_in(Path::new(HERE), terms)
-}
-
-fn described_in(here: &Path, terms: &Terms) -> Result<Catalog> {
-    let (notes, indexes) = catalog::extras(&here.join(catalog::FILE))?;
-    let result = Catalog::new(entries(terms)?, notes, indexes)?;
+    let result = catalog_in(Path::new(HERE), terms, None)?;
     library::saw(catalog::FILE, &result);
     Ok(result)
 }
 
-fn snapshot(here: &Path, terms: &Terms) -> Result<String> {
-    Ok(cid(&described_in(here, terms)?.raw(), Codec::Raw))
+/// The same with the index of the project's own proofs, which readers ask first. This is the catalog to publish.
+fn catalog_in(here: &Path, terms: &Terms, index: Option<&str>) -> Result<Catalog> {
+    let (notes, mut indexes) = catalog::extras(&here.join(catalog::FILE))?;
+    if let Some(index) = index {
+        indexes.retain(|known| known != index);
+        need!(
+            indexes.len() < catalog::MAX_INDEXES,
+            "A catalog has at most {} proof indexes, and the one with the proofs of this project is one of them. \
+             Remove another one from ethotype.toml",
+            catalog::MAX_INDEXES
+        );
+        indexes.insert(0, index.into());
+    }
+    Catalog::new(entries(terms)?, notes, indexes)
 }
 
 /// Everything that the rules of a project come from, as one digest. The first build of a project writes the list of
@@ -191,8 +234,42 @@ fn known(here: &Path, root: Option<&Path>) -> bool {
     root.zip(place(here)).is_some_and(|(root, place)| root.join(place).is_file())
 }
 
-/// Note privately that this user compiled these rules here. A project from somewhere else could bring a build that
-/// does not match its own sources.
+/// Something that a build has to do besides the rules: the library, or the theorems of one file about a contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Step {
+    /// The name of the contract, or None for the library.
+    contract: Option<String>,
+    file: String,
+    /// A digest of the project's files that it comes from.
+    digest: String,
+}
+
+fn steps(here: &Path, form: &Form) -> Result<Vec<Step>> {
+    let closure = |modules: &[String]| -> Result<Vec<String>> {
+        let (files, _) = modules::closure(here, modules)?;
+        // What Ethotype writes comes from the rest.
+        let own = files.into_iter().filter(|(name, _)| !name.starts_with(&format!("{}/", modules::GENERATED)));
+        Ok(own.map(|(name, digest)| format!("{name} {digest}")).collect())
+    };
+    let key = |parts: &[String]| Memory::key(&parts.iter().map(String::as_str).collect::<Vec<_>>());
+    let (mut library, mut found) = (vec![format!("{:?}", form.library)], vec![]);
+    if let Source::Lean(items) = &form.library {
+        library.extend(closure(&form::modules(here, items, "library")?)?);
+        found.push(Step { contract: None, file: String::new(), digest: key(&library) });
+    }
+    for (name, contract) in &form.contracts {
+        let code = digest(&here.join(&contract.code))?;
+        for (file, theorem) in &contract.proofs {
+            let mut parts = vec![name.clone(), code.clone(), file.clone(), format!("{theorem:?}"), key(&library)];
+            parts.extend(closure(&Vec::from_iter(form::module(file)))?);
+            found.push(Step { contract: Some(name.clone()), file: file.clone(), digest: key(&parts) });
+        }
+    }
+    Ok(found)
+}
+
+/// Note privately that this user made this build here. A project from somewhere else could bring a note that does not
+/// match its own sources.
 fn remember(root: Option<&Path>, note: &str) {
     let digest = hex(&sha256(note.as_bytes()));
     if let Some(root) = root {
@@ -202,58 +279,60 @@ fn remember(root: Option<&Path>, note: &str) {
     BUILT.lock().unwrap_or_else(PoisonError::into_inner).insert(digest);
 }
 
-fn compiled_here(root: Option<&Path>, note: &str) -> bool {
+fn made_here(root: Option<&Path>, note: &str) -> bool {
     let digest = hex(&sha256(note.as_bytes()));
     root.is_some_and(|root| root.join(&digest).is_file())
         || BUILT.lock().unwrap_or_else(PoisonError::into_inner).contains(&digest)
 }
 
-/// The note about a build. The rules count only with the private one, see `remember`.
-fn note(catalog: &str, sources: &str, terms: &Terms, proofs: Vec<Value>) -> Result<(String, String)> {
-    let rules = json!({"catalog": catalog, "sources": sources, "properties": entries(terms)?});
-    Ok((json::canonical(&rules), json::canonical(&json!({"rules": rules, "proofs": proofs}))))
-}
-
-/// The proofs in the note of the last build. They are suggestions like every other proof: the checker decides.
-fn earlier(store: &Store) -> Vec<Value> {
-    let note = store.note().and_then(|note| json::parse(note.as_bytes()).ok()).unwrap_or_default();
-    note["proofs"].as_array().cloned().unwrap_or_default()
-}
-
 /// The rules of the last build, if this user made it here and it matches the sources.
 pub fn read() -> Result<Terms> {
-    read_in(Path::new(HERE), cache::notes("builds").as_deref())
+    Ok(last(Path::new(HERE), cache::notes(BUILDS).as_deref())?.2)
 }
 
-fn read_in(here: &Path, root: Option<&Path>) -> Result<Terms> {
+/// The last build, if this user made it here and its rules match the sources.
+fn last(here: &Path, root: Option<&Path>) -> Result<(Form, Note, Terms)> {
     let store = Store::new(here);
     let form = Form::read(here)?;
     let Some(raw) = store.note() else {
         return Err(outdated(UNBUILT));
     };
-    let wrong = || invalid!("Invalid project build. Run ethotype build again");
-    let note = json::parse(raw.as_bytes()).map_err(|_| wrong())?;
-    let rules = &note["rules"];
-    if !compiled_here(root, &json::canonical(rules)) {
+    if !made_here(root, &raw) {
         return Err(outdated(
             "The rules in this directory were compiled somewhere else. Run ethotype build if you trust them",
         ));
     }
+    let note = Note::parse(&raw).ok_or_else(|| invalid!("Invalid project build. Run ethotype build again"))?;
     let changed = || outdated("Project changed. Run ethotype build again");
-    if rules["sources"].as_str() != Some(&all_sources(here, &sources(here, &form)?)?) {
+    if note.sources != all_sources(here, &sources(here, &form)?)? {
         return Err(changed());
     }
     let mut terms = Terms::new();
-    for (label, key) in rules["properties"].as_object().ok_or_else(wrong)? {
-        let key = key.as_str().ok_or_else(wrong)?;
+    for (label, key) in &note.rules {
         // A block that somebody removed or changed is written again.
         let rule = property_dag::read(&|key, limit| store.get(key, limit), key).map_err(|_| changed())?;
         terms.insert(label.clone(), rule);
     }
-    if rules["catalog"].as_str() != Some(&snapshot(here, &terms)?) {
+    if note.catalog != cid(&catalog_in(here, &terms, note.index.as_deref())?.raw(), Codec::Raw) {
         return Err(changed());
     }
-    Ok(terms)
+    Ok((form, note, terms))
+}
+
+/// Everything that `ethotype publish` sends, if the last build has checked all of the project as it is now.
+pub fn parcel() -> Result<Parcel> {
+    parcel_in(Path::new(HERE), cache::notes(BUILDS).as_deref())
+}
+
+fn parcel_in(here: &Path, root: Option<&Path>) -> Result<Parcel> {
+    let (form, note, _) = last(here, root)?;
+    for Step { contract, file, digest } in steps(here, &form)? {
+        let what =
+            contract.map_or("The library has".into(), |contract| format!("The proofs in {file} about {contract} have"));
+        need!(note.passed.contains(&digest), "{what} not passed since the last change. Run ethotype build again");
+    }
+    let store = Store::new(here);
+    Parcel::new(here, &form, &note, &|key, limit| store.get(key, limit))
 }
 
 fn outdated(text: &str) -> Error {
@@ -303,8 +382,7 @@ pub fn build() -> Result<String> {
     let proofs: Vec<&(String, Option<String>)> = contracts.iter().flat_map(|contract| &contract.proofs).collect();
     if work.lean.lake() {
         let mut modules = vec![];
-        let library = if proofs.is_empty() { &Source::None } else { &work.form.library };
-        for (source, key) in [(&work.form.model, "model"), (library, "library")] {
+        for (source, key) in [(&work.form.model, "model"), (&work.form.library, "library")] {
             if let Source::Lean(items) = source {
                 modules.extend(form::modules(work.here, items, key)?);
             }
@@ -319,11 +397,14 @@ pub fn build() -> Result<String> {
         }
     }
     work.rules()?;
-    let key = work.save(false)?;
+    work.save(false)?;
     let names: Vec<String> = work.form.contracts.keys().cloned().collect();
     let mut problems = vec![];
-    if !proofs.is_empty() {
+    // A published library is only there for proofs.
+    if !proofs.is_empty() || matches!(work.form.library, Source::Lean(_)) {
         work.library()?;
+    }
+    if !proofs.is_empty() {
         if work.lean.lake() {
             let modules: Vec<String> = proofs.iter().filter_map(|(file, _)| form::module(file)).collect();
             work.generate(&modules)?;
@@ -333,7 +414,7 @@ pub fn build() -> Result<String> {
             problems.extend(work.contract(&name, None)?);
         }
     }
-    work.save(true)?;
+    let key = work.save(true)?;
     need!(problems.is_empty(), "{}", problems.join("\n\n"));
     Ok(key)
 }
@@ -391,7 +472,7 @@ fn prove_in(here: &Path, choice: &Choice, contract: &str, out: Option<&Path>) ->
     let path = here.join(catalog::FILE);
     let old = if sys::present(&path) { Some(catalog::read_text(&path)?) } else { None };
     let mut sheet = Sheet { text: old.clone().unwrap_or_else(|| "[properties]\n".into()) };
-    let label = choose(here, &mut sheet, choice)?;
+    let label = choose(here, &mut sheet, choice, &progress)?;
     let name = target(here, &mut sheet, contract)?;
     sheet.save(&path, old.as_deref())?;
     mark(here, cache::notes(PROJECTS).as_deref());
@@ -458,6 +539,7 @@ fn prove_in(here: &Path, choice: &Choice, contract: &str, out: Option<&Path>) ->
             return Err(failed);
         }
         fs::write(&file, other)?;
+        work.reload()?;
         attempt(&mut work).map_err(|other| {
             let _ = fs::write(&file, &now);
             if other.kind == Kind::Invalid { failed } else { other }
@@ -467,7 +549,7 @@ fn prove_in(here: &Path, choice: &Choice, contract: &str, out: Option<&Path>) ->
 }
 
 /// The rule in ethotype.toml, by its label.
-fn choose(here: &Path, sheet: &mut Sheet, choice: &Choice) -> Result<String> {
+fn choose(here: &Path, sheet: &mut Sheet, choice: &Choice, say: &dyn Fn(&str)) -> Result<String> {
     let form = Form::parse(here, &sheet.text)?;
     let (rule, label, source) = match choice {
         Choice::Own(label) => {
@@ -486,7 +568,7 @@ fn choose(here: &Path, sheet: &mut Sheet, choice: &Choice) -> Result<String> {
                 catalog::FILE
             );
             sheet.rule(label, key, source.as_deref())?;
-            progress(&format!("Added the rule {label} to {}.", catalog::FILE));
+            say(&format!("Added the rule {label} to {}.", catalog::FILE));
             label.clone()
         }
     };
@@ -496,7 +578,7 @@ fn choose(here: &Path, sheet: &mut Sheet, choice: &Choice) -> Result<String> {
     store.rule(rule)?;
     if !rule.model().parts().is_empty() && form.model == Source::None {
         sheet.model(&identity::model_cid(rule.model()))?;
-        progress(&format!("Added the model of {label} to {}.", catalog::FILE));
+        say(&format!("Added the model of {label} to {}.", catalog::FILE));
     }
     Ok(label)
 }
@@ -555,34 +637,12 @@ fn proofs_in(here: &Path, reference: &str, code: &[u8]) -> Vec<(PathBuf, Vec<u8>
     let store = Store::new(here);
     let digest = hex(&sha256(code));
     let label = reference.rsplit('/').next().unwrap_or(reference);
-    let fits = |proof: &Value| {
-        proof["sha256"] == *digest && [&proof["rule"], &proof["property"]].iter().any(|name| **name == *label)
-    };
-    let found = earlier(&store).into_iter().filter(fits);
-    let keys = found.filter_map(|proof| proof["proof"].as_str().map(String::from));
-    keys.filter_map(|key| Some((store.path(&key), store.block(&key, limits::BLOCK)?))).collect()
-}
-
-/// A proof that has passed the check of a wallet.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Proved {
-    pub contract: String,
-    pub label: String,
-    pub property: String,
-    pub claim: Claim,
-    /// The CID of the block.
-    pub proof: String,
-    /// The SHA-256 of the contract.
-    pub digest: String,
-    pub theorem: String,
-}
-
-impl Proved {
-    fn json(&self) -> Value {
-        let Self { contract, label, property, claim, proof, digest, theorem } = self;
-        json!({"contract": contract, "rule": label, "property": property, "claim": claim.name(), "proof": proof,
-            "sha256": digest, "theorem": theorem})
-    }
+    // These are suggestions like every other proof, whoever wrote the note. The checker decides.
+    let proofs = store.note().and_then(|note| Note::parse(&note)).unwrap_or_default().proofs;
+    let found = proofs
+        .into_iter()
+        .filter(|proof| proof.digest == digest && [&proof.label, &proof.property].contains(&&label.to_string()));
+    found.filter_map(|proof| Some((store.path(&proof.proof), store.block(&proof.proof, limits::BLOCK)?))).collect()
 }
 
 /// One build.
@@ -600,7 +660,10 @@ struct Work<'a> {
     model: String,
     sources: String,
     terms: Terms,
+    steps: Vec<Step>,
     proved: Vec<Proved>,
+    /// The digests of the steps that are done.
+    passed: BTreeSet<String>,
 }
 
 /// Run something that Lean says a lot about. In a quiet build its messages appear only with an error.
@@ -638,6 +701,8 @@ impl<'a> Work<'a> {
             here,
             quiet,
             sources: sources(here, &form)?,
+            // From before anything is compiled. So a step with a file that changes meanwhile does not count.
+            steps: steps(here, &form)?,
             form,
             store,
             memory: Memory::new(),
@@ -648,6 +713,7 @@ impl<'a> Work<'a> {
             model: identity::model_cid(&Text::default()),
             terms: Terms::new(),
             proved: vec![],
+            passed: BTreeSet::new(),
         })
     }
 
@@ -689,31 +755,57 @@ impl<'a> Work<'a> {
             sources(self.here, &Form::read(self.here)?)? == self.sources,
             "Project changed while building. Run ethotype build again"
         );
-        let key = snapshot(self.here, &self.terms)?;
-        let mut proofs: Vec<Value> = self.proved.iter().map(Proved::json).collect();
-        if !whole {
-            let rules = entries(&self.terms)?;
-            let new = |old: &Value| {
-                !self.proved.iter().any(|new| old["contract"] == *new.contract && old["rule"] == *new.label)
-            };
-            let there = |old: &Value| {
-                let name = |key: &str| old[key].as_str().unwrap_or_default().to_string();
-                self.form.contracts.contains_key(&name("contract"))
-                    && rules.get(&name("rule")) == Some(&name("property"))
-            };
-            proofs.extend(earlier(&self.store).into_iter().filter(|old| new(old) && there(old)));
-        }
-        let (rules, whole) = note(&key, &all_sources(self.here, &self.sources)?, &self.terms, proofs)?;
-        self.store.save(&whole)?;
-        remember(cache::notes("builds").as_deref(), &rules);
-        Ok(key)
+        let (root, rules) = (cache::notes(BUILDS), entries(&self.terms)?);
+        let sources = all_sources(self.here, &self.sources)?;
+        let old = self.store.note().filter(|note| !whole && made_here(root.as_deref(), note));
+        let old = old.and_then(|note| Note::parse(&note)).unwrap_or_default();
+        let new = |old: &Proved| !self.proved.iter().any(|new| old.contract == new.contract && old.label == new.label);
+        let there = |old: &Proved| {
+            rules.get(&old.label) == Some(&old.property)
+                && self.form.contracts.contains_key(&old.contract)
+                && self.code(&old.contract).is_ok_and(|code| hex(&sha256(&code)) == old.digest)
+        };
+        let mut proofs = self.proved.clone();
+        proofs.extend(old.proofs.into_iter().filter(|old| new(old) && there(old)));
+        proofs.sort_by(|a, b| (&a.contract, &a.label).cmp(&(&b.contract, &b.label)));
+        // What passed with other rules, another model or other packages has to pass again.
+        let same = old.sources == sources;
+        let mut passed = if same { old.passed } else { BTreeSet::new() };
+        passed.extend(self.passed.clone());
+        passed.retain(|digest| self.steps.iter().any(|step| step.digest == *digest));
+        let library = self.below.libraries.last().map(|library| identity::library_cid(library));
+        let index = match &listed(&proofs)[..] {
+            [] => None,
+            proofs => Some(self.store.put(&ipfs::index(proofs)?, Codec::Dag)?),
+        };
+        let catalog = self.store.put(&catalog_in(self.here, &self.terms, index.as_deref())?.raw(), Codec::Raw)?;
+        let note = Note {
+            catalog: catalog.clone(),
+            index,
+            model: (self.form.model != Source::None).then(|| self.model.clone()),
+            library: library.or(old.library.filter(|_| same)),
+            passed,
+            proofs,
+            rules,
+            sources,
+        };
+        self.store.save(&note.json())?;
+        remember(root.as_deref(), &note.json());
+        Ok(catalog)
     }
 
     /// Read ethotype.toml again after an edit that changes no rule.
     fn reload(&mut self) -> Result {
         self.form = Form::read(self.here)?;
         self.sources = sources(self.here, &self.form)?;
+        self.steps = steps(self.here, &self.form)?;
         Ok(())
+    }
+
+    /// Note that a step has passed: one file about a contract or all of them, or without a contract the library.
+    fn pass(&mut self, contract: Option<&str>, only: Option<&str>) {
+        let done = |step: &&Step| step.contract.as_deref() == contract && only.is_none_or(|only| only == step.file);
+        self.passed.extend(self.steps.iter().filter(done).map(|step| step.digest.clone()));
     }
 
     /// Note a proof of this rule and this contract and say where it is, if there is one.
@@ -940,9 +1032,7 @@ impl<'a> Work<'a> {
     }
 
     fn code(&self, contract: &str) -> Result<Vec<u8>> {
-        let path = self.here.join(&self.form.contracts[contract].code);
-        read_runtime(&path)
-            .map_err(|err| if err.kind == Kind::Invalid { invalid!("{}: {err}", path.display()) } else { err })
+        code_in(self.here, &self.form, contract)
     }
 
     /// The modules with the definitions that a published rule names.
@@ -993,6 +1083,14 @@ impl<'a> Work<'a> {
             match entry {
                 Entry::Cid(key) => {
                     self.published(&label)?;
+                    // The catalog of this project lists it too, so it has to be a rule.
+                    let note = Memory::key(&["inspected", &tools_key(), &key]);
+                    if self.memory.get(&note).is_none() {
+                        let question = Question::Inspect { rule: &self.terms[&label], name: None };
+                        heard(true, |log| check::ask(question, log, Limit::seconds(limits::WAIT)))
+                            .map_err(|err| Error { text: format!("The published rule {label}: {err}"), ..err })?;
+                        self.memory.put(&note, "");
+                    }
                     self.say(&format!("{label} {key} (published)"));
                 }
                 Entry::Lean { file, inputs } => {
@@ -1131,7 +1229,9 @@ impl<'a> Work<'a> {
                 };
             }
         }
-        self.layers(&self.below.clone())
+        self.layers(&self.below.clone())?;
+        self.pass(None, None);
+        Ok(())
     }
 
     /// The rules that a theorem of this project can name, with the names of their definitions.
@@ -1194,6 +1294,9 @@ impl<'a> Work<'a> {
         let mut problems = built.problems;
         for proof in built.proofs {
             problems.extend(self.check(name, &code, &proof, &below)?);
+        }
+        if problems.is_empty() {
+            self.pass(Some(name), only);
         }
         Ok(problems)
     }
@@ -1324,6 +1427,13 @@ impl<'a> Work<'a> {
         let below = if rule.model().parts().is_empty() { &plain } else { below };
         self.bench()?.count(below, &rule, code, &raw, &premises, &values)
     }
+}
+
+fn code_in(here: &Path, form: &Form, contract: &str) -> Result<Vec<u8>> {
+    let contract = form.contracts.get(contract).ok_or_else(|| invalid!("No contract named {contract}"))?;
+    let path = here.join(&contract.code);
+    read_runtime(&path)
+        .map_err(|err| if err.kind == Kind::Invalid { invalid!("{}: {err}", path.display()) } else { err })
 }
 
 /// So much of a rule that the rest of a build stays on the screen.
@@ -1503,13 +1613,19 @@ mod tests {
         assert_eq!(cut, format!("{}\n{last}", text(SHOWN)));
     }
 
-    /// A project with two rules, one of them on a model, and the notes of a build of it.
+    /// A project with two rules, one of them on a model, and a proof.
     fn example(here: &Path) -> (Terms, Vec<Proved>) {
         let text: Vec<u8> = (0..100_000).flat_map(|i| format!("{i:011}\n").into_bytes()).collect();
         let model = Arc::new(Text::cut(&text).unwrap());
         let terms = Terms::from([("own".into(), Rule::new(OWN, model)), ("plain".into(), Rule::plain(TERM))]);
         for (name, text) in [
-            ("ethotype.toml", "model = [\"Own\"]\n[properties]\nown = \"Rule.lean\"\nplain = \"Plain.lean\"\n"),
+            (
+                "ethotype.toml",
+                "model = [\"Own\"]\n[properties]\nown = \"Rule.lean\"\nplain = \"Plain.lean\"\n\
+                 [contracts.token]\ncode = \"token.hex\"\nproofs = [\"Token.lean\"]\n",
+            ),
+            ("token.hex", "0001"),
+            ("Token.lean", "import Plain"),
             ("Own.lean", "-- model"),
             ("Rule.lean", "import Own"),
             ("Plain.lean", "-- rule"),
@@ -1519,12 +1635,14 @@ mod tests {
         let store = Store::new(here);
         store.create().unwrap();
         terms.values().for_each(|rule| drop(store.rule(rule).unwrap()));
+        let header = Header { claim: Claim::Fail, library: None, evaluator: None, premises: vec![] };
+        let block = models::deflate(format!("{}\n", header.line(&[0, 1])).as_bytes(), 6);
         let proof = Proved {
             contract: "token".into(),
             label: "plain".into(),
             property: identity::property_id(&terms["plain"]).unwrap(),
             claim: Claim::Fail,
-            proof: store.put(b"proof", Codec::Raw).unwrap(),
+            proof: store.put(&block, Codec::Raw).unwrap(),
             digest: hex(&sha256(&[0, 1])),
             theorem: "Token.plain".into(),
         };
@@ -1537,20 +1655,31 @@ mod tests {
         let (here, root) = (folder.path(), Some(notes.path()));
         let (terms, proofs) = example(here);
         let build = || {
-            let sources = all_sources(here, &sources(here, &Form::read(here).unwrap()).unwrap()).unwrap();
-            let (rules, whole) =
-                note(&snapshot(here, &terms).unwrap(), &sources, &terms, proofs.iter().map(Proved::json).collect())
-                    .unwrap();
-            Store::new(here).save(&whole).unwrap();
-            (rules, whole)
+            let form = Form::read(here).unwrap();
+            let index = Store::new(here).put(&ipfs::index(&listed(&proofs)).unwrap(), Codec::Dag).unwrap();
+            let catalog = catalog_in(here, &terms, Some(&index)).unwrap().raw();
+            let note = Note {
+                catalog: Store::new(here).put(&catalog, Codec::Raw).unwrap(),
+                index: Some(index),
+                model: Some(identity::model_cid(terms["own"].model())),
+                passed: steps(here, &form).unwrap().into_iter().map(|step| step.digest).collect(),
+                proofs: proofs.clone(),
+                rules: entries(&terms).unwrap(),
+                sources: all_sources(here, &sources(here, &form).unwrap()).unwrap(),
+                ..Note::default()
+            };
+            Store::new(here).save(&note.json()).unwrap();
+            note.json()
         };
-        let outdated = || read_in(here, root).unwrap_err();
+        let read = || last(here, root).map(|(_, _, terms)| terms);
+        let outdated = || read().unwrap_err();
         assert_eq!((outdated().kind, outdated().text.contains("not compiled yet")), (Kind::Outdated, true));
-        let (rules, whole) = build();
+        let whole = build();
         // A build that this user has not made here.
         assert!(outdated().text.contains("somewhere else"));
-        remember(root, &rules);
-        assert_eq!(read_in(here, root).unwrap(), terms);
+        assert!(parcel_in(here, root).unwrap_err().text.contains("somewhere else"));
+        remember(root, &whole);
+        assert_eq!(read().unwrap(), terms);
         // Its proofs are found by the contract and the name or the CID of the rule.
         let property = &proofs[0].property;
         for (reference, code, count) in [
@@ -1570,14 +1699,16 @@ mod tests {
             ("lake-manifest.json", "other"),
             ("ethotype.toml", "indexes = []\nmodel = [\"Own\"]\n[properties]\nplain = \"Plain.lean\"\n"),
         ] {
+            assert!(parcel_in(here, root).is_ok());
             let old = fs::read(here.join(name)).ok();
             fs::write(here.join(name), text).unwrap();
             assert_eq!(outdated().text, "Project changed. Run ethotype build again", "{name}");
+            assert_eq!(parcel_in(here, root).unwrap_err().text, outdated().text);
             match old {
                 Some(old) => fs::write(here.join(name), old).unwrap(),
                 None => fs::remove_file(here.join(name)).unwrap(),
             }
-            assert_eq!(read_in(here, root).unwrap(), terms);
+            assert_eq!(read().unwrap(), terms);
         }
         // The rules come from the note that this user has, and their blocks from anywhere.
         let own = identity::property_id(&terms["own"]).unwrap();
@@ -1592,8 +1723,77 @@ mod tests {
         Store::new(here).rule(&terms["own"]).unwrap();
         for bad in ["", "[]", "1", "{}", "null"] {
             Store::new(here).save(bad).unwrap();
-            assert!(read_in(here, root).is_err() && proofs_in(here, "plain", &[0, 1]).is_empty());
+            remember(root, bad);
+            assert!(read().is_err() && proofs_in(here, "plain", &[0, 1]).is_empty());
         }
+    }
+
+    #[test]
+    fn all_blocks_behind_the_catalog_are_published() {
+        let (folder, notes) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let (here, root) = (folder.path(), Some(notes.path()));
+        let (terms, mut proofs) = example(here);
+        // This process remembers its builds, and another test must not take this one for its own.
+        proofs[0].theorem = "Token.published".into();
+        let form = Form::read(here).unwrap();
+        let store = Store::new(here);
+        let index = store.put(&ipfs::index(&listed(&proofs)).unwrap(), Codec::Dag).unwrap();
+        let catalog = store.put(&catalog_in(here, &terms, Some(&index)).unwrap().raw(), Codec::Raw).unwrap();
+        let note = Note {
+            catalog: catalog.clone(),
+            index: Some(index.clone()),
+            model: Some(identity::model_cid(terms["own"].model())),
+            passed: steps(here, &form).unwrap().into_iter().map(|step| step.digest).collect(),
+            proofs: proofs.clone(),
+            rules: entries(&terms).unwrap(),
+            sources: all_sources(here, &sources(here, &form).unwrap()).unwrap(),
+            ..Note::default()
+        };
+        let save = |note: &Note| {
+            store.save(&note.json()).unwrap();
+            remember(root, &note.json());
+        };
+        save(&note);
+        let parcel = parcel_in(here, root).unwrap();
+        assert_eq!(parcel.summary, "the model, 2 rules, 1 proof, the index and the catalog");
+        assert_eq!((&parcel.catalog, &parcel.index, &parcel.foreign), (&catalog, &Some(index.clone()), &vec![]));
+        // The project has no other blocks. The last three rest on the ones before.
+        let mut sent = parcel.blocks.clone();
+        assert_eq!(sent[sent.len() - 3..], [proofs[0].proof.clone(), index.clone(), catalog]);
+        sent.sort();
+        let mut there: Vec<_> = fs::read_dir(here.join(".ethotype/blocks"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        there.sort();
+        assert_eq!(sent, there);
+        // A theorem or a contract that has changed has to pass again, and what Ethotype writes does not count.
+        let again =
+            "The proofs in Token.lean about token have not passed since the last change. Run ethotype build again";
+        for (name, text) in [("Token.lean", "import Plain -- other"), ("token.hex", "0002")] {
+            let old = fs::read(here.join(name)).unwrap();
+            fs::write(here.join(name), text).unwrap();
+            assert_eq!(parcel_in(here, root).unwrap_err().text, again, "{name}");
+            fs::write(here.join(name), old).unwrap();
+        }
+        generated::write(here, "Ethotype.Token", "-- generated").unwrap();
+        assert_eq!(parcel_in(here, root).unwrap(), parcel);
+        save(&Note { passed: BTreeSet::new(), ..note.clone() });
+        assert_eq!(parcel_in(here, root).unwrap_err().text, again);
+        // A block that is gone or damaged.
+        save(&note);
+        fs::write(store.path(&proofs[0].proof), "other").unwrap();
+        assert!(parcel_in(here, root).unwrap_err().text.contains("missing"));
+        // A catalog has room for the index of the project.
+        let text = fs::read_to_string(here.join("ethotype.toml")).unwrap();
+        let many: Vec<String> = (0..4u8).map(|n| format!("\"{}\"", cid(&[n], Codec::Dag))).collect();
+        fs::write(here.join("ethotype.toml"), format!("indexes = [{}]\n{text}", many.join(", "))).unwrap();
+        assert!(catalog_in(here, &terms, None).is_ok());
+        assert!(catalog_in(here, &terms, Some(&index)).unwrap_err().text.contains("at most 4 proof indexes"));
+        fs::write(here.join("ethotype.toml"), format!("indexes = [{}, \"{index}\"]\n{text}", many[..3].join(", ")))
+            .unwrap();
+        let indexes = catalog_in(here, &terms, Some(&index)).unwrap().indexes;
+        assert_eq!((indexes.len(), &indexes[0]), (4, &index));
     }
 
     #[test]
@@ -1646,23 +1846,23 @@ mod tests {
             label: label.into(),
             source: Some("example.org".into()),
         };
-        assert_eq!(choose(here, &mut sheet, &far(plain, "plain")).unwrap(), "plain");
+        assert_eq!(choose(here, &mut sheet, &far(plain, "plain"), &|_| {}).unwrap(), "plain");
         assert!(!sheet.text.contains("model"));
-        assert_eq!(choose(here, &mut sheet, &far(own, "own")).unwrap(), "own");
+        assert_eq!(choose(here, &mut sheet, &far(own, "own"), &|_| {}).unwrap(), "own");
         let (key, model) = (identity::property_id(own).unwrap(), identity::model_cid(own.model()));
         assert!(sheet.text.starts_with(&format!("model = \"{model}\"\n\n[properties]\n")), "{}", sheet.text);
         assert!(sheet.text.contains(&format!("\nown = {{ cid = \"{key}\", source = \"example.org\" }}\n")));
         // The same rule under any name, and its blocks are there.
         let known = sheet.text.clone();
-        assert_eq!(choose(here, &mut sheet, &far(own, "other")).unwrap(), "own");
-        assert_eq!(choose(here, &mut sheet, &Choice::Own("own".into())).unwrap(), "own");
+        assert_eq!(choose(here, &mut sheet, &far(own, "other"), &|_| {}).unwrap(), "own");
+        assert_eq!(choose(here, &mut sheet, &Choice::Own("own".into()), &|_| {}).unwrap(), "own");
         assert_eq!(sheet.text, known);
         let store = Store::new(here);
         assert_eq!(property_dag::read(&|key, limit| store.get(key, limit), &key).unwrap(), *own);
         let other = Rule::plain(TERM.replace("True", "False"));
-        let err = choose(here, &mut sheet, &far(&other, "plain")).unwrap_err().text;
+        let err = choose(here, &mut sheet, &far(&other, "plain"), &|_| {}).unwrap_err().text;
         assert!(err.contains("plain is something else in ethotype.toml") && err.contains("other-plain = "), "{err}");
-        assert!(choose(here, &mut sheet, &Choice::Own("absent".into())).is_err());
+        assert!(choose(here, &mut sheet, &Choice::Own("absent".into()), &|_| {}).is_err());
     }
 
     #[test]
@@ -1671,13 +1871,13 @@ mod tests {
         let root = Some(folder.path());
         // No other test uses these texts.
         let (ours, foreign) = ("{\"catalog\":\"ours\"}", "{\"catalog\":\"foreign\"}");
-        assert!(!compiled_here(root, ours) && !compiled_here(None, ours));
+        assert!(!made_here(root, ours) && !made_here(None, ours));
         // Without a cache, a build counts in this process only.
         remember(None, ours);
-        assert!(compiled_here(None, ours) && !compiled_here(root, foreign));
+        assert!(made_here(None, ours) && !made_here(root, foreign));
         // Another process left this note.
         fs::write(folder.path().join(hex(&sha256(foreign.as_bytes()))), "").unwrap();
-        assert!(compiled_here(root, foreign) && !compiled_here(None, foreign));
+        assert!(made_here(root, foreign) && !made_here(None, foreign));
     }
 
     #[test]

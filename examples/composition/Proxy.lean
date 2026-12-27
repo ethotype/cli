@@ -1,4 +1,5 @@
-import Target
+import Delegates
+import Ethotype.Proxy
 
 -- The immediate operand of PUSH1 is the storage slot.
-theorem certificate : Target.property Target.runtime := by rfl
+theorem Proxy.delegates : Delegates Proxy.code := by rfl

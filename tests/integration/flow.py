@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -14,9 +15,9 @@ from local import ETHOTYPE, run, swarm, wallet
 PUBLISHER = ETHOTYPE
 
 
-def cli(env, executable, *args, status=0, quiet=False):
-    result = subprocess.run([executable, *args], env=env, cwd=env["HOME"], capture_output=True,
-                            timeout=180, text=True)
+def cli(env, executable, *args, status=0, quiet=False, cwd=None):
+    result = subprocess.run([executable, *args], env=env, cwd=cwd or env["HOME"], capture_output=True,
+                            timeout=600, text=True)
     if result.stderr and (not quiet or result.returncode != status):
         print(result.stderr.rstrip(), flush=True)
     output = result.stdout.strip()
@@ -25,22 +26,81 @@ def cli(env, executable, *args, status=0, quiet=False):
     return output
 
 
-def publish_example(name, runtime, community, developer, client):
-    """Build a single-rule example offline, then publish from two separate nodes."""
-    example = ROOT / "examples" / name
-    with tempfile.TemporaryDirectory(prefix="ethotype-example-") as tmp:
-        for path in (example / "ethotype.toml", *example.glob("*.lean")):
-            (Path(tmp) / path.name).write_bytes(path.read_bytes())
-        author = dict(community, HOME=tmp)
-        offline = author.copy()
-        del offline["IPFS_PATH"]
-        cli(offline, PUBLISHER, "build", quiet=True)
-        prop = cli(offline, PUBLISHER, "id", name)
-        published = cli(author, PUBLISHER, "publish", "property", name, quiet=True)
-    if published != prop:
-        raise RuntimeError("Published property differs from the offline build")
-    proof = cli(developer, PUBLISHER, "publish", "proof", prop, runtime,
-                "--lean", example / "Proof.lean", quiet=True)
+class Project:
+    """A folder of its own for somebody who writes rules or proves them. It uses the node of this person."""
+
+    def __init__(self, env):
+        self.env, self.folder = env, Path(tempfile.mkdtemp(prefix="project-", dir=env["HOME"]))
+
+    def run(self, *args, status=0, **settings):
+        return cli(dict(self.env, **settings), PUBLISHER, *args, status=status, quiet=True, cwd=self.folder)
+
+    def write(self, **files):
+        """Lean files by the names of their modules."""
+        for name, text in files.items():
+            (self.folder / f"{name}.lean").write_text(text)
+
+    def settings(self, text):
+        """Add lines at the end of ethotype.toml."""
+        path = self.folder / "ethotype.toml"
+        path.write_text((path.read_text() if path.exists() else "") + text)
+
+    def contract(self, name, code, *proofs):
+        """The bytes of a contract in hex, and the Lean files with the theorems about it."""
+        (self.folder / f"{name}.hex").write_text(code)
+        self.settings(f'\n[contracts.{name}]\ncode = "{name}.hex"\nproofs = {json.dumps([f"{file}.lean" for file in proofs])}\n')
+
+    def publish(self, *options):
+        """Build without IPFS, unless a published rule has to come first, and publish what was built. Returns the catalog."""
+        offline = {} if re.search('"bafy', (self.folder / "ethotype.toml").read_text()) else {"IPFS_PATH": "/nonexistent"}
+        reviewed = self.run("build", **offline)
+        if self.run("publish", "--expect", reviewed, *options) != reviewed:
+            raise RuntimeError("The published catalog differs from the build")
+        return reviewed
+
+    def note(self):
+        return json.loads((self.folder / ".ethotype/build.json").read_text())
+
+    def rules(self):
+        return self.note()["properties"]
+
+    def proof(self, rule, contract):
+        """The CID of a proof, which the wallet never gets from us."""
+        found, = [proof["proof"] for proof in self.note()["proofs"] if (proof["rule"], proof["contract"]) == (rule, contract)]
+        return found
+
+
+def rules_of(example, env):
+    """Somebody publishes the rules of an example, without its contracts. Returns the project."""
+    folder, author = ROOT / "examples" / example, Project(env)
+    text = (folder / "ethotype.toml").read_text().split("\n[contracts.")[0]
+    author.settings(text)
+    files = [folder / f"{name}.lean" for name in re.findall(r'"(\w+)(?:\.lean)?"', text)]
+    author.write(**{path.stem: path.read_text() for path in files if path.is_file()})
+    author.publish()
+    return author
+
+
+def develop(env, example, rules, contract, code, *files):
+    """Somebody else proves published rules for one contract, with theorems of an example. These import the rules by
+    their CIDs here. Returns the CIDs of the proofs by rule."""
+    names = {label: "".join(word.capitalize() for word in label.split("-")) for label in rules}
+    own = "|".join(names.values())
+    text = {file: re.sub(rf"(?m)^import ({own})$", r"import Ethotype.\1", (ROOT / "examples" / example / f"{file}.lean").read_text())
+            for file in files}
+    used = [label for label, name in names.items() if any(f"import Ethotype.{name}\n" in lines for lines in text.values())]
+    project = Project(env)
+    project.settings("[properties]\n" + "".join(f'{label} = "{rules[label]}"\n' for label in used))
+    project.contract(contract, code, *files)
+    project.write(**text)
+    project.publish()
+    return {proof["rule"]: proof["proof"] for proof in project.note()["proofs"]}
+
+
+def publish_example(name, contract, runtime, community, developer, client):
+    """One node publishes the rule of an example, and another one a proof about it."""
+    rules = rules_of(name, community).rules()
+    prop, proof = rules[name], develop(developer, name, rules, contract, runtime.read_text(), "Proof")[name]
     if not received(developer) or received(client):
         raise RuntimeError("Expected developer downloads and a cold wallet")
     print("Property", prop)

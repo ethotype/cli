@@ -12,7 +12,7 @@ def run_flow():
         runtime = lab.build / "ImmediateExit.hex"
         digest = runtime_digest(runtime)
 
-        prop, proof = publish_example("owner-check", runtime, lab.community, lab.developer, lab.client)
+        prop, proof = publish_example("owner-check", "immediate-exit", runtime, lab.community, lab.developer, lab.client)
         print("The runtime must be shorter than 512 bytes and slot 0 must match the expected owner.")
         print("This assumes the storage layout. It cannot establish spending authority.")
         print("Alice", owner)

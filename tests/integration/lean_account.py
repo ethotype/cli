@@ -99,7 +99,7 @@ def run_flow(source):
             print("Bootloader", bootloader)
             print("Verifier  ", verifier)
             print("Signer    ", signer)
-            prop, proof = publish_example("lean-account", runtime, *nodes)
+            prop, proof = publish_example("lean-account", "proxy", runtime, *nodes)
             print("Check the proxy runtime and initial signer configuration.")
 
             def check(label, address, verdict, **overrides):

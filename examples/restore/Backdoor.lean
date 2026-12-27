@@ -1,10 +1,11 @@
-import Target
+import RequireBoth
+import Ethotype.Backdoor
 
 set_option maxRecDepth 8192
 set_option maxHeartbeats 4000000
 
 -- A single counterexample refutes the universal rule. Neither device signed.
-theorem certificate : ¬ Target.property Target.runtime := by
+theorem Backdoor.not_require_both : ¬ RequireBoth Backdoor.code := by
   intro followsRule
   have adminAlone := followsRule false false true
   change some true = some false at adminAlone

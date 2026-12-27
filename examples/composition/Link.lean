@@ -1,4 +1,7 @@
-import Target
+import Delegates
+import Guarded
+import OwnerOnly
+import Ethotype.Proxy
 
 def evaluate (owner expected : Nat) : Bool := owner == expected
 
@@ -9,10 +12,10 @@ private theorem delegate (slot amount : Option Nat)
   rfl
 
 -- No implementation address or byte sequence is baked into this theorem.
-theorem certificate (impl : ByteArray)
-    (hp : Target.p0 Target.runtime) (hi : Target.p1 impl)
+theorem Proxy.owner_only (impl : ByteArray)
+    (hp : Delegates Proxy.code) (hi : Guarded impl)
     (owner expected : Nat) :
-    Target.property Target.runtime impl owner expected ↔
+    OwnerOnly Proxy.code impl owner expected ↔
       evaluate owner expected = true := by
   constructor
   · intro h

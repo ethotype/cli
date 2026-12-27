@@ -1,13 +1,16 @@
-import Target
+import OutsiderSafe
+import OwnerPaid
+import Candidates
+import Ethotype.Proxy
 
 def evaluate (owner expected : Nat) : Bool := owner == expected
 
 -- Both candidates need the outsider guarantee. Only the first needs to
 -- attempt the full payment to its owner. No candidate bytes are fixed here.
-theorem certificate (first second : ByteArray)
-    (p : Target.p0 first) (q : Target.p1 first) (r : Target.p2 second)
+theorem Proxy.candidates (first second : ByteArray)
+    (p : OutsiderSafe first) (q : OwnerPaid first) (r : OutsiderSafe second)
     (owner expected : Nat) :
-    Target.property Target.runtime first second owner expected ↔
+    Candidates Proxy.code first second owner expected ↔
       evaluate owner expected = true := by
   constructor
   · intro h

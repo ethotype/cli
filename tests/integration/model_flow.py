@@ -2,17 +2,14 @@
 import json
 import os
 from pathlib import Path
-import shutil
-import zlib
 
 from chain import rpc
-from flow import PUBLISHER, cli, expect_proof, fetch, received, runtime_digest, scenario
-from formats import DAG, ROOT, cid, library_block, model_block, property_cid, text_blocks
-from local import put
+from flow import Project, cli, expect_proof, fetch, received, rules_of, runtime_digest, scenario
+from formats import undag, unpack
+from local import get
 
-EXAMPLE = ROOT / "examples/own-model"
 # What a proof about any contract can use: the rule follows from two things that Lean computes.
-LEMMAS = """import Opcodes
+LEMMAS = """import Model
 namespace Lemmas
 
 /-- What Lean computes in one go over the list of all opcodes. -/
@@ -27,9 +24,10 @@ theorem own (code : ByteArray) (h : clean (Opcodes.instructions code) = true) :
 
 end Lemmas
 """
-NAMED = """import Target
-import Lemmas
-theorem certificate : Target.property Target.runtime := Lemmas.own _ (by decide +kernel)
+NAMED = """import Lemmas
+import Ethotype.OwnCodeOnly
+import Ethotype.Simple
+theorem Simple.own_code_only : OwnCodeOnly Simple.code := Lemmas.own _ (by decide +kernel)
 """
 
 
@@ -45,20 +43,9 @@ def runs_foreign_code(code):
 
 def run_flow():
     with scenario() as lab:
-        author, developer = lab.work / "author", lab.work / "developer"
-        for folder, files in ((author, ("Opcodes.lean", "OwnCodeOnly.lean", "ethotype.toml")),
-                              (developer, ("Opcodes.lean", "Proof.lean"))):
-            folder.mkdir()
-            for name in files:
-                shutil.copy(EXAMPLE / name, folder)
-        (developer / "ethotype.toml").write_text('model = ["Opcodes"]\n')
-        lab.community["HOME"], lab.developer["HOME"] = str(author), str(developer)
-
-        cli(lab.community, PUBLISHER, "build", quiet=True)
-        prop = cli(lab.community, PUBLISHER, "id", "own-code-only")
-        catalog = cli(lab.community, PUBLISHER, "publish", quiet=True)
-        ref = f"{catalog}/own-code-only"
-        assert json.loads(lab.wallet("list", catalog, "--json")) == {"own-code-only": prop}
+        author = rules_of("own-model", lab.community)
+        prop, ref = author.rules()["own-code-only"], f"{author.note()['catalog']}/own-code-only"
+        assert json.loads(lab.wallet("list", author.note()["catalog"], "--json")) == {"own-code-only": prop}
         shown = lab.wallet("show", ref, "--print", "Opcodes.length")
         print(shown)
         assert "def Opcodes.length" in shown and prop in shown
@@ -69,20 +56,20 @@ def run_flow():
         rpc(lab.url, "anvil_setCode", lab.addresses["Proxy"], f"0x363d3d373d3d3d363d73{target}5af43d82803e903d91602b57fd5bf3")
         rpc(lab.url, "evm_mine")
         block = rpc(lab.url, "eth_blockNumber")
-        proof = (EXAMPLE / "Proof.lean").read_text()
+        # The developer has no file of the author. Lean computes both answers, and prove finds out which one holds.
+        developer = Project(lab.developer)
+        developer.run("init", ref)
+        codes = {name: rpc(lab.url, "eth_getCode", lab.addresses[name], block)[2:] for name in ("Simple", "Proxy")}
+        for name, code in codes.items():
+            (developer.folder / f"{name}.hex").write_text(code)
+            assert developer.run("prove", "own-code-only", f"{name}.hex").startswith("CHECKED ")
+        developer.publish()
         verdicts = set()
-        for name in ("Simple", "Proxy"):
-            addr = lab.addresses[name]
-            code = rpc(lab.url, "eth_getCode", addr, block)
-            runtime = developer / f"{name}.hex"
-            runtime.write_text(code[2:])
-            verdict = "FAIL" if runs_foreign_code(bytes.fromhex(code[2:])) else "PASS"
+        for name, code in codes.items():
+            addr, runtime = lab.addresses[name], developer.folder / f"{name}.hex"
+            verdict = "FAIL" if runs_foreign_code(bytes.fromhex(code)) else "PASS"
             verdicts.add(verdict)
-            if verdict == "FAIL":
-                (developer / "Proof.lean").write_text(proof.replace(": Target", ": ¬ Target"))
-            else:
-                (developer / "Proof.lean").write_text(proof)
-            key = cli(lab.developer, PUBLISHER, "publish", "proof", ref, runtime, "--lean", developer / "Proof.lean", quiet=True)
+            key = developer.proof("own-code-only", name.lower())
             before = received(lab.client)
             result = lab.wallet("check", ref, addr, status=int(verdict == "FAIL"))
             expect_proof(result, verdict, block, key, runtime_digest(runtime), url=lab.url)
@@ -93,50 +80,40 @@ def run_flow():
         # A saved copy needs neither IPFS nor the author's source.
         saved = Path(lab.client["HOME"]) / "saved"
         lab.wallet("fetch", ref, "--out", saved)
-        evidence = saved / "proof.pcc"
+        evidence = saved / "proof.zlib"
         evidence.write_bytes(fetch(lab.client, lab.reader, key))
         (saved / "code.hex").write_text(runtime.read_text())
         offline = dict(lab.client, HOME=str(saved), IPFS_PATH=str(saved / "none"), ETHOTYPE_INDEXES="disabled",
                        ELAN_HOME=lab.client.get("ELAN_HOME", os.path.expanduser("~/.elan")))
         del offline["ETH_RPC_URL"]
-        result = cli(offline, lab.reader, "check", "own-code-only", "code.hex", "--proof", "proof.pcc",
+        result = cli(offline, lab.reader, "check", "own-code-only", "code.hex", "--proof", "proof.zlib",
                      status=int(verdict == "FAIL"))
         expect_proof(result, verdict, None, key, runtime_digest(runtime))
         print("Offline", result)
-        with_library(lab, prop, developer / "Simple.hex")
+        with_library(lab, ref, prop, developer.folder / "Simple.hex")
 
 
-def with_library(lab, prop, runtime):
-    """A proof can name a library of theorems. The developer pins its blocks beside the proof, and the wallet
-    fetches them because the proof names them. No command publishes a library, so the blocks go to the node one by one.
-    """
-    folder = lab.work / "library"
-    folder.mkdir()
-    shutil.copy(EXAMPLE / "Opcodes.lean", folder)
-    (folder / "Lemmas.lean").write_text(LEMMAS)
-    (folder / "Named.lean").write_text(NAMED)
-    author = dict(lab.developer, HOME=str(folder))
-    (folder / "rule.expr").write_bytes(fetch(lab.developer, PUBLISHER, "--predicate", prop))
-    model = ("lean-export", "--model", "Opcodes.lean", "definitions.ndjson")
-    cli(author, PUBLISHER, "lean-export", "--define", "Opcodes.lean", "definitions.ndjson", quiet=True)
-    cli(author, PUBLISHER, *model, "--define-library", "Lemmas.lean", "lemmas.ndjson", "Lemmas.own", quiet=True)
-    cli(author, PUBLISHER, *model, "--library", "Lemmas.lean", "lemmas.ndjson", "rule.expr", runtime, "Named.lean",
-        "named.pcc", quiet=True)
-    listed = model_block(text_blocks((folder / "definitions.ndjson").read_bytes()))
-    assert property_cid((folder / "rule.expr").read_bytes(), listed) == prop
-    parts = text_blocks((folder / "lemmas.ndjson").read_bytes())
-    library = library_block(cid(listed, DAG), parts)
-    named = (folder / "named.pcc").read_bytes()
-    assert named.split(b"\n")[0].split(b" ")[4].decode() == cid(library, DAG) and b"\nc Lemmas.own\n" in named
-    for block in parts:
-        put(lab.developer, block)
-    put(lab.developer, library, "dag-cbor")
-    key = put(lab.developer, zlib.compress(named, 9))
+def with_library(lab, ref, prop, runtime):
+    """A proof can name a library of theorems. The wallet fetches it because the proof names it."""
+    project = Project(lab.developer)
+    project.run("init", ref)
+    config = project.folder / "ethotype.toml"
+    config.write_text(config.read_text().replace("\n[properties]", 'library = ["Lemmas"]\n\n[properties]'))
+    project.contract("simple", runtime.read_text(), "Named")
+    project.write(Lemmas=LEMMAS, Named=NAMED)
+    project.publish()
+    note, key = project.note(), project.proof("own-code-only", "simple")
+    # The proof names a library with its theorem, and that one rests on the library of the project.
+    upper = unpack(get(lab.developer, key)).split(b"\n")[0].split(b" ")[4].decode()
+    blocks = [upper, note["library"]]
+    lists = [undag(get(lab.developer, name)) for name in blocks]
+    assert [listed["base"] for listed in lists] == [note["library"], note["model"]], lists
+    blocks += [part for listed in lists for part in listed["parts"]]
     before = received(lab.client)
     result = lab.wallet("check", prop, runtime, "--proof", key)
     expect_proof(result, "PASS", None, key, runtime_digest(runtime))
-    assert received(lab.client) >= before + len(library) + sum(map(len, parts))
-    print(f"With a library in {len(parts)} part: {result}")
+    assert received(lab.client) >= before + sum(len(get(lab.developer, name)) for name in blocks)
+    print(f"With two libraries in {len(blocks)} blocks: {result}")
 
 
 if __name__ == "__main__":

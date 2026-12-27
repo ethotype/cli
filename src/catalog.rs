@@ -24,7 +24,7 @@ const FORMAT: &str = "pcc-catalog-v1";
 /// What the publisher says about a rule, in characters. The summary is a question that PASS answers with yes.
 /// FAIL proves the opposite of the rule, and "fail" says what that means. It must be true each time.
 pub const TEXT: [(&str, usize); 3] = [("summary", 160), ("fail", 160), ("details", 1200)];
-const MAX_INDEXES: usize = 4;
+pub const MAX_INDEXES: usize = 4;
 
 /// The publisher's texts about one rule. Nobody verifies them.
 pub type Note = BTreeMap<String, String>;

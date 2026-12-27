@@ -1,62 +1,71 @@
 """Run three isolated Kubo nodes and a local Ethereum chain. No public publication."""
 import argparse
-from pathlib import Path
 import re
-import shutil
-import tempfile
 import zlib
 
 from chain import CONTROLLERS, rpc
-from flow import PUBLISHER, expect_proof, fetch, cli, received, runtime_digest, scenario, size
+from flow import PUBLISHER, Project, expect_proof, fetch, cli, received, runtime_digest, scenario, size
 from formats import ROOT
 from local import run
 
 
-def exit_model(home, properties=""):
-    """A project on the model of the exit rules, for whoever writes a rule or proves one."""
-    shutil.copy(ROOT / "examples/wallet-rules/Exit.lean", home)
-    (Path(home) / "ethotype.toml").write_text(f'model = ["Exit"]\n{properties}')
-
-
-def publish_rule(community, hours="48", domain=None):
-    """Build the wallet's Lean rule offline, then pin that exact snapshot."""
-    source = (ROOT / "examples/wallet-rules/RightToExit.lean").read_text(encoding="utf-8")
+def publish_rule(community, hours="48", domain=None, label="exit"):
+    """The wallet's rule, on the model of the exit rules. Returns its CID and that of the catalog."""
+    folder, author = ROOT / "examples/wallet-rules", Project(community)
+    source = (folder / "RightToExit.lean").read_text(encoding="utf-8")
     if hours == "0":
         source = source.replace("172800", "0").replace("within 48 hours", "immediately")
-    with tempfile.TemporaryDirectory(prefix="ethotype-rule-") as tmp:
-        author = dict(community, HOME=tmp)
-        offline = author.copy()
-        del offline["IPFS_PATH"]
-        exit_model(tmp, '[properties]\nexit = "RightToExit.lean"\n')
-        (Path(tmp) / "RightToExit.lean").write_text(source, encoding="utf-8")
-        reviewed = cli(offline, PUBLISHER, "build")
-        prop = cli(offline, PUBLISHER, "id", "exit")
-        options = ["--domain", domain] if domain else []
-        snapshot = cli(author, PUBLISHER, "publish", "--expect", reviewed, *options)
-        if snapshot != reviewed:
-            raise RuntimeError("Published catalog differs from the reviewed build")
-        return prop, snapshot
+    author.write(Exit=(folder / "Exit.lean").read_text(encoding="utf-8"), RightToExit=source)
+    author.settings(f'model = ["Exit"]\n\n[properties]\n{label} = "RightToExit.lean"\n')
+    snapshot = author.publish(*(["--domain", domain] if domain else []))
+    return author.rules()[label], snapshot
 
 
-def controller_proof(build, name, hours="48"):
-    """Specialize the developer's local lemmas for the selected demo contract."""
-    text = (ROOT / "tests/contracts/Controllers.lean").read_text(encoding="utf-8").replace("import Exit\n", "import Target\n")
-    # The exporter compiles one standalone source. Embed the freshly built
-    # runtimes so the lemmas reduce against the same instructions Anvil runs.
+def controllers(build, hours="48"):
+    """The lemmas about the demo contracts, and for each of them the end of the theorem about a rule."""
+    text = (ROOT / "tests/contracts/Controllers.lean").read_text(encoding="utf-8")
+    # Embed the freshly built runtimes, so that the lemmas reduce against the same instructions that Anvil runs.
     for contract, value in CONTROLLERS.items():
         code = bytes.fromhex((build / f"{contract}.hex").read_text())
         text, count = re.subn(rf"(?m)^(def {value} : ByteArray := ).*$", rf"\g<1>⟨#{list(code)}⟩", text)
         assert count == 1, value
     deadline = f"(BitVec.ofNat 256 {int(hours) * 3600})"
-    negative, proof = {
-        "ImmediateExit": (False, f"Exit.immediate_pass {deadline}"),
-        "DelayedExit": (hours == "0", f"Exit.delayed_{'fail' if hours == '0' else 'pass'} {deadline} rfl"),
-        "VendorVeto": (True, f"Exit.veto_fail {deadline}"),
-    }[name]
-    goal = "¬ Target.property Target.runtime" if negative else "Target.property Target.runtime"
-    source = build / f"{name}Proof.lean"
-    source.write_text(f"{text}\ntheorem certificate : {goal} := {proof}\n", encoding="utf-8")
-    return source
+    return text, {
+        "ImmediateExit": ("", f"Exit.immediate_pass {deadline}"),
+        "DelayedExit": ("¬ " if hours == "0" else "", f"Exit.delayed_{'fail' if hours == '0' else 'pass'} {deadline} rfl"),
+        "VendorVeto": ("¬ ", f"Exit.veto_fail {deadline}"),
+    }
+
+
+def add_controllers(project, module, build, names=tuple(CONTROLLERS), hours="48"):
+    """The contracts and a theorem about each of them, for the rule in this module."""
+    lemmas, ends = controllers(build, hours)
+    project.write(Controllers=lemmas)
+    for name in names:
+        sign, proof = ends[name]
+        project.write(**{f"{name}Proof": f"import Controllers\nimport {module}\nimport Ethotype.{name}\n\n"
+                                         f"theorem {name}.exit : {sign}{module.rsplit('.')[-1]} {name}.code := {proof}\n"})
+        project.contract(slug(name), (build / f"{name}.hex").read_text(), f"{name}Proof")
+
+
+def slug(name):
+    """DelayedExit is delayed-exit in ethotype.toml."""
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", "-", name).lower()
+
+
+def prove_exits(developer, rule, build, names=tuple(CONTROLLERS), hours="48"):
+    """What a developer does who knows the rule by its name in a catalog. Returns the CID of each proof."""
+    project = Project(developer)
+    project.run("init", rule)
+    # The text of a model has no equations and no default values, which these lemmas use. The author's file has them,
+    # and it gives the same model. A build with any other file ends with an error.
+    config = project.folder / "ethotype.toml"
+    config.write_text(re.sub(r'(?m)^model = ".*"$', 'model = ["Exit"]', config.read_text()))
+    project.write(Exit=(ROOT / "examples/wallet-rules/Exit.lean").read_text(encoding="utf-8"))
+    label = rule.split("/")[1]
+    add_controllers(project, "Ethotype." + "".join(word.capitalize() for word in label.split("-")), build, names, hours)
+    project.publish()
+    return {name: project.proof(label, slug(name)) for name in names}
 
 
 def exercise(hours):
@@ -77,15 +86,10 @@ def exercise(hours):
         if not missing.startswith(f"UNKNOWN block={block} No "):
             raise RuntimeError("expected missing evidence for the known runtime")
 
-        published = {}
-        exit_model(lab.developer["HOME"])
-        for name in CONTROLLERS:
-            source = controller_proof(lab.build, name, hours)
-            cid = cli(lab.developer, PUBLISHER, "publish", "proof", prop, lab.build / f"{name}.hex",
-                      "--lean", source)
+        published = prove_exits(lab.developer, f"{snapshot}/exit", lab.build, hours=hours)
+        for name, cid in published.items():
             data = fetch(lab.developer, PUBLISHER, cid)
             print(f"{name}: {len(data)} compressed bytes, {len(zlib.decompress(data))} proof bytes", flush=True)
-            published[name] = cid
         if not received(lab.developer) or received(lab.client):
             raise RuntimeError("expected developer downloads and a cold verifier")
         print(f"Developer received {received(lab.developer)} bytes. Wallet starts at zero.")

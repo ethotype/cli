@@ -274,20 +274,21 @@ pub fn lookup(source: &str, name: bool, key: &str) -> Result<Option<String>> {
 
 /// Check the whole index, also after a match.
 fn search(data: &[u8], key: &str) -> Result<Option<String>> {
-    let (mut previous, mut result) = (&b""[..], None);
+    Ok(entries(data)?.into_iter().find(|(name, _)| name == key).map(|(_, proof)| proof))
+}
+
+/// Every key of an index with the CID of its proof.
+pub fn entries(data: &[u8]) -> Result<Vec<(String, String)>> {
+    let mut found: Vec<(String, String)> = vec![];
     for (name, binary) in records(data)? {
-        need!(
-            name > previous && std::str::from_utf8(name).is_ok_and(|name| valid(name, Codec::Raw)),
-            "Invalid proof index key"
-        );
-        previous = name;
+        let name = std::str::from_utf8(name).ok().filter(|name| valid(name, Codec::Raw));
+        let name = name.filter(|name| found.last().is_none_or(|(last, _)| *name > last.as_str()));
+        let name = name.ok_or_else(|| invalid!("Invalid proof index key"))?;
         let proof = link_target(binary)?;
         need!(valid(&proof, Codec::Raw), "Expected a raw proof CID");
-        if name == key.as_bytes() {
-            result = Some(proof);
-        }
+        found.push((name.into(), proof));
     }
-    Ok(result)
+    Ok(found)
 }
 
 #[cfg(test)]

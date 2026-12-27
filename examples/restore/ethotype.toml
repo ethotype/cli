@@ -1,2 +1,10 @@
 [properties]
 restore-both-keys = "RequireBoth.lean"
+
+[contracts.phone-first]
+code = "phone-first.hex"
+proofs = ["PhoneFirst.lean"]
+
+[contracts.backdoor]
+code = "backdoor.hex"
+proofs = ["Backdoor.lean"]

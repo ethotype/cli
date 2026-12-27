@@ -1,7 +1,8 @@
-import Target
+import Guarded
+import Ethotype.B
 
 -- SLOAD then CALLER puts the caller on top.
-theorem certificate : Target.property Target.runtime := by
+theorem B.guarded : Guarded B.code := by
   intro owner caller balance
   change (if caller = owner then some balance else some 0) =
     some (if caller = owner then balance else 0)
