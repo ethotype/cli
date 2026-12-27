@@ -2,14 +2,14 @@
 use crate::{
     content::{self, Codec, cid, suggestion, valid, validate_name},
     domains,
-    error::{Error, Result},
+    error::Result,
     invalid, ipfs, json, library, need,
     project::start::Sheet,
     root, sys,
     world::World,
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 pub const LIMIT: usize = 32768;
 /// Also allow tracked domains and comments in local TOML.
@@ -404,18 +404,15 @@ pub fn edit(path: &Path, source: &str, label: &str, key: &str, names: Option<&st
         need!(!table(&sheet.text)?.contains_key(label), "{label} already exists in {FILE}");
         sheet.rule(label, key, Some(source), None)?;
     }
-    sheet.save(path, old.as_deref())?;
-    if old.is_none() {
-        // What somebody has chosen for himself is nobody else's business.
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|err| Error::file(path, err))?;
-    }
-    Ok(())
+    // What somebody has chosen for himself is nobody else's business.
+    sheet.save(path, old.as_deref(), sys::PRIVATE)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{identity::property_id, models::Rule, world::fake::Fake};
+    use std::{fs, os::unix::fs::PermissionsExt};
 
     const TERM: &str = "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
     const DOMAIN: &str = "example.org";

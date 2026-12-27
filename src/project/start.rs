@@ -133,9 +133,9 @@ impl Sheet {
     }
 
     /// The lines of a table, without its header and the empty lines at its end.
-    fn section(&self, name: &str) -> Option<(usize, usize)> {
+    fn section(&self, path: &[&str]) -> Option<(usize, usize)> {
         let rows: Vec<&str> = self.text.split_inclusive('\n').collect();
-        let start = rows.iter().position(|row| row.trim() == format!("[{name}]"))? + 1;
+        let start = rows.iter().position(|row| header(row).is_some_and(|found| found == path))? + 1;
         let length = rows[start..].iter().position(|row| row.trim_start().starts_with('['));
         let mut end = length.map_or(rows.len(), |length| start + length);
         while end > start && rows[end - 1].trim().is_empty() {
@@ -151,18 +151,27 @@ impl Sheet {
         format!("{before}{between}{line}\n{after}")
     }
 
-    /// The published model that the project is on.
+    /// The published model that the project is on, at the top.
     pub fn model(&mut self, key: &str) -> Result {
         let line = format!("model = \"{key}\"");
-        let text = if self.text.starts_with('[') { format!("{line}\n\n{}", self.text) } else { self.insert(0, &line) };
+        let first = self.text.lines().find(|row| !row.trim().is_empty() && !row.trim_start().starts_with('#'));
+        // An empty line belongs in front of a table, and of the comments above it.
+        let table = first.is_some_and(|row| row.trim_start().starts_with('[')) && !self.text.starts_with('\n');
+        let text = self.insert(0, &format!("{line}{}", if table { "\n" } else { "" }));
         self.take(text, &line, |whole| drop(whole.insert("model".into(), key.into())))
     }
 
     /// The published library that its proofs rest on, below the model.
     pub fn library(&mut self, key: &str) -> Result {
         let line = format!("library = \"{key}\"");
-        let at = if self.text.starts_with("model") { self.text.find('\n').map_or(0, |at| at + 1) } else { 0 };
-        let text = self.insert(at, &line);
+        // The top of the file is right too, for example if the model is not on one line.
+        let mut end = 0;
+        let mut rows = self.text.split_inclusive('\n').take_while(|row| !row.trim_start().starts_with('['));
+        let model = rows.find_map(|row| {
+            end += row.len();
+            catalog::toml(row).is_ok_and(|entry| entry.contains_key("model")).then_some(end)
+        });
+        let text = self.insert(model.unwrap_or(0), &line);
         self.take(text, &line, |whole| drop(whole.insert("library".into(), key.into())))
     }
 
@@ -177,7 +186,7 @@ impl Sheet {
                 format!("{label} = {{ cid = \"{key}\"{more} }}")
             }
         };
-        let text = match self.section("properties") {
+        let text = match self.section(&["properties"]) {
             Some((_, end)) => self.insert(end, &line),
             None => format!("{}\n\n[properties]\n{line}\n", self.text.trim_end_matches('\n')),
         };
@@ -247,13 +256,16 @@ impl Sheet {
                 quoted(file)
             )
         };
-        let (start, end) = self.section(&format!("contracts.{contract}")).ok_or_else(cannot)?;
+        let (start, end) = self.section(&["contracts", contract]).ok_or_else(cannot)?;
         let known = catalog::document(&self.text)?["contracts"][contract].get("proofs").cloned();
         let text = match &known {
             None => self.insert(end, &line),
             Some(list) => {
                 let empty = list.as_array().is_some_and(Vec::is_empty);
-                let key = self.text[start..end].find("proofs").ok_or_else(cannot)?;
+                let rows = self.text[start..end].split_inclusive('\n');
+                let mut rows = rows.scan(0, |at, row| Some((std::mem::replace(at, *at + row.len()), row)));
+                let named = |row: &str| row.trim_start().trim_start_matches(['"', '\'']).starts_with("proofs");
+                let (key, _) = rows.find(|(_, row)| named(row)).ok_or_else(cannot)?;
                 let open = start + key + self.text[start + key..end].find('[').ok_or_else(cannot)? + 1;
                 let comma = if empty { "" } else { ", " };
                 format!("{}{}{comma}{}", &self.text[..open], quoted(file), &self.text[open..])
@@ -269,9 +281,9 @@ impl Sheet {
         .map_err(|_| cannot())
     }
 
-    /// Replace the file, if it still has what it had when this edit began. No command writes a file that the next one
-    /// refuses.
-    pub fn save(&self, path: &Path, old: Option<&str>) -> Result {
+    /// Replace the file, if it still has what it had when this edit began. A new one gets this mode. No command writes a
+    /// file that the next one refuses.
+    pub fn save(&self, path: &Path, old: Option<&str>, mode: u32) -> Result {
         if old == Some(&self.text) {
             return Ok(());
         }
@@ -282,7 +294,7 @@ impl Sheet {
         let now = if path.exists() { Some(catalog::read_text(path)?) } else { None };
         need!(now.as_deref() == old, "{} changed during edit", catalog::FILE);
         if old.is_none() {
-            return sys::create_new(path, self.text.as_bytes());
+            return sys::create(path, self.text.as_bytes(), mode);
         }
         let work = sys::TempDir::within(folder, ".ethotype-")?;
         let staged = work.path().join(catalog::FILE);
@@ -290,6 +302,19 @@ impl Sheet {
         fs::set_permissions(&staged, fs::metadata(path)?.permissions())?;
         fs::rename(&staged, path).map_err(|err| Error::file(path, err))
     }
+}
+
+/// The table that a line begins, for example contracts and token for `[contracts.token] # mine`. None for every other line.
+fn header(row: &str) -> Option<Vec<String>> {
+    // Alone in a file, such a line gives tables with one entry each, and an empty one at the end.
+    let mut table = catalog::toml(row).ok().filter(|_| row.trim_start().starts_with('['))?;
+    let mut path = vec![];
+    while let Some((name, value)) = table.into_iter().next() {
+        path.push(name);
+        let toml::Value::Table(below) = value else { return None };
+        table = below;
+    }
+    Some(path)
 }
 
 /// The label of a published rule that the project has already.
@@ -373,15 +398,12 @@ mod tests {
         assert_eq!(sheet.text, first);
 
         let mut sheet = Sheet {
-            text: "# mine\nindexes = []\n\n[properties] # not found\n# last\n\n[contracts.b]\nproofs = [ # why\n  \
-                   \"B.lean\"]\ncode = \"b.hex\""
+            text: "# mine\nindexes = []\n\n[properties] # my rules\n# last\n\n[contracts.b]\n# proofs [of mine]\n\
+                   proofs = [ # why\n  \"B.lean\"]\ncode = \"b.hex\""
                 .into(),
         };
-        let old = sheet.clone();
-        // The line with a comment is not found, and the end of the file is another table.
-        let err = sheet.rule("quiet", "bafyx", None, None).unwrap_err().text;
-        assert_eq!(err, "Cannot safely edit ethotype.toml. Add this yourself\nquiet = \"bafyx\"");
-        assert_eq!(sheet, old);
+        sheet.rule("quiet", "bafyx", None, None).unwrap();
+        assert!(sheet.text.contains("[properties] # my rules\n# last\nquiet = \"bafyx\"\n\n[contracts.b]\n"));
         sheet.model("bafym").unwrap();
         assert!(sheet.text.starts_with("model = \"bafym\"\n# mine\nindexes = []\n"));
         // An entry in front of a comment is safe only on the line of the bracket.
@@ -395,8 +417,76 @@ mod tests {
         assert_eq!(bare.text, "model = [\"M\"]\n\n[properties]\nquiet = \"bafyx\"\n");
         bare.rule("named", "bafyy", None, Some("bafkn")).unwrap();
         assert!(bare.text.ends_with("quiet = \"bafyx\"\nnamed = { cid = \"bafyy\", names = \"bafkn\" }\n"));
+        // A table that is written inside of another entry is not found, and the end of the file is another table.
+        let mut dotted = Sheet { text: "properties.a = \"bafyx\"\n[contracts.b]\ncode = \"b.hex\"\n".into() };
+        let old = dotted.clone();
+        let err = dotted.rule("quiet", "bafyx", None, None).unwrap_err().text;
+        assert_eq!(err, "Cannot safely edit ethotype.toml. Add this yourself\nquiet = \"bafyx\"");
+        assert_eq!(dotted, old);
         let mut inline = Sheet { text: "contracts = { a = { code = \"a.hex\" } }\n[properties]\n".into() };
         assert!(inline.proof("a", "A.lean").unwrap_err().text.contains("to the proofs of [contracts.a] yourself"));
+    }
+
+    /// Everything that TOML allows around the name of a table, and in front of the first entry.
+    #[test]
+    fn edits_find_their_place_in_every_notation() {
+        for (row, path) in [
+            ("[properties]", &["properties"] as &[&str]),
+            ("  [ properties ]\t# mine [x]\r\n", &["properties"]),
+            ("[\"properties\"]\n", &["properties"]),
+            ("[contracts . 'a-b'] # [contracts.c]", &["contracts", "a-b"]),
+        ] {
+            assert_eq!(header(row).unwrap(), path, "{row}");
+        }
+        for row in
+            ["", "# [properties]", "properties = []", "[[properties]]", "[properties", "[a]]", "a = 1 # [b]", "[]"]
+        {
+            assert_eq!(header(row), None, "{row}");
+        }
+        for (rules, contract) in [
+            ("[properties] # my rules", "[contracts.a] # my contract"),
+            ("[ properties ]", "[ contracts . a ]"),
+            ("['properties']#", "\t[contracts.\"a\"]"),
+        ] {
+            let mut sheet = Sheet {
+                text: format!(
+                    "{rules}\nmine = \"Mine.lean\"\n\n{contract}\ncode = \"a.hex\"\n\n[contracts.b]\ncode = \"b.hex\"\n"
+                ),
+            };
+            sheet.rule("quiet", "bafyx", None, None).unwrap();
+            sheet.proof("a", "A.lean").unwrap();
+            sheet.proof("a", "B.lean").unwrap();
+            let wanted = format!(
+                "{rules}\nmine = \"Mine.lean\"\nquiet = \"bafyx\"\n\n{contract}\ncode = \"a.hex\"\n\
+                 proofs = [\"B.lean\", \"A.lean\"]\n\n[contracts.b]\ncode = \"b.hex\"\n"
+            );
+            assert_eq!(sheet.text, wanted);
+        }
+        // The model is at the top and the library below it, whatever stands in front of the first entry or table.
+        let both = |text: &str| {
+            let mut sheet = Sheet { text: text.into() };
+            sheet.model("M").unwrap();
+            sheet.library("L").unwrap();
+            sheet.text
+        };
+        let lines = "model = \"M\"\nlibrary = \"L\"\n";
+        assert_eq!(both("[properties]\n"), format!("{lines}\n[properties]\n"));
+        assert_eq!(both("# mine\n\n [properties]\n"), format!("{lines}\n# mine\n\n [properties]\n"));
+        assert_eq!(both("\n[properties]\n"), format!("{lines}\n[properties]\n"));
+        assert_eq!(
+            both("# mine\nindexes = []\n[properties]\n"),
+            format!("{lines}# mine\nindexes = []\n[properties]\n")
+        );
+        let below = |text: &str| {
+            let mut sheet = Sheet { text: text.into() };
+            sheet.library("L").unwrap();
+            sheet.text
+        };
+        assert_eq!(
+            below("# model\n\n\"model\" = \"M\" # x\n[properties]\n"),
+            "# model\n\n\"model\" = \"M\" # x\nlibrary = \"L\"\n[properties]\n"
+        );
+        assert_eq!(below("model = [\n\"M\"]\n"), "library = \"L\"\nmodel = [\n\"M\"]\n");
     }
 
     #[test]
@@ -404,17 +494,18 @@ mod tests {
         let folder = TempDir::new().unwrap();
         let path = folder.path().join(catalog::FILE);
         let (first, second) = (Sheet { text: "[properties]\n".into() }, Sheet { text: "[properties]\n# 2\n".into() });
-        first.save(&path, None).unwrap();
-        assert!(second.save(&path, None).is_err());
-        second.save(&path, Some(&first.text)).unwrap();
+        let save = |sheet: &Sheet, old: Option<&str>| sheet.save(&path, old, sys::USUAL);
+        save(&first, None).unwrap();
+        assert!(save(&second, None).is_err());
+        save(&second, Some(&first.text)).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), second.text);
-        assert!(first.save(&path, Some(&first.text)).is_ok() && first.save(&path, Some("other")).is_err());
+        assert!(save(&first, Some(&first.text)).is_ok() && save(&first, Some("other")).is_err());
         // Nothing is written that the next command refuses.
         fs::write(folder.path().join("a.hex"), "00").unwrap();
         fs::write(folder.path().join("A.lean"), "").unwrap();
         let mut twice = Sheet { text: "[contracts.a]\ncode = \"a.hex\"\nproofs = [\"A.lean\"]\n".into() };
         twice.proof("a", "A.lean").unwrap();
-        let err = twice.save(&path, Some(&second.text)).unwrap_err().text;
+        let err = save(&twice, Some(&second.text)).unwrap_err().text;
         assert_eq!(err, "Cannot safely edit ethotype.toml. proofs of a lists A.lean twice");
         assert_eq!(fs::read_to_string(&path).unwrap(), second.text);
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 3);

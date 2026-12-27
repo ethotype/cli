@@ -11,7 +11,7 @@ use std::{
     io::{IsTerminal, Read, Write},
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
-        fs::MetadataExt,
+        fs::{MetadataExt, OpenOptionsExt},
         process::CommandExt,
     },
     path::{Path, PathBuf},
@@ -342,11 +342,22 @@ pub fn read_limited(path: &Path, limit: usize) -> Result<Option<Vec<u8>>> {
     Ok((data.len() <= limit).then_some(data))
 }
 
+/// The mode of a new file as other programs create it. The umask of the user takes away from it.
+pub const USUAL: u32 = 0o666;
+/// The mode of a new file that nobody else can read.
+pub const PRIVATE: u32 = 0o600;
+
 /// Create a file that must not exist yet, not even as a dangling link.
 pub fn create_new(path: &Path, data: &[u8]) -> Result {
+    create(path, data, USUAL)
+}
+
+/// The same with this mode from the start, so that nobody can open the file before it has it.
+pub fn create(path: &Path, data: &[u8], mode: u32) -> Result {
     fs::File::options()
         .write(true)
         .create_new(true)
+        .mode(mode)
         .open(path)
         .and_then(|mut file| file.write_all(data))
         .map_err(|err| Error::file(path, err))
@@ -485,6 +496,8 @@ mod tests {
         std::os::unix::fs::symlink("nowhere", path.join("b")).unwrap();
         assert!(present(&path.join("b")) && !regular(&path.join("b")) && regular(&path.join("a")));
         assert!(create_new(&path.join("b"), b"").is_err());
+        create(&path.join("c"), b"", PRIVATE).unwrap();
+        assert_eq!(fs::metadata(path.join("c")).unwrap().permissions().mode() & 0o777, 0o600);
         drop(folder);
         assert!(!path.exists());
     }

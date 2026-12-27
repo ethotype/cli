@@ -124,7 +124,7 @@ fn adopt_in(here: &Path, choice: &Choice, library: Option<&(String, Vec<Arc<Libr
         }
         sheet.library(key)?;
     }
-    sheet.save(&path, None)?;
+    sheet.save(&path, None, sys::USUAL)?;
     let more = if library.is_some() { " and the library that other proofs use" } else { "" };
     Ok(format!(
         "Created {} with the rule {label}{more}. All of their blocks are here now.\n\
@@ -506,7 +506,7 @@ fn prove_in(here: &Path, choice: &Choice, contract: &str) -> Result<String> {
     let mut sheet = Sheet { text: old.clone().unwrap_or_else(|| "[properties]\n".into()) };
     let label = choose(here, &mut sheet, choice, &progress)?;
     let name = target(here, &mut sheet, contract)?;
-    sheet.save(&path, old.as_deref())?;
+    sheet.save(&path, old.as_deref(), sys::USUAL)?;
     mark(here, cache::notes(PROJECTS).as_deref());
     let mut work = Work::new(here, true)?;
     work.rules()?;
@@ -549,7 +549,7 @@ fn prove_in(here: &Path, choice: &Choice, contract: &str) -> Result<String> {
             sys::create_new(&here.join(&first), starter.text(true).as_bytes())?;
             progress(&format!("Created {first}, a first theorem that lets Lean compute the answer."));
         }
-        after.save(&path, Some(&before.text))?;
+        after.save(&path, Some(&before.text), sys::USUAL)?;
         work.reload()?;
     }
     progress(&format!("Compiling and checking {first}…"));
