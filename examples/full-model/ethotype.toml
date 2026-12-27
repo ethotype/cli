@@ -45,3 +45,35 @@ proofs = ["wethhook/ManagerOnlyEntry.lean"]
 [contracts.account]
 code = "account/account.hex"
 proofs = ["account/SignerOnlyPayment.lean"]
+
+# Which chain the model describes from when on, and the fork that ends it. catalogs/ethotype.eth.toml says where the
+# numbers come from.
+[[places]]
+chain = "eip155:1"
+from = 1746612311
+fork = "0xc376cf8b"
+model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+[[places]]
+chain = "eip155:1"
+from = 1764798551
+fork = "0x5167e2a6"
+model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+[[places]]
+chain = "eip155:1"
+from = 1765290071
+fork = "0xcba2a1c0"
+model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+[[places]]
+chain = "eip155:1"
+from = 1767747671
+fork = "0x07c9462e"
+model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+[[places]]
+chain = "eip155:1"
+from = 1800974423
+fork = "0xb58019c7"
+reason = "Amsterdam changes the EVM."
