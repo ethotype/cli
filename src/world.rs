@@ -101,6 +101,12 @@ pub trait World {
         ipfs::sources(&library::sources())
     }
 
+    /// Whether a check can ask services that the user has not named. Whoever turns the gateways off or names their own
+    /// places wants none.
+    fn asks_indexers(&self) -> bool {
+        sys::setting("INDEXES").is_none() && sys::setting("GATEWAYS").is_none_or(|gateways| gateways != "none")
+    }
+
     /// Everything that one of these lists.
     fn index(&self, source: &str) -> Result<Listing> {
         ipfs::listing(source)
@@ -525,6 +531,10 @@ pub mod fake {
 
         fn sources(&self) -> Result<Vec<String>> {
             ipfs::indexes(self.chosen.as_deref(), &library::sources())
+        }
+
+        fn asks_indexers(&self) -> bool {
+            self.chosen.is_none()
         }
 
         fn index(&self, source: &str) -> Result<Listing> {

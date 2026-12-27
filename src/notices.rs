@@ -1063,6 +1063,15 @@ impl Scope<'_> {
         got.iter().find(|got| got.source.is_default()).map_or(vec![], |got| got.said.indexers.clone())
     }
 
+    /// Whether `DEFAULT` says of any chain that this model describes it. None if nobody could read that or wants to know.
+    pub fn is_placed(&self, model: &str) -> Option<bool> {
+        self.watch.collect();
+        let got = self.watch.got.borrow();
+        let got = got.iter().find(|got| got.source.is_default())?;
+        let lost = got.problem.as_ref().is_some_and(|problem| matches!(problem.instead, Instead::Nothing));
+        (!lost).then(|| got.said.places.iter().flatten().any(|row| row.names(model)))
+    }
+
     /// Everything that the sources say about this rule, its model and the programs that check, one line each, as
     /// `ethotype show` prints it.
     pub fn lines(&self, prop: &str, rule: &Rule) -> Result<Vec<String>> {

@@ -154,12 +154,12 @@ impl<'a> Question<'a> {
     }
 
     /// Unverified evidence. Proofs in this directory come first, then published ones. Returns the source of a saved choice
-    /// if its root was needed to find proofs and could not be read.
+    /// if its document was needed to find proofs and could not be read.
     fn candidates(
         &self,
         codes: &[Vec<u8>],
         visit: &mut dyn FnMut(Vec<Evidence>) -> Result<bool>,
-    ) -> Result<Option<&'a str>> {
+    ) -> Result<Option<String>> {
         if self.given.proof.is_none() {
             for (path, proof) in self.world.saved(self.given.reference.unwrap_or(self.prop), &codes[0]) {
                 let name = display::filename(&path);
@@ -185,38 +185,82 @@ impl<'a> Question<'a> {
             Some(Proof::Cid(_)) => self.world.progress("Fetching this proof from IPFS…"),
             None => self.world.progress("Looking for a published proof…"),
         }
-        // Whether one of the published proofs gave an answer.
+        // Whether one of the published proofs gave an answer. A later search meets those of an earlier one again, and Lean
+        // has nothing new to say about them.
+        let mut seen = BTreeSet::new();
         let mut published = || {
             let mut done = false;
             resolver::resolve(self.world, self.prop, &self.rule, codes, self.given.proof, &mut |evidence| {
+                if !seen.insert(evidence.iter().map(|part| cid(&part.proof, Codec::Raw)).collect::<Vec<_>>()) {
+                    return Ok(true);
+                }
                 self.world.progress("Checking the proof with Lean…");
                 done = !visit(evidence)?;
                 Ok(!done)
             })?;
             Ok::<_, Error>(done)
         };
-        // What this search asks. With the user's own indexes or many catalogs, that is not every remembered index.
+        // What this search asks. With the user's own choice or many publishers, that is not every remembered one.
         let asked = self.world.sources();
         let first = published();
-        let (Some(source), None) = (self.given.source, self.given.proof) else { return first.map(|_| None) };
-        // An index that cannot be read is no answer yet, if the root of this choice names another one.
-        let failed = match (first, &asked) {
-            (Ok(true), _) => return Ok(None),
+        if self.given.proof.is_some() {
+            return first.map(|_| None);
+        }
+        let (found, unread) = match self.given.source {
+            Some(source) => self.source(source, &asked, first, &mut published),
+            None => (first, None),
+        };
+        match found {
+            Ok(true) => return Ok(None),
+            Err(err) if err.kind != Kind::Ipfs => return Err(err),
+            _ => {}
+        }
+        // Nobody who is known has one. Services that collect the proofs of everybody come last.
+        let indexers = if self.world.asks_indexers() { self.given.notices.indexers() } else { vec![] };
+        let asked = self.world.sources();
+        library::ask_too(indexers);
+        let more = self.world.sources();
+        let (Ok(asked), Ok(more)) = (asked, more) else { return found.map(|_| unread) };
+        let new: Vec<_> = more.into_iter().filter(|source| !asked.contains(source)).collect();
+        if new.is_empty() {
+            return found.map(|_| unread);
+        }
+        self.world.progress(&format!("Asking {} for its proofs…", new.join(", ")));
+        match (published(), found) {
+            (Ok(true), _) => Ok(None),
+            (Err(err), _) if err.kind != Kind::Ipfs => Err(err),
+            // What failed before has failed again.
+            (_, Err(err)) => Err(err),
+            (Err(err), Ok(_)) if unread.is_none() => Err(err),
+            _ => Ok(unread),
+        }
+    }
+
+    /// Search once more with what the source of a saved choice names now. This machine may never have read it, or the
+    /// domain names another document by now. Only its proofs count. The rule stays the saved one. Returns what came of
+    /// both searches, and the source if it could not be read.
+    fn source(
+        &self,
+        source: &str,
+        asked: &Result<Vec<String>>,
+        first: Result<bool>,
+        published: &mut dyn FnMut() -> Result<bool>,
+    ) -> (Result<bool>, Option<String>) {
+        // A list that cannot be read is no answer yet, if the source of this choice names another one.
+        let failed = match (first, asked) {
             (Ok(false), _) => None,
             (Err(err), Ok(_)) if err.kind == Kind::Ipfs => Some(err),
-            (Err(err), _) => return Err(err),
+            (first, _) => return (first, None),
         };
-        let asked = asked.unwrap_or_default();
-        // The root that the choice was saved from says where its proofs are. This machine may never have read it, or the
-        // domain names another one by now. Only its indexes count. The rule stays the saved one.
+        let asked = asked.as_deref().unwrap_or_default();
         self.world.progress(&format!("Reading where {source} has its proofs…"));
         let read = catalog::indexes(self.world, source);
         let news = read.as_ref().is_ok_and(|named| named.iter().any(|index| !asked.contains(index)));
         match (failed, read) {
-            (_, Ok(_)) if news => published().map(|_| None),
-            (Some(err), _) => Err(err),
-            (None, Ok(_)) => Ok(None),
-            (None, Err(_)) => Ok(Some(source)),
+            (_, Ok(_)) if news => (published(), None),
+            (Some(err), _) => (Err(err), None),
+            (None, Ok(_)) => (Ok(false), None),
+            (None, Err(_)) => (Ok(false), Some(source.into())),
         }
     }
 
@@ -652,6 +696,8 @@ struct Plan<'a> {
     /// The document that the new one starts from.
     base: Option<String>,
     whole: Whole,
+    /// Warnings about models that nobody places on a chain. They are read before the first block goes.
+    undescribed: Vec<String>,
 }
 
 /// Where a new document starts. What this computer has published for the domain and the domain does not name yet comes
@@ -687,7 +733,9 @@ fn plan<'a>(world: &dyn World, args: &'a Args, part: &Part) -> Result<Plan<'a>> 
     let Some(domain) = args.get("--domain") else {
         let base = on.flatten();
         let old = base.as_ref().map(|key| read_document(world, key, "Nothing was published.", false)).transpose()?;
-        return Ok(Plan { domain: None, present: None, trusted: false, base, whole: make(old.unwrap_or_default())? });
+        let whole = make(old.unwrap_or_default())?;
+        let undescribed = undescribed(world, &whole.document)?;
+        return Ok(Plan { domain: None, present: None, trusted: false, base, whole, undescribed });
     };
     domains::name(domain)?;
     world.progress(&format!("Reading what {domain} publishes now…"));
@@ -723,7 +771,9 @@ fn plan<'a>(world: &dyn World, args: &'a Args, part: &Part) -> Result<Plan<'a>> 
     };
     let why = format!("Nothing was published. {domain} names a root of version 0.3.");
     let old = base.as_ref().map(|key| read_document(world, key, &why, first).map_err(unread)).transpose()?;
-    Ok(Plan { domain: Some(domain), present, trusted, base, whole: make(old.unwrap_or_default())? })
+    let whole = make(old.unwrap_or_default())?;
+    let undescribed = undescribed(world, &whole.document)?;
+    Ok(Plan { domain: Some(domain), present, trusted, base, whole, undescribed })
 }
 
 /// The document that a new one starts from. A root of version 0.3 says the same things in lists of its own, and nothing
@@ -762,6 +812,7 @@ impl Plan<'_> {
             None => world.progress("A new document:"),
         }
         self.whole.said.iter().for_each(|line| world.progress(&format!("  {line}")));
+        self.undescribed.iter().for_each(|line| world.progress(line));
         let Some(domain) = self.domain else {
             world.progress(
                 "It has only what this command publishes. With --domain DOMAIN it keeps the rest of a domain.",
@@ -798,6 +849,34 @@ impl Plan<'_> {
         }
         Ok(key)
     }
+}
+
+/// A warning for each model that no list places on a chain. A check of an address has no verdict on such a model.
+fn undescribed(world: &dyn World, document: &Document) -> Result<Vec<String>> {
+    let mut models = BTreeMap::<&str, Vec<&str>>::new();
+    for rule in &document.rules {
+        let placed = document.places.iter().any(|place| place.model.as_ref() == Some(&rule.model));
+        // One without definitions of its own says nothing about a chain.
+        let whole =
+            || property_dag::model(&world.get(&rule.model, limits::BLOCK).ok()?).ok()?.map(|parts| !parts.is_empty());
+        if !placed && whole() == Some(true) {
+            models.entry(&rule.model).or_default().push(&rule.name);
+        }
+    }
+    if models.is_empty() {
+        return Ok(vec![]);
+    }
+    let watch = Watch::start(world, &[], vec![])?;
+    let notices = watch.scope(&[]);
+    let models = models.into_iter().filter(|(model, _)| notices.is_placed(model) == Some(false));
+    let line = |(model, rules): (&str, Vec<&str>)| {
+        format!(
+            "WARNING nobody says which chain the model {model} describes, so a check of an address answers UNKNOWN for \
+             {}. Say it with [[places]], see ethotype help publish.",
+            rules.join(", ")
+        )
+    };
+    Ok(models.map(line).collect())
 }
 
 /// The proofs of others that a file lists, and all blocks that go along with them.
@@ -1730,6 +1809,59 @@ mod tests {
         assert!(status == 2 && out.contains("Lean refused the ones that exist."), "{out}");
     }
 
+    /// Services that collect the proofs of everybody are asked in the end, and only those that ethotype.eth names.
+    #[test]
+    fn an_indexer_is_asked_if_nobody_else_has_a_proof() {
+        const INDEXER: &str = "https://index.example.org";
+        let mut world = Fake { notices: None, ..Fake::new() };
+        let (prop, code) = (world.publish(&term()), world.file("one.hex", "0x00"));
+        let place =
+            Place { chain: "eip155:1".into(), model: Some(identity::model_cid(term().model())), ..Place::default() };
+        let home = Document { indexers: vec![INDEXER.into()], places: vec![place], ..Document::default() };
+        let home = world.block(&home.raw().unwrap(), Codec::Dag);
+        world.lists.insert("ethotype.eth".into(), Some(home));
+        let proof = world.list(INDEXER, &prop, b"\0", &made(&prop, b"\0", "sent"));
+        let asking = format!("Asking {INDEXER} for its proofs…");
+        world.verdicts.borrow_mut().push_back(Pass);
+        let (status, out, err) = run(&world, &["check", &prop, &code]);
+        assert!(status == 0 && out.starts_with(&format!("PASS source=runtime proof={proof} ")), "{out}{err}");
+        assert!(err.contains(&asking), "{err}");
+        // Lean sees a proof once, however many searches find it.
+        library::start(None);
+        world.verified.take();
+        let index = cid(b"index", Codec::Dag);
+        library::saw(DOMAIN, None, std::slice::from_ref(&index));
+        let refused = world.list(&index, &prop, b"\0", &made(&prop, b"\0", "refused"));
+        world.verdicts.borrow_mut().extend([Unknown, Pass]);
+        let (status, out, err) = run(&world, &["check", &prop, &code]);
+        assert!(status == 0 && out.contains(&format!("proof={proof}")), "{out}{err}");
+        let asked: Vec<_> = world.verified.take().iter().map(|asked| cid(&asked.3[0].proof, Codec::Raw)).collect();
+        assert_eq!(asked, [refused, proof]);
+        // Another proof that is good leaves nothing to ask for.
+        library::start(None);
+        library::saw(DOMAIN, None, &[index]);
+        world.verdicts.borrow_mut().push_back(Pass);
+        let (status, _, err) = run(&world, &["check", &prop, &code]);
+        assert!(status == 0 && !err.contains("Asking"), "{err}");
+        // Whoever chooses their own places, or leaves ethotype.eth out, asks no indexer.
+        let own = cid(b"own", Codec::Dag);
+        for (chosen, notices) in [(Some(own), None), (None, Some("none".to_string()))] {
+            library::start(None);
+            (world.chosen, world.notices) = (chosen, notices);
+            let (status, out, err) = run(&world, &["check", &prop, &code]);
+            assert!(
+                status == 2 && out.contains("No proof can be found without") && !err.contains("Asking"),
+                "{out}{err}"
+            );
+        }
+        (world.chosen, world.notices) = (None, None);
+        // One that does not answer is no answer.
+        library::start(None);
+        world.broken.push(INDEXER.into());
+        let (status, out, _) = run(&world, &["check", &prop, &code]);
+        assert!(status == 2 && out.starts_with("UNKNOWN IPFS proof discovery failed."), "{out}");
+    }
+
     #[test]
     fn a_source_is_only_asked_if_it_can_help() {
         let (mut world, index) = (Fake::new(), cid(b"index", Codec::Dag));
@@ -2384,6 +2516,47 @@ mod tests {
         assert_eq!(publish_catalog(&world, &source, &rules).unwrap_err().text, "Rule differs from the list");
         assert!(publish_catalog(&world, &source, &BTreeMap::from([(a, term())])).is_err());
         assert_eq!(world.called("put"), 0);
+    }
+
+    /// Without a place, no check of an address has a verdict on a rule. Its publisher reads that before anybody else.
+    #[test]
+    fn a_model_that_nobody_places_is_a_warning() {
+        let mut world = Fake { notices: None, ..Fake::new() };
+        let text = crate::models::Text::cut(b"def two := 2\n").unwrap();
+        let rule = Rule::new(TERM, std::sync::Arc::new(text));
+        let (prop, model) = (world.publish(&rule), identity::model_cid(rule.model()));
+        let plain = world.publish(&term());
+        let home = |world: &Fake, model: &str| {
+            let place = Place { chain: "eip155:1".into(), model: Some(model.into()), ..Place::default() };
+            let home = Document { places: vec![place], ..Document::default() };
+            Some(world.block(&home.raw().unwrap(), Codec::Dag))
+        };
+        let warning = format!(
+            "WARNING nobody says which chain the model {model} describes, so a check of an address answers UNKNOWN for \
+             a, b. "
+        );
+        let publish = |world: &Fake, rules: &str, more: &str| {
+            library::start(None);
+            world.file("list.toml", format!("[properties]\n{rules}{more}"));
+            let (status, _, err) = run(world, &["publish", "catalog", "list.toml"]);
+            assert_eq!(status, 0, "{err}");
+            err
+        };
+        let rules = format!("a = \"{prop}\"\nb = \"{prop}\"\n");
+        world.lists.insert("ethotype.eth".into(), home(&world, &cid(b"another", Codec::Dag)));
+        let err = publish(&world, &rules, "");
+        assert_eq!(err.matches(&warning).count(), 1, "{err}");
+        // The publisher says it, or the rules have no definitions of their own.
+        let own = format!("[[places]]\nchain = \"eip155:1\"\nfrom = 0\nmodel = \"{model}\"\n");
+        assert!(!publish(&world, &rules, &own).contains("WARNING"));
+        assert!(!publish(&world, &format!("a = \"{plain}\"\n"), "").contains("WARNING"));
+        // ethotype.eth says it.
+        world.lists.insert("ethotype.eth".into(), home(&world, &model));
+        assert!(!publish(&world, &rules, "").contains("WARNING"));
+        // Nobody knows, so there is nothing to warn about.
+        world.lists.clear();
+        world.notices = Some("none".into());
+        assert!(!publish(&world, &rules, "").contains("WARNING"));
     }
 
     /// Proofs that others have published go into the document with everything that a reader needs for them.

@@ -180,7 +180,7 @@ pub fn indexes(chosen: Option<&str>, sources: &Sources) -> Result<Vec<String>> {
 /// is about.
 pub fn listing(source: &str) -> Result<Listing> {
     if document::is_address(source) {
-        return indexer(source).map_err(ours);
+        return indexer(source).map_err(|err| ours(invalid!("{source} has no answer. {}", err.text)));
     }
     let source = &if root::is_key(source) { source.into() } else { domains::resolve(source, false)? };
     let codec = if valid(source, Codec::Raw) { Codec::Raw } else { Codec::Dag };
