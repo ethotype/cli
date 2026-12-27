@@ -60,7 +60,7 @@ UNKNOWN … because nobody says that the model of this rule describes this chain
 ```
 
 - A check of a runtime file reads no chain and needs no place. Neither does a rule that uses nothing but the bytes, because its model has no parts.
-- In a project, the `[[places]]` of its `ethotype.toml` count like a list of a publisher. So say there which model describes your own local chain:
+- The `[[places]]` in the `ethotype.toml` of your folder count like those of one more publisher in every check from there. So say there which model describes your own local chain. They cannot overrule the others.
 
   ```toml
   [[places]]
@@ -112,7 +112,7 @@ export ETHOTYPE_NOTICES=example.org,bafyrei…   # up to 8 domains or CIDs of do
 export ETHOTYPE_NOTICES=none                   # ask nobody
 ```
 
-With `none`, nobody says which model describes a chain, and no verdict is held back for that. A line says so. Any other value is an error, and the check answers UNKNOWN. A service on a machine without a network gets the document as a block in the [folder of `ETHOTYPE_BLOCKS`](ipfs.md#blocks-from-a-folder) and names its CID in `ETHOTYPE_NOTICES`. Somebody has to bring it a new one when there is any.
+Each source that you name can speak about everything: the rule, its model and the program. With `none`, nobody says which model describes a chain, and no verdict is held back for that. A line says so. Any other value is an error, and the check answers UNKNOWN. A service on a machine without a network gets the document as a block in the [folder of `ETHOTYPE_BLOCKS`](ipfs.md#blocks-from-a-folder) and names its CID in `ETHOTYPE_NOTICES`. Somebody has to bring it a new one when there is any.
 
 Ethotype downloads a whole document and looks for the rule and its model on your machine. So a resolver sees the name `_dnslink.etho.<domain>.`, the Ethereum services see that your address asks for `ethotype.eth` or another name in ENS, and a gateway sees the CID of the document. None of them learns from this which rule or model you check. Your own resolver is asked first. If it gives no signed answer, or none after one second, Ethotype asks 1.1.1.1 too, which then sees the name. With `IPFS_PATH` or `ETHOTYPE_DNS_SERVER` set, 1.1.1.1 is never asked. With `IPFS_PATH` set, the blocks also come through your own node. The Ethereum services are asked all the same, because no node of IPFS knows the record. To ask no public one, set `ENS_RPC_URL` to your own on mainnet. `ETH_RPC_URL` serves contracts and is never asked for a record, so with that one alone the public services still see the name.
 

@@ -212,7 +212,7 @@ pub mod fake {
     use super::*;
     use crate::{
         content::{cid, hex, sha256, valid},
-        error::Kind,
+        error::{Error, Kind},
         identity,
         index::Listed,
         invalid,
@@ -291,6 +291,8 @@ pub mod fake {
         /// Values and dependencies by address and source.
         pub values: BTreeMap<(String, String), U256>,
         pub links: BTreeMap<(String, String), String>,
+        /// The ID of the fork that the services report, if one does.
+        pub fork: Option<String>,
         /// How many times the service loses the block before it answers a read of a value.
         pub lost: Cell<u32>,
         /// The same for a read of another contract at the block of the first one.
@@ -300,8 +302,9 @@ pub mod fake {
         pub saved: Vec<(PathBuf, Vec<u8>)>,
         /// ETHOTYPE_NOTICES. A new world reads no list, so that only a test about notices has any.
         pub notices: Option<String>,
-        /// The CID of the list of notices that the root of a domain names, or None if it names none. A lookup for
-        /// notices reaches no other domain, so that it can fail beside one for rules.
+        /// What a domain says to a lookup for notices: the CID of its document, the one of the list of notices that its
+        /// root names, or None for a root that names none. Such a lookup reaches no other domain, so that it can fail
+        /// beside one for rules.
         pub lists: BTreeMap<String, Option<String>>,
         /// A lookup that runs beside the command, in place of one in lists, and the time that a command waits for it.
         pub slowly: Option<(Lookup, Duration)>,
@@ -561,6 +564,11 @@ pub mod fake {
             self.values.get(&key).copied().ok_or_else(|| invalid!("Cannot observe {source}"))
         }
 
+        fn fork(&self, snapshot: &Snapshot) -> Option<String> {
+            self.call(format!("fork {}", Self::key(snapshot, "").0));
+            self.fork.clone()
+        }
+
         fn dependency(&self, snapshot: &Snapshot, source: &str) -> Result<String> {
             let key = Self::key(snapshot, source);
             self.call(format!("dependency {} {source}", key.0));
@@ -592,8 +600,11 @@ pub mod fake {
                 thread::spawn(move || send.send(notices::read(&source, &*lookup, &get, &|| now)));
                 return receive;
             }
-            let lookup =
-                |domain: &str| self.record(domain, self.lists.get(domain).map(|list| self.noted(list.as_deref())));
+            let block = |list: &Option<String>| {
+                let document = list.clone().filter(|key| valid(key, Codec::Dag));
+                document.unwrap_or_else(|| self.noted(list.as_deref()))
+            };
+            let lookup = |domain: &str| self.record(domain, self.lists.get(domain).map(block));
             let answer = notices::read(source, &lookup, &|key, limit| self.get(key, limit), &|| self.clock.get());
             send.send(answer).unwrap();
             receive

@@ -9,14 +9,32 @@ use crate::{
     library::Overview,
     models::Rule,
     notices::Report,
+    toolchain,
     uint::U256,
     world::World,
 };
 use serde_json::json;
-use std::{fmt::Write, path::Path};
+use std::{fmt::Write, path::Path, sync::OnceLock};
 
-/// ethotype --version. The digest covers every file that decides about a verdict.
+/// ethotype --version
 pub fn version() -> String {
+    let pin = lean_source!("lean-toolchain");
+    format!("Ethotype {VERSION} (checker {}, {})", checker(), String::from_utf8_lossy(pin).trim())
+}
+
+/// The programs that check a proof, with the versions that `version` prints and as a publisher names them who says that
+/// one of them is wrong.
+pub fn programs() -> [String; 2] {
+    [format!("lean:{}", toolchain::VERSION), format!("checker:{}", checker())]
+}
+
+/// A digest that covers every file that decides about a verdict. A check of a whole catalog needs it for every rule.
+fn checker() -> &'static str {
+    static CHECKER: OnceLock<String> = OnceLock::new();
+    CHECKER.get_or_init(digest)
+}
+
+fn digest() -> String {
     let pin = lean_source!("lean-toolchain");
     let files: [&[u8]; 15] = [
         include_bytes!("verifier.rs"),
@@ -35,8 +53,7 @@ pub fn version() -> String {
         lean_source!("PccModel.lean"),
         lean_source!("Predicate.lean"),
     ];
-    let digest = hex(&sha256(&files.map(sha256).concat()));
-    format!("Ethotype {VERSION} (checker {}, {})", &digest[..12], String::from_utf8_lossy(pin).trim())
+    hex(&sha256(&files.map(sha256).concat()))[..12].into()
 }
 
 /// Text from a catalog, a file or a service must never look like a verdict. Move such a line by a space.
@@ -421,5 +438,7 @@ mod tests {
         let digest = text.split_once("(checker ").unwrap().1.split(',').next().unwrap();
         assert!(digest.len() == 12 && digest.bytes().all(|c| c.is_ascii_hexdigit()), "{text}");
         assert!(text.starts_with(&format!("Ethotype {VERSION} (")) && text.ends_with(')') && text.contains("lean4"));
+        let lean = text.rsplit_once(":v").unwrap().1.trim_end_matches(')');
+        assert_eq!(programs(), [format!("lean:{lean}"), format!("checker:{digest}")]);
     }
 }

@@ -129,7 +129,7 @@ Use ethotype help publish catalog for a nested command.
         r".SH VERIFICATION
 Use ethotype show to inspect the exact rule and the order of its inputs. A PASS covers only that rule, in the model that it pins. Obtain expected values independently of the deployment being checked.
 .PP
-ethotype show prints the CID of the model as Definitions, and what publishers say about the rule and its model. A notice that one of them is wrong speaks against every check. A place speaks against a check of an address on its chain if a later fork has begun or the service reports another fork, and not against a check of a file. A check uses the last copy of a document for a day. If it cannot be read and the copy is older than a week, or there is none, the check says so in one line and gives its verdict. So whoever can block the lookup can hide a new notice.
+ethotype show prints the CID of the model as Definitions, and what publishers say about the rule, its model and the program that checks. One that says wrong speaks against every check, and one that says outdated against none. For a check of an address, somebody has to say that a model with definitions of its own describes the chain at the time of the block, and nobody who knows the model there may say that it does not. A check of a file needs nobody. The table [[places]] in ethotype.toml, with chain, from, model, fork and reason, says it for a chain of your own. A check uses the last copy of a document for a day. If it cannot be read and the copy is older than a week, or there is none, the check says so in one line and gives its verdict. So whoever can block the lookup can hide a new notice.
 .PP
 Use a 20-byte hex address starting with 0x to check a deployment. Ethotype reads runtime code and required state at one block from one RPC provider. The result depends on the accuracy of those observations.
 .PP
@@ -197,8 +197,9 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
         "Comma-separated list of up to 8 domains or CIDs of documents whose notices and places count. A check \
          reads these and no others. Without it, a check reads the document of the domain or the one that the \
          rule was read through or saved from, and that of ethotype.eth, whose record is on Ethereum. The record of \
-         a domain, _dnslink.etho.DOMAIN in DNS, needs DNSSEC for that. Set to none to ask nobody. A document that \
-         is named by its CID can be a block in the folder of ETHOTYPE_BLOCKS.",
+         a domain, _dnslink.etho.DOMAIN in DNS, needs DNSSEC for that. Set to none to ask nobody. Then nobody has to \
+         say that a model describes a chain. A document that is named by its CID can be a block in the folder of \
+         ETHOTYPE_BLOCKS.",
     );
     page.paragraph(
         "ETHOTYPE_DNS_SERVER",

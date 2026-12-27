@@ -254,11 +254,11 @@ pub static COMMANDS: [Command; 15] = [
              at domains, documents and indexers of your choice. Set \
              ETH_RPC_URL to read contracts from your own RPC endpoint or another chain, and ENS_RPC_URL to look up \
              names at your own. Rules that read storage need an address. \
-             A proof holds in the model of its rule. The publisher of the rule and ethotype.eth say which \
-             model describes a chain now, and whether a rule, a model or a version of Lean is wrong. PASS and FAIL \
-             become UNKNOWN if one is wrong, or if nobody says that the model describes the chain. --accept-model \
-             lets a verdict on that model stand. Set ETHOTYPE_NOTICES to domains or CIDs of documents to ask them \
-             and no others, or to none. ",
+             A proof holds in the model of its rule. The publisher of the rule and ethotype.eth can say that the rule, \
+             its model or this program is wrong, and one of them has to say that the model describes the chain of an \
+             address now. If not, PASS and FAIL become UNKNOWN with the reason. --accept-model lets the verdict stand \
+             if that is about the model. Set ETHOTYPE_NOTICES to domains or CIDs of documents to ask them and no \
+             others, or to none. ",
             exits!()
         ),
         more: "PROPERTY is DOMAIN/NAME, CID/NAME, a CID or a local name.\n\
