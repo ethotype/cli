@@ -10,9 +10,9 @@ import json
 import zlib
 
 from checker import BOOL, BYTES, NAT, PROP, c, eq, fun, headed, proof, refl, size, sized
-from formats import (DAG, RAW, REFERENCES, Link, Text, canonical, catalog_block, cid, dag_cbor, index_block, library_block,
-                     model_block, nameless, names_block, proof_about, proof_head, property_block, property_cid, root_block, rule_table, shapes,
-                     text_blocks, undag, written_out)
+from formats import (DAG, RAW, REFERENCES, Link, Text, binary, canonical, catalog_block, cid, dag_cbor, document_block, index_block,
+                     library_block, model_block, nameless, names_block, page_block, proof_about, proof_head, proof_row,
+                     property_block, property_cid, root_block, rule_table, shapes, text_blocks, undag, written_out)
 
 # PUSH1 f4 STOP, and the same without its last byte.
 THREE, TWO = bytes.fromhex("60f400"), bytes.fromhex("60f4")
@@ -99,6 +99,11 @@ class Vectors:
     def data(self):
         return {"blocks": {key: b64encode(data).decode() for key, data in self.blocks.items()}, "checks": self.checks,
                 "lists": self.lists}
+
+
+def mapped(*pairs, count=None):
+    """A map with these entries in this order. The values are encoded already."""
+    return bytes([0xa0 + (len(pairs) if count is None else count)]) + b"".join(dag_cbor(key) + value for key, value in pairs)
 
 
 def build():
@@ -410,10 +415,6 @@ def build():
     index = index_block(found)
     v.list("index", "an index", index, codec=DAG)
 
-    def mapped(*pairs, count=None):
-        """A map with these entries in this order. The values are encoded already."""
-        return bytes([0xa0 + (len(pairs) if count is None else count)]) + b"".join(dag_cbor(key) + value for key, value in pairs)
-
     def indexed(*rules, format="pcc-index-v1", more=()):
         return mapped(("format", dag_cbor(format)), ("proofs", mapped(*rules)), *more)
 
@@ -467,7 +468,9 @@ def build():
     v.list("notices", "a list of notices with spaces", json.dumps({"format": "pcc-notices-v1", "models": said}).encode(), "There is one spelling")
 
     rules, notices, proofs = (v.lists[name]["cid"] for name in ("a catalog", "a list of notices", "an index"))
-    whole = {"rules": rules, "notices": notices, "proofs": [proofs, f"k51{'a' * 59}"]}
+    # A publisher can have several indexes.
+    second = v.block(index_block({(rule, TWO): found[rule, TWO]}), DAG)
+    whole = {"rules": rules, "notices": notices, "proofs": [proofs, second]}
     v.list("root", "a root", root_block(**whole))
     for name, types in {
             "a root with rules alone": {"rules": rules}, "a root with notices alone": {"notices": notices},
@@ -487,11 +490,114 @@ def build():
             ("a root with notices that are null", "A type that is not there has no key", root_block(rules=rules, notices=None)),
             ("a root with an empty list of proofs", "A type that is not there has no key", root_block(rules=rules, proofs=[])),
             ("a root with five indexes", "A root names at most four indexes", root_block(proofs=[proofs] * 5)),
-            ("a root with a domain as an index", "An index has a CID or an IPNS name", root_block(proofs=["example.org"])),
+            ("a root with a domain as an index", "An index has a CID", root_block(proofs=["example.org"])),
+            ("a root with an IPNS name as an index", "An index has a CID",
+             root_block(**{**whole, "proofs": [proofs, f"k51{'a' * 59}"]})),
             ("a root with a capital in a type", "Types have small letters, digits and hyphens", root_block(rules=rules, Later=1)),
             ("a root with a fraction", "Numbers have one spelling, so they are whole", root_block(rules=rules, later=1.5)),
             ("a root with 4,097 bytes", "A root has at most 4,096 bytes", root_block(rules=rules, later="x" * room)),
             ("a root that is a catalog", "A domain names a root and no catalog", catalog_block(entry))):
         v.list("root", name, data, because)
     assert v.lists["a root that is a catalog"]["cid"] == rules
+    documents(v, found, {"three-bytes": rule, "room": valued}, v.lists["names of variables"]["cid"])
     return v
+
+
+def documents(v, found, rules, names):
+    """The one block of a publisher, and the pages with its older proofs. found are proofs by rule and contract."""
+    lean, three = Link(cid(model_block(), DAG)), Link(rules["three-bytes"])
+
+    def example(question, old):
+        """A document with the one rule and the one proof of a question."""
+        proof, = v.checks[question]["proofs"]
+        return document_block(
+            rules=[{"name": "three-bytes", "rule": Link(proof["rule"]), "model": lean, "summary": "Has the contract three bytes?"}],
+            replaced=[{"old": old, "by": Link(proof["rule"]), "kind": "outdated", "reason": "An example."}],
+            places=[{"chain": "eip155:1", "from": 1767747671, "fork": "0x07c9462e", "model": lean},
+                    {"chain": "eip155:1", "from": 1800974423, "fork": "0xb58019c7"}],
+            proofs=[proof_row(proof["rule"], sha256(THREE).hexdigest(), proof["proof"], code=v.block(THREE))])
+
+    # Nobody checks a rule for being in a list, so a document can have one that Lean refuses.
+    v.list("document", "a document", example("the contract in a rule", rules["three-bytes"]), codec=DAG)
+    v.list("document", "a document with a rule that holds", example("PASS", rules["room"]), codec=DAG)
+
+    # This one has every key, and leads to a verdict.
+    proofs = [proof_row(rule, sha256(code).hexdigest(), proof, "FAIL" if code == TWO else "PASS", code=v.block(code))
+              for (rule, code), proof in found.items()]
+    older = page_block(proofs)
+    v.list("page", "a page", older, codec=DAG)
+    whole = {
+        "rules": [{"name": "room", "rule": Link(rules["room"]), "model": lean, "names": Link(names), "details": "The sum counts.",
+                   "fail": "The limit is too low."},
+                  {"name": "three-bytes", "rule": three, "model": lean, "summary": "Has the contract three bytes?"}],
+        "replaced": [{"old": rules["room"], "kind": "outdated", "reason": "An example."},
+                     {"old": "lean:4.0.0", "kind": "wrong", "reason": "Another example."}],
+        "places": [{"chain": "eip155:1", "from": 0, "model": lean}, {"chain": "eip155:1", "from": 1800974423, "reason": "A new fork."}],
+        "proofs": proofs, "older": [Link(v.block(page_block(proofs[:1]), DAG))], "indexers": ["https://index.example.org:8443"],
+        "blocks": [v.blocks[three]]}
+    v.list("document", "a document with every key", document_block(**whole), codec=DAG)
+    for name, lists in {
+            "a document with nothing": {}, "a document with rules alone": {"rules": whole["rules"]},
+            "a document with its proofs on a page": {"older": [Link(cid(older, DAG))]},
+            "a document with keys of a later version": {**whole, "later": [1, three, {"a": b"b"}],
+                                                        "proofs": [{**proof, "later": "x"} for proof in proofs]}}.items():
+        v.list("document", name, document_block(**lists), codec=DAG)
+
+    # Each of these has one mistake. The writer of the tests puts rows in order, so here they are written as they are.
+    ordered = undag(document_block(**whole))
+
+    def changed(**lists):
+        return dag_cbor({**ordered, **lists})
+
+    def first(rows, /, **fields):
+        """The first row of a list with other fields, or without those that are None."""
+        row, *rest = ordered[rows]
+        return {rows: [{key: value for key, value in {**row, **fields}.items() if value is not None}, *rest]}
+
+    good, (rule_row, *_), (proof, *_) = dag_cbor(ordered), ordered["rules"], ordered["proofs"]
+    others = [{**proof, "proof": Link(key)} for key in sorted(map(cid, map(bytes, range(1, 6))), key=binary)]
+    pairs = [(key, dag_cbor(ordered[key])) for key in sorted(ordered, key=lambda key: (len(key), key))]
+    assert good == document_block(**whole) == mapped(*pairs) == changed()
+    for name, because, data in (
+            ("a document of another format", "The format is pcc-root-v2", changed(format="pcc-root-v3")),
+            ("a document without a format", "The first question is what a block is", dag_cbor(whole)),
+            ("a document with its keys in another order", "Shorter keys come first", mapped(*reversed(pairs))),
+            ("a document with a key twice", "A key is there once", mapped(*pairs, pairs[-1])),
+            ("a document with a long number", "A number takes as few bytes as possible",
+             good.replace(b"dfrom\0", b"dfrom\x18\0")),
+            ("a document with a byte more", "Nothing follows the block", good + b"\0"),
+            ("a document with an empty list", "An empty list is left out", changed(indexers=[])),
+            ("a document with rules in another order", "The rules are sorted by name", changed(rules=ordered["rules"][::-1])),
+            ("a document with a rule twice", "A name is there once", changed(rules=[rule_row, *ordered["rules"]])),
+            ("a document with a rule without its model", "A row has the model of its rule", changed(**first("rules", model=None))),
+            ("a document with a rule that is a raw block", "The CID of a rule is one of DAG-CBOR",
+             changed(**first("rules", rule=Link(names)))),
+            ("a document with a rule as text", "What is needed is linked", changed(**first("rules", rule=str(rule_row["rule"])))),
+            ("a document with a capital in a name", "Names have small letters, digits and hyphens", changed(**first("rules", name="Room"))),
+            ("a document with two lines in a summary", "A text is one line", changed(**first("rules", summary="A\nB"))),
+            ("a document with a replaced rule without a reason", "Every replacement has a reason", changed(**first("replaced", reason=None))),
+            ("a document that replaces no ID", "What is replaced is a CID, or a program and its version", changed(**first("replaced", old="room"))),
+            ("a document with a place without a time", "A place has a time from which it counts", changed(**first("places", **{"from": None}))),
+            ("a document with a chain in its own words", "A chain is named as in CAIP-2", changed(**first("places", chain="mainnet"))),
+            ("a document with proofs in another order", "The proofs are sorted by rule, contract and proof",
+             changed(proofs=ordered["proofs"][::-1])),
+            ("a document with five proofs for one question", "One question has at most four proofs in a block",
+             document_block(**{**whole, "proofs": [*others, *ordered["proofs"][1:]]})),
+            ("a document with an unknown claim", "A claim is PASS, FAIL, IFF or IF", changed(**first("proofs", claim="MAYBE"))),
+            ("a document with a short digest", "A SHA-256 has 32 bytes", changed(**first("proofs", contract=proof["contract"][:31]))),
+            ("a document with the code of another contract", "The CID of the code has the hash of the contract",
+             changed(**first("proofs", code=Link(cid(b"\0"))))),
+            ("a document with an indexer without HTTPS", "An indexer has an HTTPS address", changed(indexers=["http://index.example.org"])),
+            ("a document with an indexer with a path", "An address has no path", changed(indexers=["https://index.example.org/"])),
+            ("a document with 17 pages", "A document links at most 16 pages",
+             changed(older=[Link(cid(bytes([i]), DAG)) for i in range(17)])),
+            ("a document with an empty block", "None of the blocks is empty", changed(blocks=[b""]))):
+        assert data != good, name
+        v.list("document", name, data, because, DAG)
+    page = undag(older)
+    for name, because, data in (
+            ("a page of another format", "The format is pcc-page-v1", dag_cbor({**page, "format": "pcc-page-v2"})),
+            ("a page with proofs in another order", "The proofs are sorted by rule, contract and proof",
+             dag_cbor({**page, "proofs": page["proofs"][::-1]})),
+            ("a page with a byte more", "Nothing follows the block", older + b"\0")):
+        v.list("page", name, data, because, DAG)
