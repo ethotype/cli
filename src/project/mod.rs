@@ -498,7 +498,10 @@ fn prove_in(here: &Path, choice: &Choice, contract: &str) -> Result<String> {
         let starter = starter.as_ref().map_err(Error::clone)?;
         let before = Sheet { text: catalog::read_text(&path)? };
         let mut after = before.clone();
-        after.proof(&name, &first)?;
+        // The author can have changed the first theorem, so that it no longer imports this rule.
+        if !form.contracts[&name].proofs.iter().any(|(file, _)| *file == first) {
+            after.proof(&name, &first)?;
+        }
         if !sys::present(&here.join(&first)) {
             sys::create_new(&here.join(&first), starter.text(true).as_bytes())?;
             progress(&format!("Created {first}, a first theorem that lets Lean compute the answer."));

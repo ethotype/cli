@@ -237,18 +237,20 @@ impl Sheet {
         .map_err(|_| cannot())
     }
 
-    /// Replace the file, if it still has what it had when this edit began.
+    /// Replace the file, if it still has what it had when this edit began. No command writes a file that the next one
+    /// refuses.
     pub fn save(&self, path: &Path, old: Option<&str>) -> Result {
         if old == Some(&self.text) {
             return Ok(());
         }
+        let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        Form::parse(folder, &self.text).map_err(|err| invalid!("Cannot safely edit {}. {err}", catalog::FILE))?;
         need!(!path.is_symlink(), "Refusing to edit a symlink");
         let now = if path.exists() { Some(catalog::read_text(path)?) } else { None };
         need!(now.as_deref() == old, "{} changed during edit", catalog::FILE);
         if old.is_none() {
             return sys::create_new(path, self.text.as_bytes());
         }
-        let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let work = sys::TempDir::within(folder, ".ethotype-")?;
         let staged = work.path().join(catalog::FILE);
         fs::write(&staged, &self.text)?;
@@ -374,6 +376,14 @@ mod tests {
         second.save(&path, Some(&first.text)).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), second.text);
         assert!(first.save(&path, Some(&first.text)).is_ok() && first.save(&path, Some("other")).is_err());
-        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+        // Nothing is written that the next command refuses.
+        fs::write(folder.path().join("a.hex"), "00").unwrap();
+        fs::write(folder.path().join("A.lean"), "").unwrap();
+        let mut twice = Sheet { text: "[contracts.a]\ncode = \"a.hex\"\nproofs = [\"A.lean\"]\n".into() };
+        twice.proof("a", "A.lean").unwrap();
+        let err = twice.save(&path, Some(&second.text)).unwrap_err().text;
+        assert_eq!(err, "Cannot safely edit ethotype.toml. proofs of a lists A.lean twice");
+        assert_eq!(fs::read_to_string(&path).unwrap(), second.text);
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 3);
     }
 }

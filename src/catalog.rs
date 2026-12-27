@@ -4,7 +4,9 @@ use crate::{
     content::{self, Codec, cid, suggestion, valid, validate_name},
     domains,
     error::{Error, Result},
-    invalid, ipfs, json, library, need, sys,
+    invalid, ipfs, json, library, need,
+    project::form::Form,
+    sys,
     world::World,
 };
 use serde_json::{Value, json};
@@ -178,8 +180,13 @@ pub fn indexes(world: &dyn World, domain: &str) -> Result<Vec<String>> {
 
 /// The property CID behind a CID, a local name or DOMAIN/NAME.
 pub fn lookup(world: &dyn World, reference: &str, browse: bool) -> Result<String> {
+    Ok(find(world, reference, browse)?.0)
+}
+
+/// The same, and the CID of the names that the catalog has for this rule.
+pub fn find(world: &dyn World, reference: &str, browse: bool) -> Result<(String, Option<String>)> {
     if valid(reference, Codec::Raw) || valid(reference, Codec::Dag) {
-        return Ok(reference.into());
+        return Ok((reference.into(), None));
     }
     let (source, label) = match reference.split_once('/') {
         Some((source, label)) => (Some(source), label),
@@ -191,7 +198,7 @@ pub fn lookup(world: &dyn World, reference: &str, browse: bool) -> Result<String
         "No {FILE} in this directory. Use DOMAIN/{label} from ethotype list or run ethotype add DOMAIN/{label} \
          to save the short name."
     );
-    let entries = load(world, source, browse)?.entries;
+    let Catalog { entries, mut names, .. } = load(world, source, browse)?;
     let Some(key) = entries.get(label) else {
         let hint = suggestion(label, entries.keys().map(String::as_str));
         return Err(invalid!("No property named {label} in {}.{hint}", source.unwrap_or(FILE)));
@@ -200,7 +207,7 @@ pub fn lookup(world: &dyn World, reference: &str, browse: bool) -> Result<String
     if !browse && !world.terminal() {
         world.progress(&format!("property {label} {key}"));
     }
-    Ok(key.clone())
+    Ok((key.clone(), names.remove(label)))
 }
 
 /// Read a local TOML file with its size limit.
@@ -330,24 +337,37 @@ pub fn described(path: &Path) -> Result<Catalog> {
     Catalog::new(entries, notes, names.collect(), indexes)
 }
 
-/// Add a tracked choice, or replace its CID with update.
+/// Add a tracked choice, or replace its CID with update. Names fit one rule only, so those of the old one give way to
+/// `names`, if there are any for the new one.
 /// Preserve comments and hand-written entries. Check the entire edit before replacing the file.
-pub fn edit(path: &Path, domain: &str, label: &str, key: &str, update: bool) -> Result {
+pub fn edit(path: &Path, domain: &str, label: &str, key: &str, names: Option<&str>, update: bool) -> Result {
     domains::name(domain)?;
     validate(&BTreeMap::from([(label.to_string(), key.to_string())]))?;
     need!(!path.is_symlink(), "Refusing to edit a symlink");
     let read = || if path.exists() { read_text(path).map(Some) } else { Ok(None) };
     let old = read()?;
     let (mut entries, mut sources) = old.as_deref().map_or(Ok(Local::default()), parse)?;
+    let mut wanted = document(old.as_deref().unwrap_or("[properties]"))?;
+    let rules = wanted.get_mut("properties").and_then(toml::Value::as_table_mut);
+    let entry = rules.ok_or_else(|| invalid!("Expected a single [properties] table"))?.entry(label.to_string());
+    let entry = entry.or_insert_with(|| toml::Table::from_iter([("source".into(), domain.into())]).into());
     let line = |cid: &str| format!("{label} = {{ cid = \"{cid}\", source = \"{domain}\"");
     let text = if update {
         let current = entries.get(label).filter(|_| sources.get(label).is_some_and(|source| source == domain));
         let original = line(current.ok_or_else(|| invalid!("No tracked property {domain}/{label}"))?);
+        let known = self::names(entry);
+        let field = |names: Option<&str>| names.map_or(String::new(), |names| format!(", names = \"{names}\""));
+        let (before, after) = (field(known.as_deref()), field(names.filter(|_| known.is_some())));
         // A description may follow the source on the same line.
         let rows = old.as_deref().unwrap_or_default().split('\n').map(|row| match row.strip_prefix(&original) {
-            Some(rest) => line(key) + rest,
+            Some(rest) => line(key) + &rest.replacen(&before, &after, 1),
             None => row.into(),
         });
+        if let Some(entry) = entry.as_table_mut()
+            && entry.remove("names").is_some()
+        {
+            entry.extend(names.map(|names| ("names".into(), names.into())));
+        }
         rows.collect::<Vec<_>>().join("\n")
     } else {
         need!(!entries.contains_key(label), "{label} already exists in {FILE}");
@@ -356,8 +376,14 @@ pub fn edit(path: &Path, domain: &str, label: &str, key: &str, update: bool) -> 
     entries.insert(label.into(), key.into());
     sources.insert(label.into(), domain.into());
     need!(text.len() <= LOCAL_LIMIT, "Local TOML exceeds 256 KiB");
-    need!(parse(&text)? == (entries, sources), "Cannot safely edit {FILE}. Update the CID manually");
+    if let Some(entry) = entry.as_table_mut() {
+        entry.insert("cid".into(), key.into());
+    }
+    let same = parse(&text)? == (entries, sources) && document(&text)? == wanted;
+    need!(same, "Cannot safely edit {FILE}. Update the CID manually");
     let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    // No command writes a file that the next one refuses.
+    Form::parse(folder, &text)?;
     let work = sys::TempDir::within(folder, ".ethotype-")?;
     let staged = work.path().join(FILE);
     let write = || {
@@ -546,9 +572,11 @@ mod tests {
         let entries = map([("plain", &next()), ("exit", &key)]);
         let known = Catalog { entries, notes, names: map([("exit", &names)]), indexes: vec![index.clone()] };
         assert_eq!(described(&path).unwrap(), known);
-        edit(&path, DOMAIN, "exit", &next(), true).unwrap();
-        // The new CID keeps the rest of the file.
-        assert_eq!(fs::read_to_string(&path).unwrap(), text.replace(&key, &next()).replace("\r\n", "\n"));
+        // The new CID keeps the rest of the file. Only the names of the old rule do not fit it.
+        let other = cid(b"other names", Codec::Raw);
+        edit(&path, DOMAIN, "exit", &next(), Some(&other), true).unwrap();
+        let changed = text.replace(&key, &next()).replace(&names, &other).replace("\r\n", "\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed);
         assert_eq!(described(&path).unwrap().notes, known.notes);
         for bad in [
             "",
@@ -579,13 +607,13 @@ mod tests {
         let read = || fs::read_to_string(&path).unwrap();
         fs::write(&path, format!("# chosen locally\n[properties]\nfirst = \"{}\"\n", first())).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
-        edit(&path, DOMAIN, "second", &first(), false).unwrap();
+        edit(&path, DOMAIN, "second", &first(), None, false).unwrap();
         let saved = read();
-        assert!(edit(&path, DOMAIN, "second", &next(), false).is_err());
-        assert!(edit(&path, "other.org", "second", &next(), true).is_err());
-        assert!(edit(&path, DOMAIN, "first", &next(), true).is_err());
+        assert!(edit(&path, DOMAIN, "second", &next(), None, false).is_err());
+        assert!(edit(&path, "other.org", "second", &next(), None, true).is_err());
+        assert!(edit(&path, DOMAIN, "first", &next(), None, true).is_err());
         assert_eq!(read(), saved);
-        edit(&path, DOMAIN, "second", &next(), true).unwrap();
+        edit(&path, DOMAIN, "second", &next(), None, true).unwrap();
         assert!(read().starts_with("# chosen locally\n"));
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
         let expected = (map([("first", &first()), ("second", &next())]), map([("second", DOMAIN)]));
@@ -593,11 +621,11 @@ mod tests {
         // Only the file itself is left, and only its owner can read a new one.
         assert_eq!(fs::read_dir(world.folder.path()).unwrap().count(), 1);
         let new = world.folder.path().join("new.toml");
-        edit(&new, DOMAIN, "exit", &first(), false).unwrap();
+        edit(&new, DOMAIN, "exit", &first(), None, false).unwrap();
         assert_eq!(fs::metadata(&new).unwrap().permissions().mode() & 0o777, 0o600);
         let link = world.folder.path().join("link.toml");
         std::os::unix::fs::symlink(&path, &link).unwrap();
-        assert!(edit(&link, DOMAIN, "third", &first(), false).is_err());
+        assert!(edit(&link, DOMAIN, "third", &first(), None, false).is_err());
     }
 
     #[test]
@@ -610,7 +638,7 @@ mod tests {
             (format!("[properties.first]\ncid = \"{}\"\n", first()), false, "Expected cid"),
         ] {
             fs::write(&path, &text).unwrap();
-            let err = edit(&path, DOMAIN, "exit", &next(), update).unwrap_err();
+            let err = edit(&path, DOMAIN, "exit", &next(), None, update).unwrap_err();
             assert!(err.text.starts_with(reason), "{err}");
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
         }
@@ -637,7 +665,7 @@ mod tests {
         fs::write(&path, &text).unwrap();
         let sources = exact.keys().map(|name| (name.clone(), DOMAIN.to_string())).collect();
         assert_eq!(local(&path).unwrap(), (exact, sources));
-        assert!(edit(&path, DOMAIN, "extra", &first(), false).unwrap_err().text.contains("32 KiB"));
+        assert!(edit(&path, DOMAIN, "extra", &first(), None, false).unwrap_err().text.contains("32 KiB"));
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
         fs::write(&path, format!("#{}", " ".repeat(LOCAL_LIMIT))).unwrap();
         assert!(local(&path).unwrap_err().text.contains("256 KiB"));

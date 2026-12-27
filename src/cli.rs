@@ -777,12 +777,12 @@ fn track(world: &dyn World, reference: &str, update: bool, expected: Option<&str
     } else {
         need!(!existing.contains_key(label), "{label} already exists in ethotype.toml. Try ethotype outdated");
     }
-    let key = catalog::lookup(world, reference, false)?;
+    let (key, names) = catalog::find(world, reference, false)?;
     need!(expected.is_none_or(|expected| key == expected), "The published property differs from the reviewed CID");
     let rule = read_rule(world, &key, None)?;
     world.progress("Checking the property in Lean before saving…");
     world.inspect(&rule, None)?;
-    catalog::edit(&file, domain, label, &key, update)?;
+    catalog::edit(&file, domain, label, &key, names.as_deref(), update)?;
     let absolute = std::path::absolute(&file)?;
     world.progress(&format!("Saved {label} at this version in {}. Only the reference was saved.", absolute.display()));
     world.print(&format!("{label} {key}"))
@@ -2079,6 +2079,22 @@ mod tests {
         assert_eq!(read(), saved);
         assert_eq!(run(&world, &["update", reference, "--expect", &new]).0, 0);
         assert_eq!(read(), saved.replace(&old, &new));
+        // ethotype init has written the names of the rule too. Those of the old one do not fit the new one.
+        let [first, second] = [b"first" as &[u8], b"second"].map(|names| cid(names, Codec::Raw));
+        let row = |prop: &str, names: &str| {
+            let names = if names.is_empty() { String::new() } else { format!(", names = \"{names}\"") };
+            format!("rule = {{ cid = \"{prop}\", source = \"{DOMAIN}\"{names}, summary = \"?\" }}\nplain = \"{old}\"\n")
+        };
+        for (known, published, expected) in
+            [(&first[..], Some(&second[..]), &second[..]), (&first, None, ""), ("", Some(&second), "")]
+        {
+            world.file(catalog::FILE, format!("[properties]\n{}", row(&old, known)));
+            let mut listed = catalog(&[("rule", &new)]);
+            listed.names.extend(published.map(|names| ("rule".to_string(), names.to_string())));
+            world.domains.insert(DOMAIN.into(), world.block(&listed.raw(), Codec::Raw));
+            let (status, _, err) = run(&world, &["update", reference, "--expect", &new]);
+            assert_eq!((status, read()), (0, format!("[properties]\n{}", row(&new, expected))), "{err}");
+        }
         world.terms = Some(Terms::new());
         let (_, _, err) = run(&world, &["add", "example.org/x"]);
         assert_eq!(err, "ERROR Use a separate directory for saved choices\n");

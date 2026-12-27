@@ -301,6 +301,23 @@ def newcomer(work, blocks, note):
     assert len(project.note()["proofs"]) == 3
 
 
+def renamed(work, home):
+    """The first theorem of `ethotype prove` for a rule that has another name by now. Its file is there only once."""
+    project = Project(work / "renamed", {"token.hex": "60f400"}, home)
+    project.run("init")
+    assert project.run("prove", "size-limit", "token.hex").stdout.startswith("CHECKED Token.size_limit ")
+    rule, theorem = (project.folder / name for name in ("SizeLimit.lean", "TokenSizeLimit.lean"))
+    text = (project.folder / "ethotype.toml").read_text().replace("SizeLimit.lean", "MaxSize.lean", 1)
+    project.write({"ethotype.toml": text, "MaxSize.lean": rule.read_text().replace("def SizeLimit", "def MaxSize")})
+    rule.unlink()
+    project.refused("TokenSizeLimit.lean imports SizeLimit, which is neither a file of this project", "Edit TokenSizeLimit.lean",
+                    command=("prove", "size-limit", "token.hex"))
+    assert (project.folder / "ethotype.toml").read_text() == text
+    project.write({"TokenSizeLimit.lean": re.sub(r"\bSizeLimit\b", "MaxSize", theorem.read_text())})
+    assert project.run("prove", "size-limit", "token.hex").stdout.startswith("CHECKED Token.size_limit ")
+    assert (project.folder / "ethotype.toml").read_text() == text
+
+
 def prover(work, blocks, note):
     """`init` with a published rule. Its catalog leads to the library that the proofs of its author share."""
     project = Project(work / "prover", {}, work / "prover-home", ETHOTYPE_BLOCKS=str(blocks), **NOWHERE)
@@ -555,7 +572,7 @@ def main():
         blocks = published(work, project)
         with ThreadPoolExecutor(2) as pool:
             jobs = [pool.submit(stranger, work, blocks, note), pool.submit(newcomer, work, blocks, note),
-                    pool.submit(prover, work, blocks, note),
+                    pool.submit(prover, work, blocks, note), pool.submit(renamed, work, home),
                     pool.submit(mistakes, work, home), pool.submit(unasked, work, home),
                     pool.submit(meaning, work, home), pool.submit(limits, work, home), pool.submit(lake, work, home, note)]
             for job in jobs:

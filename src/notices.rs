@@ -2355,7 +2355,7 @@ mod tests {
             for project in [false, true] {
                 world.file(catalog::FILE, format!("[properties]\n{choice}{}", if project { more } else { "" }));
                 let rules = crate::project::Terms::from([("quiet".into(), term()), ("mine".into(), own.clone())]);
-                world.terms = Some(rules).filter(|_| project);
+                world.terms = project.then_some(rules);
                 let said = format!("{DOMAIN}: The model is known to be wrong.");
                 let (exit, out, _) = checked(&world, Pass, &["check", "quiet", FIRST]);
                 assert!(exit == 2 && out.starts_with("UNKNOWN") && out.contains(&said), "{project} {out}");
