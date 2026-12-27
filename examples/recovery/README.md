@@ -8,7 +8,7 @@ From the repository root, after [installing Ethotype](../../docs/install.md), in
 ./tools/examples recovery
 ```
 
-The [runner](../../tests/integration/recovery_flow.py) starts two isolated IPFS nodes and a local Anvil chain. It creates its own test keys and uses local test ETH. It takes several minutes to build, publish and prepare the proofs. Each run produces fresh addresses and state roots.
+The [runner](../../tests/integration/recovery_flow.py) starts two isolated IPFS nodes and a local Anvil chain. It creates its own test keys and uses local test ETH. It takes about a minute. Each run produces fresh addresses and state roots.
 
 | Candidate | Runtime | Slot 1 | Before CREATE2 | After deployment | Second signature alone works |
 | --- | --- | --- | --- | --- | --- |
@@ -27,10 +27,9 @@ flowchart TD
     I["Salt and exact constructor"] --> A
     A -->|Reconstruct| S["Runtime and two signer slots"]
     B -->|Authenticate| S
-    S --> V["Offline predicate evaluator"]
+    S --> V["ethotype check, offline"]
     W["Wallet's rule CID and recovered signer"] --> V
-    P["Property and proof from IPFS"] --> L["Lean checks once at build time"]
-    L -->|Prepared file and trusted CID| V
+    P["Rule and proofs from IPFS, saved in a folder"] --> V
     V --> D["PASS · FAIL · UNKNOWN"]
 ```
 
@@ -42,15 +41,15 @@ flowchart TD
 
 The [Lean property](SoleSigner.lean) requires a nonzero expected signer in slot 0. For every possible signature recovery result, the payment guard must admit it exactly when it equals that signer. The [single](Single.lean) and [shared](Shared.lean) certificates prove equivalent tests over the two slots and the wallet's signer. The second test also requires slot 1 to be empty or equal to the expected signer.
 
-The developer publishes both proofs **before the mnemonic exists**. The reader discovers them by rule CID and runtime through IPFS. The property uses a 99-byte root and a 3,390-byte predicate. Its [model has no parts](../../docs/format.md#models). The two compressed proofs weigh 2,746 and 4,112 bytes. The wallet build uses `ethotype prepare` to produce two pinned files of 324 and 332 bytes. The exercise shuts down IPFS before recovery. The wallet then checks fresh observations with `ethotype evaluate`, in an environment without Lean, a home folder or other programs.
+The developer publishes both proofs **before the mnemonic exists**. The reader discovers them by rule CID and runtime through IPFS. The property uses a 99-byte root and a 3,390-byte predicate. Its [model has no parts](../../docs/format.md#models). The two compressed proofs weigh 2,746 and 4,112 bytes. The wallet saves these four blocks in [a folder](../../docs/ipfs.md#blocks-from-a-folder), and the exercise shuts down IPFS before recovery.
 
-[Keep the files and run both verdicts yourself](../../docs/runtime.md) with `./tools/examples recovery --out wallet-build`.
+`ethotype check` reads an account from an endpoint for Ethereum. In this exercise [the wallet is that endpoint itself](rule.py) and answers with the code and slots that it has authenticated. So the check uses no value that a server chose, and it also works for an account that is not deployed yet. Lean checks the proof again for every answer, so the wallet needs [the installed Lean](../../docs/install.md).
 
 The [account](account.py) accepts [EIP-191](https://eips.ethereum.org/EIPS/eip-191) signatures binding the account, chain, nonce, recipient and amount. A separate relayer submits payments. The exercise checks balances and nonces, including replay, changed payment fields and invalid signatures. It also checks that a mismatched constructor is rejected even at its correct CREATE2 address.
 
 ## Trust boundary
 
-This is a local integration exercise. The directory is simulated and Anvil supplies the trusted headers. A wallet needs its own trusted, fresh chain view. Lean decodes the signer comparisons and matches the surrounding byte sequences. The interpretation of the fixed signature and payment blocks, factory and constructor still relies on review and execution tests. The wallet trusts the prepared file CID from its build and the small interpreter.
+This is a local integration exercise. The directory is simulated and Anvil supplies the trusted headers. A wallet needs its own trusted, fresh chain view. Lean decodes the signer comparisons and matches the surrounding byte sequences. The interpretation of the fixed signature and payment blocks, factory and constructor still relies on review and execution tests. The wallet trusts Ethotype and its own rule CID. The folder of blocks and the proofs need no trust.
 
 ## Follow the single-signer account through the EVM
 

@@ -153,11 +153,10 @@ static ROOT: Command = Command {
 };
 
 const PROPERTY: Arg = place("PROPERTY", property!());
-const RUNTIME: Arg = place("RUNTIME", "File with deployed runtime hex");
 const TRACKED: Arg = place("DOMAIN/NAME", "Published property name");
 const REVIEWED: Arg = option("--expect", "CID", "Require the reviewed property CID");
 
-pub static COMMANDS: [Command; 18] = [
+pub static COMMANDS: [Command; 16] = [
     Command {
         name: "setup",
         summary: "Install Lean now instead of at the first check",
@@ -271,44 +270,6 @@ pub static COMMANDS: [Command; 18] = [
                    ethotype check winterlock.app/right-to-exit wallet.hex --json\n\
                    rule=winterlock.app/safe-implementation\n\
                    ethotype check \"$rule\" \"$address\" --input implementation=\"$expected\"",
-        ..EMPTY
-    },
-    Command {
-        name: "prepare",
-        summary: "Verify a proof once and save a runtime predicate",
-        usage: &["[-h] [--proof CID_OR_FILE] --out FILE
-                        PROPERTY RUNTIME"],
-        about: "Check a standalone scalar proof with Lean. Supports decide over equality, \
-                inequality, AND and OR on inputs and zero. Write a new JSON file and print \
-                its CID. Keep this CID in trusted wallet configuration for ethotype evaluate.",
-        args: &[
-            PROPERTY,
-            RUNTIME,
-            option("--proof", "CID_OR_FILE", "Proof CID or file. Default searches proof indexes"),
-            option("--out", "FILE", "New predicate file").required(),
-        ],
-        examples: "ethotype prepare sole-signer account.hex --out guard.json",
-        ..EMPTY
-    },
-    Command {
-        name: "evaluate",
-        summary: "Run a pinned predicate offline without Lean",
-        usage: &["FILE RUNTIME --expect CID --input SOURCE=VALUE ..."],
-        about: concat!(
-            "Supply the CID from your own ethotype prepare run or trusted build. Never take \
-             the CID from an untrusted file provider. Supply each named input yourself. \
-             This command assumes you authenticated the observations. ",
-            exits!()
-        ),
-        args: &[
-            place("FILE", "Prepared JSON predicate"),
-            RUNTIME,
-            option("--expect", "CID", "Trusted prepared predicate CID").required(),
-            option("--input", "SOURCE=VALUE", "Repeat for each input in the file, using decimal or hex")
-                .takes(Takes::Each)
-                .required(),
-        ],
-        examples: "ethotype evaluate rule.json code.hex --expect \"$pin\" --input storage:0=42",
         ..EMPTY
     },
     Command {
@@ -835,8 +796,8 @@ mod tests {
             assert_eq!((args.command.name, args.all("inputs")), ("check", vec!["rule".into(), "x.hex".into()]));
             assert_eq!((args.get("--proof"), args.has("--json"), args.has("--local")), (Some("p"), true, false));
         }
-        let args = read(&["evaluate", "a", "b", "--expect=c=d", "--input", "x=1", "--input=y=2"]).unwrap().unwrap();
-        assert_eq!((args.get("--expect"), args.all("--input")), (Some("c=d"), vec!["x=1".into(), "y=2".into()]));
+        let args = read(&["check", "a", "b", "--proof=c=d", "--input", "x=1", "--input=y=2"]).unwrap().unwrap();
+        assert_eq!((args.get("--proof"), args.all("--input")), (Some("c=d"), vec!["x=1".into(), "y=2".into()]));
         let args = read(&["publish", "--domain", "a.b", "catalog", "x"]).unwrap().unwrap();
         assert_eq!((args.command.name, args.outer.len(), args.get("--domain")), ("publish catalog", 1, None));
         assert_eq!(read(&["id", "--", "--json"]).unwrap().unwrap().get("PROPERTY"), Some("--json"));

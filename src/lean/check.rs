@@ -24,7 +24,7 @@ pub enum Question<'a> {
     /// Load a model and the libraries on it and nothing else. A layer that is replayed says how many steps that took.
     /// With `again` all of them are replayed, also those that an earlier check has kept.
     Layers { model: &'a Text, libraries: &'a [Arc<Library>], again: bool },
-    /// check, validate or prepare what is in a private folder: rules on this model, contracts, and uncompressed proofs
+    /// check or validate what is in a private folder: rules on this model, contracts, and uncompressed proofs
     /// with the libraries that they name, from the model upwards. lean/Verify.lean says which files it has.
     Folder { action: &'a str, folder: &'a Path, model: &'a Text, libraries: &'a [Arc<Library>] },
 }
@@ -68,7 +68,7 @@ impl Folder {
         self.write(&format!("p{at}.expr"), rule)
     }
 
-    /// Check, validate or prepare the proofs, for rules on this model and with these libraries. This is the last step.
+    /// Check or validate the proofs, for rules on this model and with these libraries. This is the last step.
     pub fn question<'a>(
         &'a self,
         action: &'a str,
@@ -190,7 +190,6 @@ fn answer(action: &str, output: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(output).ok()?.strip_suffix('\n')?;
     let expected = match action {
         "inspect" => !text.trim().is_empty(),
-        "prepare" => text.strip_prefix("PROGRAM ").is_some_and(|program| !program.is_empty()),
         "validate" => matches!(text, "PASS" | "FAIL" | "IFF" | "IF"),
         // The steps of each layer, from the model upwards.
         "layers" => text
@@ -233,7 +232,6 @@ mod tests {
     fn only_exact_answers_count() {
         for (action, good) in [
             ("inspect", "fun code => True\nmore"),
-            ("prepare", "PROGRAM 01="),
             ("validate", "PASS"),
             ("validate", "FAIL"),
             ("validate", "IFF"),
@@ -251,9 +249,6 @@ mod tests {
         }
         for (action, bad) in [
             ("inspect", " "),
-            ("prepare", "PROGRAM "),
-            ("prepare", "PASS"),
-            ("prepare", "UNCOVERED"),
             ("check", ""),
             ("check", "IFF"),
             ("check", "PASS\n"),
@@ -262,7 +257,7 @@ mod tests {
             ("check", " PASS"),
             ("check", "PASS\r"),
             ("check", "warning\nPASS"),
-            ("validate", "PROGRAM 0"),
+            ("validate", "PASS 0"),
             ("validate", "UNCOVERED"),
             ("validate", "UNKNOWN"),
             ("validate", "PASS\nPASS"),

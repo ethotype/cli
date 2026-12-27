@@ -14,7 +14,7 @@ Offline
 
 Private IPFS and Anvil
   ipfs [--hours 0|48]             Check three controllers with three separate nodes
-  recovery [--out DIR]            Check CREATE2 accounts before and after deployment (uv)
+  recovery                        Check CREATE2 accounts before and after deployment (uv)
   composition                     Compose proxy and implementation proofs
   graph                           Check nested proofs with shared dependencies
   inputs                          Reuse one proof across owner changes

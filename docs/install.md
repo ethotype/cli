@@ -29,7 +29,7 @@ This puts one file at `~/.cargo/bin/ethotype`. It needs nothing else and install
 
 Linux on x64 and arm64, and macOS on Intel and Apple silicon. On Windows, use WSL.
 
-The program runs on every Linux distribution. Lean needs glibc, so it does not run on Alpine Linux. There you can use `ethotype list`, `ethotype id` and [`ethotype evaluate`](runtime.md), but not `ethotype check`.
+The program runs on every Linux distribution. Lean needs glibc, so it does not run on Alpine Linux. There you can use `ethotype list` and `ethotype id`, but not `ethotype check`.
 
 ## Online checks
 

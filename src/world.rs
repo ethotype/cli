@@ -9,7 +9,6 @@ use crate::{
     lean, library,
     models::Rule,
     notices::{self, Answer, Source},
-    predicate,
     project::{self, Parcel, Terms},
     property_dag, sys, toolchain,
     uint::U256,
@@ -154,10 +153,6 @@ pub trait World {
         verifier::verify(prop, codes, rows, evidence)
     }
 
-    fn prepare(&self, prop: &str, code: &[u8], evidence: &Evidence) -> Result<Vec<u8>> {
-        predicate::prepare(prop, code, evidence)
-    }
-
     /// Whether a person reads the output.
     fn terminal(&self) -> bool {
         sys::terminal()
@@ -185,7 +180,6 @@ impl World for Real {}
 pub mod fake {
     use super::*;
     use crate::{
-        composition,
         content::{cid, hex, sha256},
         error::{Error, Kind},
         identity, invalid,
@@ -542,12 +536,6 @@ pub mod fake {
             }
             let verdict = self.verdicts.borrow_mut().pop_front().unwrap_or(Verdict::Unknown);
             Ok(vec![verdict; rows.len()])
-        }
-
-        fn prepare(&self, _: &str, _: &[u8], evidence: &Evidence) -> Result<Vec<u8>> {
-            self.call("prepare".into());
-            let good = composition::unpack(&evidence.proof).is_ok_and(|raw| raw.ends_with(b"\ngood\n"));
-            if good { Ok(b"packet".into()) } else { Err(invalid!("Lean refused")) }
         }
 
         fn terminal(&self) -> bool {

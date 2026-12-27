@@ -468,7 +468,7 @@ def unasked(work, home):
     ran.unlink()
     asked = (("show", "size-limit"), ("id", "size-limit"), ("check", "size-limit", "one.hex"), ("check", "--local", "one.hex"),
              ("list",), ("fetch", "--raw", "size-limit"), ("fetch", "size-limit", "--out", "copy"), ("publish",),
-             ("prepare", "size-limit", "one.hex", "--out", "guard.json"), ("env", "lean", "Use.lean"))
+             ("env", "lean", "Use.lean"))
     for name, more in (("cloned-built", {}), ("cloned", {}), ("cloned-lake", lake)):
         # The first one brings the build of its author.
         if name == "cloned-built":

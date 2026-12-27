@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 
 from .account import FACTORY, creation, predict
-from .guard import evaluate
+from .rule import ask
 from .state import EMPTY_TRIE, data, require, verify
 
 # Chosen by the wallet, before consulting a directory, developer or RPC.
@@ -45,8 +45,9 @@ def authenticate(root, address, evidence, *, factory=None):
     return Subject(runtime, int.from_bytes(primary, "big"), int.from_bytes(secondary, "big"))
 
 
-def check(root, address, recovered, evidence, installed, *, factory=None):
-    """Only PASS permits a match. UNKNOWN is distinct from a refutation."""
+def check(root, address, recovered, evidence, installed, *, factory=None, settings=None):
+    """Only PASS permits a match. UNKNOWN is distinct from a refutation. installed has the CID of the proof for each
+    runtime, and settings are the environment of ethotype check."""
     try:
         require(type(recovered) is bytes and len(recovered) == 20 and any(recovered),
                 "Expected the wallet's independently recovered signer")
@@ -54,11 +55,9 @@ def check(root, address, recovered, evidence, installed, *, factory=None):
     except (ValueError, KeyError, TypeError, OverflowError) as err:
         return {"verdict": "UNKNOWN", "reason": str(err)}
     if subject.runtime not in installed:
-        return {"verdict": "UNKNOWN", "reason": "No prepared predicate for this runtime"}
-    packet, pin = installed[subject.runtime]
-    observations = {"storage:0": subject.primary, "storage:1": subject.secondary,
-                    "wallet:signer": int.from_bytes(recovered, "big")}
-    result = evaluate(packet, pin, subject.runtime, observations, prop=PROPERTY)
+        return {"verdict": "UNKNOWN", "reason": "No proof for this runtime"}
+    result = ask(PROPERTY, address, subject.runtime, (subject.primary, subject.secondary),
+                 int.from_bytes(recovered, "big"), installed[subject.runtime], settings)
     return dict(result, address="0x" + address.hex(), state_root="0x" + root.hex(),
                 phase="counterfactual" if factory is not None else "deployed",
                 signer="0x" + recovered.hex(), primary=hex(subject.primary), secondary=hex(subject.secondary))

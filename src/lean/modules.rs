@@ -28,7 +28,6 @@ const SOURCES: Sources = &[
     ("PccCodec", lean_source!("PccCodec.lean")),
     ("Predicate", lean_source!("Predicate.lean")),
     ("PccModel", lean_source!("PccModel.lean")),
-    ("PccPrepare", lean_source!("PccPrepare.lean")),
     ("Verify", lean_source!("Verify.lean")),
 ];
 
@@ -262,7 +261,7 @@ mod tests {
     fn one_key_for_these_sources() {
         // Worked out apart from this program, with sha256sum. It changes with every change to a Lean source, so
         // that a cache from another version is never used.
-        assert_eq!(key(), "99727fb92b47c5c30f4c67a8b303d8b0d101c805dd0e8ea30ad463b55ddf66d8");
+        assert_eq!(key(), "bd881ddb5662c788ad0666589c13c38cbf49802a7e11454ddd2259743e5c6966");
     }
 
     #[test]
@@ -295,11 +294,11 @@ mod tests {
         let never = |_: &Path| -> Result { panic!("built twice") };
         assert!(read(|_| Err(invalid!("does not compile"))).is_err());
         assert_eq!(fs::read_dir(cache).unwrap().count(), 1, "only the lock");
-        assert_eq!(read(build).unwrap().1[5], b"Verify");
+        assert_eq!(read(build).unwrap().1.last().unwrap(), b"Verify");
         let folder = cache.join(key());
         let names: Vec<_> = SOURCES.iter().map(|(name, _)| name.as_bytes().to_vec()).collect();
         assert_eq!(read(never).unwrap(), (folder.clone(), names));
-        assert_eq!(fs::read_to_string(folder.join("digests")).unwrap().len(), 6 * 65 - 1);
+        assert_eq!(fs::read_to_string(folder.join("digests")).unwrap().len(), SOURCES.len() * 65 - 1);
         let module = folder.join("Verify.olean");
         let expect = |text: &str| {
             let err = read(never).unwrap_err();

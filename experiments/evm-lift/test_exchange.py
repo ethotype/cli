@@ -9,10 +9,9 @@ import zlib
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path[:0] = [str(HERE), str(ROOT / "tests/integration"), str(ROOT)]
-from examples.recovery.guard import evaluate as ask
-from formats import DAG, RAW, cid, guard
+from formats import DAG, RAW, cid
 from exchange import LIMIT, NAMES, WIRE_LIMIT, descriptor, fetch, inflate, local, publish, replay
-from policy import PROPERTY, evaluate
+from policy import PROPERTY, decide, evaluate, package, run
 
 
 class ReplayBoundary(unittest.TestCase):
@@ -51,12 +50,25 @@ class ReplayBoundary(unittest.TestCase):
         code = b"example"
         obs = {"storage:0": 7, "wallet:signer": 7}
         for prop, expected in ((old, "UNKNOWN"), (PROPERTY, "PASS")):
-            packet = guard(prop, code, b"test proof", NAMES, "1z!01=&")
+            packet = package(prop, code, b"test proof", NAMES, "1z!01=&")
             pin = cid(packet)
-            self.assertEqual(ask(packet, pin, code, obs, prop=prop)["verdict"], "PASS")
+            self.assertEqual(decide(packet, pin, code, obs, prop=prop)["verdict"], "PASS")
             self.assertEqual(evaluate(packet, pin, code, obs)["verdict"], expected)
             self.assertEqual(evaluate(packet + b" ", pin, code, obs)["verdict"], "UNKNOWN")
             self.assertEqual(evaluate(packet, pin, code + b"!", obs)["verdict"], "UNKNOWN")
+
+    def test_the_programs_of_a_wallet(self):
+        for program, words, expected in [("1z!01=&", (7, 7), True), ("1z!01=&", (7, 8), False), ("1z!01=&", (0, 0), False),
+                                         ("0z=1z=|", (5, 0), True), ("0z=1z=|", (5, 6), False)]:
+            self.assertIs(run(program, words), expected)
+        code, names = b"example", ["storage:0", "wallet:signer"]
+        good = dict(zip(names, (7, 7)))
+        for program in ("", "0", "01", "=", "01=0", "01=0&", "01=01=", "01&", "2z=", "0x="):
+            packet = package(PROPERTY, code, b"test proof", names, program)
+            self.assertEqual(evaluate(packet, cid(packet), code, good)["verdict"], "UNKNOWN", program)
+        packet = package(PROPERTY, code, b"test proof", names, "01=")
+        for observed in ({}, {"storage:0": 7}, dict(good, more=1), {"storage:0": 7, "signer": 7}, dict(good, **{"storage:0": 2**256})):
+            self.assertEqual(evaluate(packet, cid(packet), code, observed)["verdict"], "UNKNOWN", observed)
 
     def test_publication_allowlist_and_fetch(self):
         manifest, rule, proof = b"model", b"rule", b"proof"

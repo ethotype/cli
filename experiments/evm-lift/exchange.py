@@ -7,10 +7,10 @@ from pathlib import Path
 import subprocess
 import zlib
 
-from formats import DAG, RAW, Link, cid, dag_cbor, guard, valid
+from formats import DAG, RAW, Link, cid, dag_cbor, valid
 from local import ETHOTYPE, put
 from dependencies import REVISION, URL
-from policy import PROPERTY
+from policy import PROPERTY, package
 
 HERE = Path(__file__).resolve().parent
 NAMES = ("storage:0", "wallet:signer")
@@ -100,7 +100,7 @@ def replay(work, lean, manifest, rule, proof, code):
     print(f"Checking {prop} in the Lean kernel…", flush=True)
     lean("Verifier.Replay", run=True)
     program = (work / "checked.program").read_text()
-    packet = guard(PROPERTY, code, proof, NAMES, program)
+    packet = package(PROPERTY, code, proof, NAMES, program)
     pin = cid(packet)
     print(f"Proof {cid(proof)} ({len(proof)} bytes compressed, {len(raw)} expanded)")
     print(f"Prepared {pin} ({len(packet)} bytes, program {program})", flush=True)

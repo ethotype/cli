@@ -136,8 +136,6 @@ This has a price, and you should know it:
 
 If a verdict must not stand on an old list, treat a result with `unread_notice_lists` as UNKNOWN in your own code.
 
-`ethotype prepare` and `ethotype evaluate` read no notices. [A prepared predicate](runtime.md) runs offline with no model at hand, so the wallet that ships it has to follow the notices about the model itself.
-
 ## Publish a list
 
 Write the notices in a TOML file, one table for each.

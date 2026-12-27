@@ -1,6 +1,5 @@
 import Predicate
 import PccModel
-import PccPrepare
 import Lean.PrettyPrinter
 
 /- The checker. It gets a folder with rules, contracts and proofs, which the program has compared with their CIDs, and
@@ -211,20 +210,15 @@ private def check (ours : Kernel.Environment) (model : Model.Stack) (libraries :
       IO.println "UNKNOWN"
 
 /-- Check one proof without those of its premises, and without knowing any other contract. Prints its claim. An
-    author does this before publishing it. With `program`, print the program of its evaluator. -/
+    author does this before publishing it. -/
 private def validate (ours : Kernel.Environment) (model : Model.Stack) (libraries : List Model.Layer)
-    (file : String → String) (program : Bool) : IO Unit := do
+    (file : String → String) : IO Unit := do
   let rule ← readRule model.env (file "n0.expr")
   let subject ← Subject.read file 0
   let proof ← subject.proof rule (file "n0.pcc")
   let premises ← proof.premises.zipIdx.mapM fun (_, i) => readRule model.env (file s!"p{i}.expr")
-  let task := { rule, contract := subject.term, proof, premises : Task }
-  let env ← settle ours model libraries [task]
-  unless program do return ← IO.println proof.claim.name
-  let (.iff, some f, 0, [], none) := (proof.claim, proof.evaluator, rule.inputs.codes, premises, proof.library)
-    | throw <| IO.userError "Only a proof with the claim IFF and without a library and premises can be prepared"
-  let statement ← task.statement
-  IO.println s!"PROGRAM {← prepare env (withTest statement ∘ some) rule.inputs.scalars f proof.term}"
+  discard <| settle ours model libraries [{ rule, contract := subject.term, proof, premises }]
+  IO.println proof.claim.name
 
 /- Display -/
 
@@ -421,7 +415,7 @@ private def survey (ours : Kernel.Environment) (model : Model.Stack) (libraries 
   let stack ← libraries.foldlM (Model.Stack.add ours) model
   IO.println s!"LAYERS {" ".intercalate (stack.steps.toList.map fun steps => (steps.map toString).getD "-")}"
 
-/-- `[LAYERS] check FOLDER`, `validate FOLDER`, `prepare FOLDER`, `inspect RULE [NAME]` or `layers`. -/
+/-- `[LAYERS] check FOLDER`, `validate FOLDER`, `inspect RULE [NAME]` or `layers`. -/
 def main (args : List String) : IO Unit := do
   let (source, args) ← Model.Source.take args
   let some env ← imported.get | throw <| IO.userError "missing environment of the checker"
@@ -435,12 +429,11 @@ def main (args : List String) : IO Unit := do
   let file := fun (dir name : String) => (System.FilePath.mk dir / name).toString
   match args with
   | ["check", dir] => check ours model source.libraries (file dir)
-  | ["validate", dir] => validate ours model source.libraries (file dir) false
-  | ["prepare", dir] => validate ours model source.libraries (file dir) true
+  | ["validate", dir] => validate ours model source.libraries (file dir)
   | ["layers"] => survey ours model source.libraries
   | "inspect" :: path :: name =>
     unless source.libraries.isEmpty && name.length ≤ 1 do throw <| IO.userError "A rule is shown without a library"
     inspect env model path (name.head?.map (·.toName))
-  | _ => throw <| IO.userError "expected check, validate, prepare, inspect or layers"
+  | _ => throw <| IO.userError "expected check, validate, inspect or layers"
 
 end PCC

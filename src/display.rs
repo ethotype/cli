@@ -18,7 +18,7 @@ use std::{fmt::Write, path::Path};
 /// ethotype --version. The digest covers every file that decides about a verdict.
 pub fn version() -> String {
     let pin = lean_source!("lean-toolchain");
-    let files: [&[u8]; 15] = [
+    let files: [&[u8]; 14] = [
         include_bytes!("verifier.rs"),
         include_bytes!("lean/check.rs"),
         include_bytes!("models.rs"),
@@ -31,7 +31,6 @@ pub fn version() -> String {
         lean_source!("PccLimits.lean"),
         lean_source!("Verify.lean"),
         lean_source!("PccCodec.lean"),
-        lean_source!("PccPrepare.lean"),
         lean_source!("PccModel.lean"),
         lean_source!("Predicate.lean"),
     ];

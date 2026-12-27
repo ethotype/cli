@@ -26,7 +26,6 @@ pub mod limits;
 pub mod manual;
 pub mod models;
 pub mod notices;
-pub mod predicate;
 pub mod project;
 pub mod property_dag;
 pub mod resolver;

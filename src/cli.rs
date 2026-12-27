@@ -10,13 +10,10 @@ use crate::{
     ethereum::{Snapshot, Target},
     identity,
     inputs::{self, Wallet},
-    invalid, ipfs, json, lean,
-    lean::runtime::read_runtime,
-    library, limits,
+    invalid, ipfs, json, lean, library, limits,
     models::Rule,
     need,
     notices::{self, Effect, Scope, Watch},
-    predicate,
     project::{self, Choice, Terms},
     property_dag,
     resolver::{self, Observed, Proof},
@@ -63,8 +60,8 @@ fn publish(world: &dyn World, label: &str, data: &[u8]) -> Result<String> {
 }
 
 /// The value of --proof, a CID or a file. The file is read before anything else happens.
-/// For a check, a file that does not exist is a wrong command line: nothing was checked, so UNKNOWN would mislead.
-fn proof_source(args: &Args, check: bool) -> Result<Option<Proof>> {
+/// A file that does not exist is a wrong command line: nothing was checked, so UNKNOWN would mislead.
+fn proof_source(args: &Args) -> Result<Option<Proof>> {
     let Some(text) = args.get("--proof") else { return Ok(None) };
     if text.is_empty() {
         return Err(args.command.error("Empty --proof argument. Supply a raw proof CID or a file with a proof block"));
@@ -79,67 +76,10 @@ fn proof_source(args: &Args, check: bool) -> Result<Option<Proof>> {
     if !source.is_file() {
         let text =
             format!("No proof file at {}. Supply a raw proof CID or a file with a proof block", source.display());
-        return Err(if check { args.command.error(&text) } else { invalid!("{text}") });
+        return Err(args.command.error(&text));
     }
     let block = sys::read_limited(&source, limits::BLOCK)?.filter(|block| !block.is_empty());
     Ok(Some(Proof::Block(block.ok_or_else(|| invalid!("Empty proof file or block exceeds 1 MiB"))?)))
-}
-
-fn prepare(world: &dyn World, args: &Args) -> Result {
-    let out = path(args.need("--out")?);
-    need!(!sys::present(&out), "Refusing to overwrite {}", out.display());
-    let proof = proof_source(args, false)?;
-    let code = read_runtime(&path(args.need("RUNTIME")?))?;
-    let (prop, local) = resolve(world, args.need("PROPERTY")?, false)?;
-    let rule = read_rule(world, &prop, local)?;
-    let (paths, names) = inputs::split(&inputs::names(&rule)?);
-    need!(
-        paths.is_empty() && !names.is_empty(),
-        "Preparation requires a single runtime and scalar inputs. Use ethotype check instead"
-    );
-    world.require()?;
-    world.progress("Checking the proof and extracted predicate with Lean…");
-    let mut packet = None;
-    resolver::resolve(world, &prop, &rule, std::slice::from_ref(&code), proof.as_ref(), &mut |evidence| {
-        let [evidence] = &evidence[..] else { return Ok(true) };
-        match world.prepare(&prop, &code, evidence) {
-            Ok(data) => packet = Some(data),
-            Err(err) if proof.is_some() || matches!(err.kind, Kind::Os | Kind::Timeout) => return Err(err),
-            Err(_) => {}
-        }
-        Ok(packet.is_none())
-    })?;
-    let packet = packet
-        .ok_or_else(|| invalid!("No supported proof verified. Try ethotype check or supply --proof CID_OR_FILE"))?;
-    sys::create_new(&out, &packet)?;
-    world
-        .progress(&format!("Saved {} for {prop}. Keep the printed CID for ethotype evaluate --expect.", out.display()));
-    world.print(&cid(&packet, Codec::Raw))
-}
-
-fn evaluate(world: &dyn World, args: &Args) -> Result<i32> {
-    let mut observed = BTreeMap::new();
-    for pair in args.all("--input") {
-        let (name, value) = pair.split_once('=').unwrap_or_default();
-        if name.is_empty() || observed.contains_key(name) {
-            return Err(args.command.error("Supply each --input SOURCE=VALUE exactly once"));
-        }
-        let value = inputs::uint256(value).map_err(|err| args.command.error(&err.text))?;
-        observed.insert(name.to_string(), value);
-    }
-    // As for a check: a file that does not exist is a wrong command line, and no answer about a contract.
-    for name in ["FILE", "RUNTIME"] {
-        let text = args.need(name)?;
-        if !path(text).is_file() {
-            return Err(args.command.error(&format!("{text} is not a file")));
-        }
-    }
-    let packet = sys::read_limited(&path(args.need("FILE")?), predicate::MAX_BYTES)?.unwrap_or_default();
-    let code = read_runtime(&path(args.need("RUNTIME")?))?;
-    let (holds, prop) = predicate::evaluate(&packet, args.need("--expect")?, &code, &observed)?;
-    let verdict = if holds { Verdict::Pass } else { Verdict::Fail };
-    world.print(&format!("{} {prop}", word(verdict)))?;
-    Ok(status([verdict]))
 }
 
 fn is_address(text: &str) -> bool {
@@ -865,7 +805,7 @@ fn check_command(world: &dyn World, args: &Args) -> Result<i32> {
             return check_all(world, fixed.or(domain.as_deref()), &target, &wallet, accepted);
         }
     };
-    let proof = proof_source(args, true)?;
+    let proof = proof_source(args)?;
     // A name that is neither an address nor a file is a wrong command line. Nothing was checked.
     let target = target_of(&target).map_err(|err| usage(&err.text))?;
     let (prop, local) = resolve(world, &reference, false)?;
@@ -956,8 +896,6 @@ fn main(world: &dyn World, args: &Args) -> Result<i32> {
             world.require()?;
             return project::env(&path(args.need("FILE.lean")?));
         }
-        "prepare" => prepare(world, args)?,
-        "evaluate" => return evaluate(world, args),
         "prove" => {
             let (reference, runtime) = (args.need("PROPERTY")?, args.need("RUNTIME")?);
             let choice = choice(world, reference)?;
@@ -1019,7 +957,7 @@ pub(crate) fn run_in(world: &dyn World, args: &[String]) -> i32 {
         return commands::USAGE_ERROR;
     }
     let (command, options) = args.split_first().map_or(("", args), |(command, options)| (command.as_str(), options));
-    let printed = if !["check", "evaluate"].contains(&command) {
+    let printed = if command != "check" {
         world.progress(&format!("ERROR {err}"));
         return 2;
     } else if options.iter().any(|option| option == "--json") {
@@ -1167,8 +1105,6 @@ mod tests {
             &["check", "rule", &missing, "--proof", &proof],
             &["check", "rule", &code, "--proof", &missing],
             &["check", "--local", &missing],
-            &["evaluate", &missing, &code, "--expect", "x", "--input", "a=1"],
-            &["evaluate", &code, &missing, "--expect", "x", "--input", "a=1"],
         ] {
             let (status, out, err) = run(&world, args);
             assert_eq!((status, &out[..]), (64, ""), "{args:?}");
@@ -1614,12 +1550,9 @@ mod tests {
         assert!(status == 1 && out.starts_with("FAIL source=runtime") && !verdict(&err), "{err}");
         for people in [false, true] {
             world.people = people;
-            for args in [["check", "rule", "x\nPASS y"], ["check", "a\nPASS b", &code], ["evaluate", "a\nPASS", "b"]] {
-                let args: Vec<_> = args.into_iter().chain(["--expect", "x", "--input", "a=1"]).collect();
-                let args = if args[0] == "check" { &args[..3] } else { &args[..] };
-                let (status, out, err) = run(&world, args);
-                // A name that is no file is a wrong command line. A rule that nobody knows is an answer.
-                let expected = if args[0] == "check" && args[1] != "rule" { 2 } else { 64 };
+            // A name that is no file is a wrong command line. A rule that nobody knows is an answer.
+            for (args, expected) in [(["check", "rule", "x\nPASS y"], 64), (["check", "a\nPASS b", &code], 2)] {
+                let (status, out, err) = run(&world, &args);
                 assert!(status == expected && !verdict(&out) && !verdict(&err), "{args:?}\n{out}{err}");
             }
         }
@@ -1628,23 +1561,14 @@ mod tests {
     #[test]
     fn an_error_is_never_a_verdict() {
         let (world, code, _) = project();
-        for args in [
-            &["check", "missing", &code][..],
-            &["check", "rule", FIRST],
-            &["check", "example.org/rule", &code],
-            // A file that is no saved check.
-            &["evaluate", &code, &code, "--expect", "x", "--input", "a=1"],
-        ] {
+        for args in [&["check", "missing", &code][..], &["check", "rule", FIRST], &["check", "example.org/rule", &code]]
+        {
             let (status, out, _) = run(&world, args);
             assert_eq!((status, out.lines().count()), (2, 1), "{args:?}");
             assert!(out.starts_with("UNKNOWN "), "{out}");
             let (status, out, _) = run(&world, &[args, &["--json"]].concat());
-            if args[0] == "check" {
-                let result: Value = serde_json::from_str(&out).unwrap();
-                assert_eq!((status, &result["verdict"]), (2, &json!("UNKNOWN")));
-            } else {
-                assert_eq!((status, &out[..]), (64, "")); // evaluate has no --json.
-            }
+            let result: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!((status, &result["verdict"]), (2, &json!("UNKNOWN")));
         }
         let (status, out, err) = run(&world, &["show", "missing"]);
         assert_eq!((status, &out[..]), (2, ""));
@@ -1670,7 +1594,7 @@ mod tests {
             &["check", &dag, FIRST, "--also", "0x1234"],
             &["check", &dag, FIRST, "--also", SECOND, "--also", &code],
             &["check", &dag, FIRST, "--input", "bad"],
-            &["evaluate", &code, &code, "--expect", &raw, "--input", "a=1", "--input", "a=1"],
+            &["check", &dag, FIRST, "--input", "a=1", "--input", "a=1"],
             &["update", "example.org/rule"],
             &["update", "example.org/rule", "--expect", "bad"],
             &["publish", "--domain", DOMAIN, "catalog", "rule"],
@@ -2045,29 +1969,6 @@ mod tests {
         world.terms = Some(Terms::new());
         let (_, _, err) = run(&world, &["add", "example.org/x"]);
         assert_eq!(err, "ERROR Use a separate directory for saved choices\n");
-    }
-
-    #[test]
-    fn preparation_takes_the_first_proof_that_lean_accepts() {
-        let (mut world, code, proof) = project();
-        let rule = Rule::plain(TERM.replacen("v1", "v1 wallet:a", 1));
-        world.terms = Some(Terms::from([("rule".into(), rule.clone()), ("plain".into(), term())]));
-        let out = world.folder.path().join("packet");
-        let out = out.to_str().unwrap();
-        let args = ["prepare", "rule", &code, "--out", out];
-        let (status, _, err) = run(&world, &args);
-        assert_eq!(status, 2);
-        assert!(err.contains("No supported proof verified"), "{err}");
-        assert!(run(&world, &["prepare", "plain", &code, "--out", out]).2.contains("single runtime and scalar inputs"));
-        // The error of a chosen proof is the answer.
-        let (status, _, err) = run(&world, &[&args[..], &["--proof", &proof]].concat());
-        assert_eq!((status, err.lines().last()), (2, Some("ERROR Lean refused")));
-        assert!(!Path::new(out).exists());
-        let good = world.file("good.pcc", made(b"\0", "good"));
-        let (status, printed, _) = run(&world, &[&args[..], &["--proof", &good]].concat());
-        assert_eq!((status, printed), (0, cid(b"packet", Codec::Raw) + "\n"));
-        assert_eq!(fs::read(out).unwrap(), b"packet");
-        assert!(run(&world, &args).2.contains("Refusing to overwrite"));
     }
 
     #[test]

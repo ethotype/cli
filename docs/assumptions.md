@@ -36,7 +36,7 @@ The [offline verifier](../src/verifier.rs) checks an acyclic graph of up to 32 c
 
 | Part | What you trust it for |
 | --- | --- |
-| The [program](../src/) | It reads blocks, chain data and DNS answers, builds the exact statement for Lean and reports the answer. A mistake here can give a wrong verdict. `ethotype evaluate` relies on [its small interpreter](../src/predicate.rs) alone. |
+| The [program](../src/) | It reads blocks, chain data and DNS answers, builds the exact statement for Lean and reports the answer. A mistake here can give a wrong verdict. |
 | Its [crates](../Cargo.toml) | zlib, TLS, hashes and signatures, HTTP, JSON and TOML. [Cargo.lock](../Cargo.lock) fixes the version and checksum of each one. |
 | The [Lean files](../lean/) in the program | They read the proof, check its axioms and hand it to the kernel. They are part of the program, so nobody can change them on disk. Lean compiles them on your machine, into a private cache. |
 | The folder `~/.cache/ethotype-lean` | It holds those compiled files and each [model and library that the kernel has checked](ipfs.md#checked-once-then-kept). Lean trusts what it imports from there, so whoever can write into this folder can make a check say PASS. Ethotype uses the folder only if it and the folders above it are yours and nobody else can write to them. It compares each file with a SHA-256 that is stored beside it, which finds a damaged file and not one that somebody replaced together with its SHA-256. With `ETHOTYPE_NO_CACHE=1` nothing is read from the folder. |

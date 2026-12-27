@@ -100,7 +100,7 @@ def decode (rows : List String) (contract : Option Expr := none) (maxRows := Lim
   return (terms, brought)
 
 /-- The modules of the checker itself. No rule, model or proof may refer to what they declare. -/
-def verifierModules : List Name := [`PccLimits, `PccCodec, `Predicate, `PccModel, `PccPrepare, `Verify]
+def verifierModules : List Name := [`PccLimits, `PccCodec, `Predicate, `PccModel, `Verify]
 
 -- The first imported module that declares this name, for the program or only for the code generator.
 -- tests/lean/test-own-names compares it with the lists of names of all modules.

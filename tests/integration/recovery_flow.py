@@ -9,26 +9,24 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
-from unittest.mock import patch
 
 from eth_account import Account
 from eth_account.messages import encode_intended_validator
 
 from chain import anvil, rpc
-from formats import ROOT
+from formats import ROOT, cid
 from local import ETHOTYPE, run, swarm
 
 sys.path.insert(0, str(ROOT))
-from examples.recovery import account, guard, wallet
+from examples.recovery import account, rule, wallet
 from examples.recovery.state import data, word, require
 
 EXAMPLE = ROOT / "examples/recovery"
-guard.PROGRAM = ETHOTYPE
-# From here on the wallet can find neither Lean nor IPFS.
-ALONE = dict.fromkeys(("PATH", "HOME", "ELAN_HOME", "XDG_DATA_HOME"), "/nonexistent")
+rule.PROGRAM = ETHOTYPE
 AMOUNT = 12345
 
 
@@ -193,35 +191,46 @@ def publish(directory, publisher):
         print(f"Published {proof['theorem']}  {proof['proof']}", flush=True)
 
 
-def prepare_wallet(directory, reader):
-    """The vendor knows supported runtimes and a rule CID. IPFS supplies the rest."""
-    installed = {}
+def build_wallet(directory, reader):
+    """The vendor knows supported runtimes and a rule CID. IPFS supplies the rest: the wallet gets a folder with the
+    rule and the proofs. Returns the CID of the proof for each runtime, and the settings of the wallet."""
+    blocks, home, installed = directory / "blocks", directory / "home", {}
+    blocks.mkdir()
+    home.mkdir(mode=0o700)
+
+    def save(*what):
+        return subprocess.check_output([ETHOTYPE, "fetch", *what], cwd=directory, env=reader, timeout=60)
+
+    (blocks / wallet.PROPERTY).write_bytes(save("--raw", wallet.PROPERTY))
+    table = save("--predicate", wallet.PROPERTY)
+    (blocks / cid(table)).write_bytes(table)
     for name, code in (("single", account.SOLE_CODE), ("shared", account.SHARED_CODE)):
-        runtime = directory / (name + ".hex")
-        runtime.write_text(hx(code))
-        output = directory / (name + ".json")
-        pin = run(ETHOTYPE, "prepare", wallet.PROPERTY, runtime, "--out", output,
-                  cwd=directory, env=reader, timeout=360)
-        packet = output.read_bytes()
-        installed[code] = (packet, pin)
-        print(f"Prepared {name}  {len(packet)} bytes  {pin}", flush=True)
-    return installed
+        # Any account for which the rule holds will do. The proof is for all of them.
+        found = rule.ask(wallet.PROPERTY, bytes(19) + b"\x01", code, (1, 0), 1, settings=reader)
+        require(found["verdict"] == "PASS", f"No proof for {name}: {found}")
+        installed[code] = found["proof"]
+        (blocks / found["proof"]).write_bytes(save("--raw", found["proof"]))
+        print(f"The wallet has the proof for {name}  {found['proof']}", flush=True)
+    settings = {key: reader[key] for key in ("PATH", "ELAN_HOME", "XDG_DATA_HOME", "ETHOTYPE_NOTICES")}
+    return installed, dict(settings, HOME=str(home), ETHOTYPE_BLOCKS=str(blocks), ETHOTYPE_GATEWAYS="none")
 
 
-def run_flow(out=None):
+def run_flow():
     with tempfile.TemporaryDirectory(prefix="ethotype-recovery-") as tmp:
         project = Path(tmp)
-        build = out.absolute() if out else project / "wallet"
+        build = project / "wallet"
         build.mkdir(mode=0o700)
         with swarm() as (developer, reader):
             publish(project, developer)
-            installed = prepare_wallet(build, reader)
-        # Both IPFS daemons are stopped. No proof, Lean source or user key
-        # is needed to evaluate a prepared predicate on observed state.
+            installed, settings = build_wallet(build, reader)
+        # Both IPFS daemons are stopped. From here on the wallet asks nobody about a rule or a proof.
         results = []
 
         def verify(label, root, target, expected, envelope, factory):
-            result = wallet.check(root, target, expected, envelope, installed, factory=factory)
+            def check(signer=expected, evidence=envelope, installed=installed):
+                return wallet.check(root, target, signer, evidence, installed, factory=factory, settings=settings)
+
+            result = check()
             print(json.dumps({"candidate": label, **result}, sort_keys=True), flush=True)
             require(result["verdict"] == ("FAIL" if label == "shared" else "PASS"),
                     f"Unexpected wallet result for {label}")
@@ -230,32 +239,25 @@ def run_flow(out=None):
             results.append(result)
             if factory is None and label == "shared":
                 swapped = {account.SHARED_CODE: installed[account.SOLE_CODE]}
-                wrong = wallet.check(root, target, expected, envelope, swapped)
-                require(wrong["verdict"] == "UNKNOWN", "Runtime accepted the wrong predicate")
+                require(check(installed=swapped)["verdict"] == "UNKNOWN", "Runtime accepted the wrong proof")
                 altered = deepcopy(envelope)
                 altered["account"]["proof"]["storageProof"] = []
-                missing = wallet.check(root, target, expected, altered, installed)
-                require(missing["verdict"] == "UNKNOWN", "Missing evidence gave a verdict")
+                require(check(evidence=altered)["verdict"] == "UNKNOWN", "Missing evidence gave a verdict")
             if factory is None and label == "single":
                 other = bytes([expected[0] ^ 1]) + expected[1:]
-                mismatch = wallet.check(root, target, other, envelope, installed)
-                require(mismatch["verdict"] == "FAIL", "Accepted a different recovered key")
+                require(check(signer=other)["verdict"] == "FAIL", "Accepted a different recovered key")
 
-        with anvil(project) as url, patch.dict(os.environ, ALONE):
+        with anvil(project) as url:
             exercise(url, verify)
-        require(len(installed) == 2 and len(results) == 6, "Missing predicate or verdict")
+        require(len(installed) == 2 and len(results) == 6, "Missing proof or verdict")
         for before, after in zip(results[:3], results[3:], strict=True):
-            for field in ("address", "prepared", "primary", "secondary", "signer"):
+            for field in ("address", "proof", "primary", "secondary", "signer"):
                 require(before[field] == after[field], f"CREATE2 prediction changed for {field}")
             require(before["state_root"] != after["state_root"], "Expected distinct state roots")
-        require(results[1]["prepared"] == results[2]["prepared"], "Expected the same guard")
-        print("Two prepared predicates. Six wallet checks. No Lean or IPFS at wallet runtime.")
+        require(results[1]["proof"] == results[2]["proof"], "Expected the same proof")
+        print("Two proofs. Six wallet checks. No IPFS and no other network at wallet runtime.")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, help="Keep prepared predicates and runtime hex in a new directory")
-    args = parser.parse_args()
-    if args.out and (args.out.exists() or args.out.is_symlink() or not args.out.parent.is_dir()):
-        parser.error("--out must be a new directory with an existing parent")
-    run_flow(args.out)
+    argparse.ArgumentParser(description=__doc__).parse_args()
+    run_flow()

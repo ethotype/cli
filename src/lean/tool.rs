@@ -33,7 +33,6 @@ const USAGE: &str = "Usage: ethotype lean-check [--model TEXT] [--library TEXT].
                      inspect RULE [NAME]\n  \
                      verify RULE CONTRACT PROOF [VALUE...]\n  \
                      validate RULE CONTRACT PROOF [PREMISE_RULE...]\n  \
-                     prepare RULE CONTRACT PROOF\n  \
                      check FOLDER";
 
 fn read(path: impl AsRef<Path>, limit: usize) -> Result<Vec<u8>> {
@@ -106,10 +105,6 @@ fn check(mut args: &[String]) -> Result<i32> {
             }
             check::ask(folder.question("validate", &model, &libraries)?, log, limit)?
         }
-        ["prepare", path, code, proof] => {
-            let folder = single([path, code, proof], &[])?;
-            check::ask(folder.question("prepare", &model, &libraries)?, log, limit)?
-        }
         ["check", folder] => {
             let folder = std::path::absolute(folder)?;
             let question = Question::Folder { action: "check", folder: &folder, model: &model, libraries: &libraries };
@@ -155,8 +150,7 @@ mod tests {
             "lean-check verify a b c 1 2 3 4 5 6 7 8 9",
             "lean-check validate a b c 1",
             "lean-check validate a b",
-            "lean-check prepare a b",
-            "lean-check prepare a b c d",
+            "lean-check prepare a b c",
             "lean-check check",
             "lean-check check a b",
             "lean-check --model absent inspect a",

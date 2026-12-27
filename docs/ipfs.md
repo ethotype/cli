@@ -74,7 +74,7 @@ Such a proof brings a test of the inputs and proves a statement about all inputs
 
 `IF` is a [one-way proof](authoring.md#prove-a-rule-for-some-inputs-only). Where its test is false it proves nothing, so the answer is UNKNOWN, and the message says that the proof covers only some inputs, and not these. A check then goes on to the next proof, if there is one. If the kernel cannot reduce the test to true or false, the answer is UNKNOWN for both kinds.
 
-A one-way proof can have [premises](#discover-a-proof-graph) and [libraries](#libraries-of-theorems), like every other proof. It cannot be a premise itself, and `ethotype prepare` does not accept it.
+A one-way proof can have [premises](#discover-a-proof-graph) and [libraries](#libraries-of-theorems), like every other proof. It cannot be a premise itself.
 
 ## Discover a proof graph
 

@@ -77,14 +77,6 @@ Proxy runtime from [OpenZeppelin Contracts](https://github.com/OpenZeppelin/open
 
 The property root is 99 bytes, the predicate is 2,336 bytes and the compressed proof is 3,797 bytes. Different users of this exact proxy runtime can share all three. No public key from a particular account is embedded in the rule.
 
-A timing experiment on one development host with other tests running gave the following results. These timings exclude RPC and IPFS.
-
-| Experiment | Observation |
-| --- | --- |
-| Start with an empty cache, compile the checker's modules and prepare one proof with `ethotype prepare` | 28.9–29.5 seconds across three runs, about 1.8 GiB peak RSS |
-| The same with the compiled modules in the cache | 0.5 seconds across three runs, about 0.7 GiB peak RSS |
-| Keep the kernel environment after checking the proof and run only the input-dependent check 1,000 times | 0.63 seconds total, 500 matches and 500 mismatches |
-
-The last row used temporary instrumentation. It varied the stored key and expected address, rebuilding and kernel-checking the equality for every result. The shipped CLI starts fresh each time.
+An experiment with temporary instrumentation kept the kernel environment after checking the proof and ran only the input-dependent check 1,000 times. It varied the stored key and the expected address, and the kernel checked the equality again for every result. That took 0.63 seconds in total for 500 matches and 500 mismatches. The shipped CLI starts fresh each time.
 
 A companion app could keep a verified evaluator in memory for the exact property CID, runtime digest, proof CID and installed verifier version. Each check would collect fresh observations and evaluate them. A cached PASS would be unsafe after a signer rotation. Following implementation and verifier pointers would also require checking the code at those addresses at the same block.

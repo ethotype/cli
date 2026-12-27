@@ -658,10 +658,6 @@ def chains(work, world, table, text, low, top, proofs, files, **_):
     jobs.append((refuse, work, world, "static-some", "The claim IF is for a rule with values, and this rule has none",
                  low, ["lemmas"]))
     together(*jobs)
-    for name in ("owner", "some"):
-        done = run("prepare", "rule", work / "three.hex", "--proof", files[name], "--out", "guard.json",
-                   cwd=world.copy(owned, low), status=(2,))
-        assert "cannot be prepared" in done.stdout + done.stderr, done
     # A rule is shown without a library, and no text can stand on another one than its own.
     named(work, "stray", proofs["single"], Library(cid(model_block(), DAG), (work / "lemmas.ndjson").read_bytes()).cid)
     plain = ("--model", "plain.ndjson", "--library", "lemmas.ndjson")

@@ -71,14 +71,7 @@ The [authorization rule](Properties/Authorization.lean) also covers calls to con
 
 The [wallet policy](policy.py) independently pins the lifecycle property. The [example proof CID](check.py) locates evidence on IPFS. A valid proof for a weaker rule cannot substitute for the selected property, even if its wallet program is identical.
 
-```sh
-# Use this only if it matches the prepared CID printed by your own replay.
-pin=bafkreibligbt5xzhncgkmfffynhhbkzsg7xyclgf5kv2fhvpgxx3d5rdyu
-ethotype evaluate lifecycle-checked/prepared.json lifecycle-checked/runtime.hex \
-  --expect "$pin" --input storage:0=7 --input wallet:signer=7
-```
-
-These synthetic inputs give `PASS`. Changing the signer to 8 gives `FAIL`. Substituting different runtime bytes gives `UNKNOWN`. Evidence authentication happens before this offline evaluation.
+The replay prints the CID of the prepared file, `bafkreibligbt5xzhncgkmfffynhhbkzsg7xyclgf5kv2fhvpgxx3d5rdyu` for this proof. The wallet pins it and answers with [a few lines of its own](policy.py): `PASS` if slot 0 holds the signer, `FAIL` for another signer and `UNKNOWN` for other runtime bytes. Evidence authentication happens before this offline evaluation.
 
 ```sh
 # Replay from just property.expr and proof.zlib with the installed model.
@@ -104,4 +97,4 @@ The producer [exports Lean terms](Verifier/Pack.lean) over the [model](Model.lea
 
 Only `--build --publish` pins these four blocks on the configured Kubo node. It leaves the prepared file, test credentials and chain data local. The verifier uses the local model and never executes source supplied through IPFS.
 
-This experiment uses Lean 4.35.0 with Blanc and Jaune. It has a format, a [codec](Codec/PccCodec.lean) and a [verifier](Verifier/Replay.lean) of its own, so `ethotype check` cannot check its property. The prepared file is the one of Ethotype, and so is the [offline evaluator](../../src/predicate.rs). The EVM proof budget is 512 KiB compressed and 1.5 MiB expanded, with at most 114,688 rows. Run `python3 experiments/evm-lift/test_exchange.py` for the policy and transfer tests.
+This experiment uses Lean 4.35.0 with Blanc and Jaune. It has a format, a [codec](Codec/PccCodec.lean) and a [verifier](Verifier/Replay.lean) of its own, so `ethotype check` cannot check its property. The prepared file and its [evaluator](policy.py) are of this experiment alone too. The EVM proof budget is 512 KiB compressed and 1.5 MiB expanded, with at most 114,688 rows. Run `python3 experiments/evm-lift/test_exchange.py` for the policy and transfer tests.

@@ -94,13 +94,6 @@ Use ethotype help publish catalog for a nested command.
          ethotype check answers UNKNOWN where a notice speaks against the model of its rule, and \
          --accept-model lets the verdict stand. A notice never makes a PASS or a FAIL.",
     );
-    page.paragraph(
-        "Prepared predicate",
-        "Run ethotype prepare at build time to check a reusable scalar proof and \
-         its extracted program with Lean. Store the printed file CID independently in trusted \
-         configuration. At runtime ethotype evaluate checks that CID and the runtime bytes, then uses \
-         the named observations you supply. Authenticate these observations separately.",
-    );
     page.raw(".SH PROPERTY REFERENCES");
     page.paragraph(
         "DOMAIN/NAME",
@@ -150,8 +143,8 @@ If a list has a notice about the model of the rule, the result also has model an
     );
     page.paragraph(
         &USAGE_ERROR.to_string(),
-        "Invalid command syntax or conflicting options. For a check or an evaluation also a target that is \
-         neither an address nor a file, or a file that does not exist. Nothing was checked.",
+        "Invalid command syntax or conflicting options. For a check also a target that is neither \
+         an address nor a file, or a file that does not exist. Nothing was checked.",
     );
     page.paragraph("130", "Interrupted by the user.");
     page.raw(

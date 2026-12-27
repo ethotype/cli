@@ -217,7 +217,7 @@ private def reading (rules : Array Known) (info : ConstantInfo) : MetaM (Option 
             pure (claim, some value, proof)
           else decided claim test tests proof
         | none => decided claim test tests proof
-    -- A function of these numbers alone stands for itself. `ethotype prepare` reads what it does.
+    -- A function of these numbers alone stands for itself, without a further one around it.
     let evaluator ← evaluator.mapM fun value => mkLambdaFVars numbers.toArray value (etaReduce := true)
     let named ← premises.toList.mapM fun premise => do
       let type ← inferType premise

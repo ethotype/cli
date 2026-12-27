@@ -4,11 +4,9 @@
 # ///
 """Exercise a previously pinned payment predicate on a local Prague chain."""
 import argparse
-import os
 from pathlib import Path
 import sys
 import tempfile
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
@@ -140,10 +138,9 @@ def run(packet, pin):
     initial = evaluate(packet, pin, flow.account.SOLE_CODE, {"storage:0": 7, "wallet:signer": 7})
     require(initial["verdict"] == "PASS", initial.get("reason", "Wrong lifecycle decision"))
     with tempfile.TemporaryDirectory() as tmp, flow.anvil(Path(tmp), trace_steps=True) as url:
-        with patch.dict(os.environ, flow.ALONE):
-            exercise(url, packet, pin)
-            withdraw(url, packet, pin)
-            exhausted_factory(url)
+        exercise(url, packet, pin)
+        withdraw(url, packet, pin)
+        exhausted_factory(url)
 
 
 if __name__ == "__main__":

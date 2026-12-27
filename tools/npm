@@ -257,8 +257,6 @@ def container(image, home, env):
 
 def trial(image=None):
     """What a new user does, with nothing but Node.js and a network. Set ELAN_HOME or XDG_DATA_HOME to reuse Lean."""
-    sys.path.insert(0, str(ROOT / "tests/integration"))
-    from formats import DAG, cid, guard
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp).resolve() / "home"
         (home / "work").mkdir(parents=True)
@@ -294,14 +292,6 @@ def trial(image=None):
             run(0, "1\n", "sh", "-c", 'page="$(npm root -g)/ethotype/README.md"; ! grep "](docs/" "$page" && '
                 f'grep -c "/blob/v{version()}/docs/install.md" "$page"')
             run(0, "winterlock.app/right-to-exit", "ethotype", "list", "winterlock.app")
-            # This needs no Lean. The predicate says that slot 0 holds the expected owner.
-            prop, inputs = cid(b"any rule", DAG), ["storage:0", "wallet:owner"]
-            packet = guard(prop, bytes(1), b"any proof", inputs, "01=")
-            (home / "work/guard.json").write_bytes(packet)
-            (home / "work/stop.hex").write_text("0x00")
-            for owner, status, verdict in ((7, 0, "PASS"), (8, 1, "FAIL")):
-                run(status, f"{verdict} {prop}", "ethotype", "evaluate", "guard.json", "stop.hex", "--expect", cid(packet),
-                    "--input", "storage:0=7", "--input", f"wallet:owner={owner}")
             example = str(ROOT / "tests/contracts/runtime/ImmediateExit.hex")
             if image and "alpine" in image:
                 # Lean needs glibc. Say so instead of downloading it.

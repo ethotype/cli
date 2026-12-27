@@ -354,12 +354,6 @@ def catalog_block(rules, indexes=()):
     return canonical({"format": "pcc-catalog-v1", "indexes": list(indexes), "properties": rules})
 
 
-def guard(prop, code, proof, inputs, program):
-    """What ethotype prepare writes. program is the code that Lean extracted from the proof."""
-    return canonical({"format": "pcc-guard-v1", "property": prop, "runtime_sha256": sha256(code).hexdigest(),
-                      "proof": cid(proof), "inputs": inputs, "program": program}) + b"\n"
-
-
 def save_copy(folder, name, table, blocks=(), model=None):
     """What ethotype fetch writes, so that a test can use a published rule offline. Returns its CID.
 

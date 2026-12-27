@@ -1,5 +1,11 @@
 //! The exit status of the real program when its output is lost. 0 and 1 are verdicts, so they need a reader.
-use ethotype::{content::Codec, content::cid, predicate, sys::TempDir};
+use ethotype::{
+    composition::{Claim, Header},
+    content::{Codec, cid},
+    identity,
+    models::{self, Rule},
+    sys::TempDir,
+};
 use std::{
     fs, io,
     os::unix::{fs::PermissionsExt, process::CommandExt},
@@ -12,20 +18,25 @@ fn status(folder: &Path, args: &str, streams: &str) -> Option<i32> {
     let script = format!("exec \"$0\" {args} {streams}");
     let mut command = Command::new("/bin/sh");
     command.args(["-c", &script, env!("CARGO_BIN_EXE_ethotype")]).current_dir(folder);
-    command.env_clear().env("HOME", folder).env("ETHOTYPE_NO_CACHE", "1");
+    command.env_clear().env("HOME", folder).env("ETHOTYPE_NO_CACHE", "1").env("ELAN_HOME", folder.join("elan"));
+    command.env("ETHOTYPE_BLOCKS", folder).env("ETHOTYPE_GATEWAYS", "none").env("ETHOTYPE_NOTICES", "none");
     command.status().unwrap().code()
+}
+
+/// Install this script as the Lean of ELAN_HOME, which is the folder `elan` here.
+fn lean(folder: &Path, script: &str) {
+    let bin = folder.join("elan/toolchains/leanprover--lean4---v4.37.1/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("lean"), script).unwrap();
+    fs::set_permissions(bin.join("lean"), fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// Check a contract with a Lean that says PASS to everything. The parent prepares the new process.
 fn stubborn(prepare: fn() -> io::Result<()>) -> (Output, usize) {
     let folder = TempDir::new().unwrap();
     let path = |name: &str| folder.path().join(name);
-    let bin = path("elan/toolchains/leanprover--lean4---v4.37.1/bin");
-    fs::create_dir_all(&bin).unwrap();
     fs::create_dir(path("tmp")).unwrap();
-    let script = "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && echo > \"$2\"; shift; done\necho PASS\n";
-    fs::write(bin.join("lean"), script).unwrap();
-    fs::set_permissions(bin.join("lean"), fs::Permissions::from_mode(0o755)).unwrap();
+    lean(folder.path(), "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && echo > \"$2\"; shift; done\necho PASS\n");
     fs::write(path("rule"), "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n").unwrap();
     fs::write(path("code"), "00").unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_ethotype"));
@@ -82,30 +93,36 @@ fn a_strange_parent_changes_nothing() {
     assert_eq!((done.status.code(), &done.stdout[..], left), (Some(2), &b""[..], 0));
 }
 
-/// A folder with a guard that passes for x=7 and fails for x=8, and the arguments up to that number.
-fn guard() -> (TempDir, String) {
+/// A folder with a rule about a number x, a proof of it, and a Lean that answers FAIL for x=8 and PASS for all others.
+/// Returns the arguments up to that number.
+fn answers() -> (TempDir, String) {
     let folder = TempDir::new().unwrap();
-    let prop = cid(b"property", Codec::Dag);
-    let names = ["storage:0".to_string(), "wallet:x".to_string()];
-    let packet = predicate::package(&prop, b"\0", &names, b"proof", "01=").unwrap();
-    fs::write(folder.path().join("guard.json"), &packet).unwrap();
+    let script = "#!/bin/sh\nfor last; do [ \"$before\" = -o ] && echo > \"$last\"; before=$last; done\n\
+                  [ -d \"$last\" ] && if grep -q 8 \"$last/values\"; then echo FAIL; else echo PASS; fi\nexit 0\n";
+    lean(folder.path(), script);
+    let rule = Rule::plain("pcc-rule-v1 wallet:x\nc ByteArray\nc True\nl 0 1\n");
+    let proof = models::deflate(format!("{}\nc True\n", Header::new(Claim::Iff).line(b"\0")).as_bytes(), 9);
+    let (property, proof_cid) = (identity::property_id(&rule).unwrap(), cid(&proof, Codec::Raw));
+    let blocks = [(&property, identity::predicate(&rule).unwrap()), (&cid(&rule, Codec::Raw), rule.to_vec())];
+    for (name, data) in blocks.into_iter().chain([(&proof_cid, proof)]) {
+        fs::write(folder.path().join(name), data).unwrap();
+    }
     fs::write(folder.path().join("x.hex"), "0x00").unwrap();
-    let pin = cid(&packet, Codec::Raw);
-    (folder, format!("evaluate guard.json x.hex --expect {pin} --input storage:0=7 --input wallet:x="))
+    (folder, format!("check {property} x.hex --proof {proof_cid} --input x="))
 }
 
 #[test]
 fn lost_output_is_never_a_verdict() {
-    let (folder, evaluate) = guard();
+    let (folder, check) = answers();
     // Without these two, the test below could pass for the wrong reason.
-    assert_eq!(status(folder.path(), &format!("{evaluate}7"), ">/dev/null"), Some(0));
-    assert_eq!(status(folder.path(), &format!("{evaluate}8"), ">/dev/null"), Some(1));
+    assert_eq!(status(folder.path(), &format!("{check}7"), ">/dev/null"), Some(0));
+    assert_eq!(status(folder.path(), &format!("{check}8"), ">/dev/null"), Some(1));
 
     let mut lost = vec![">&-", ">&- 2>&-", "1</dev/null"];
     if Path::new("/dev/full").exists() {
         lost.extend([">/dev/full", ">/dev/full 2>&1", ">/dev/full 2>&-", ">&- 2>/dev/full"]);
     }
-    let (pass, fail) = (format!("{evaluate}7"), format!("{evaluate}8"));
+    let (pass, fail) = (format!("{check}7"), format!("{check}8"));
     for args in [&pass[..], &fail, "check x/y x.hex", "list", "help", "--version", "help check"] {
         for streams in &lost {
             assert_eq!(status(folder.path(), args, streams), Some(2), "{args} {streams}");

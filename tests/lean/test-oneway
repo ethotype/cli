@@ -223,10 +223,7 @@ def wallets(work, rule):
     results = together(jobs)
     proof = {name: cid(pack(work, name)) for name in ("oneway", "both")}
     assert [f"proof={proof[name]} " in done.stdout for name, done in zip(("oneway", "both", "both"), results[-3:])] == [True] * 3
-    done = run("prepare", "room", "two.hex", *chosen, "--out", "guard.json", cwd=copy, status=(2,))
-    assert "A one-way proof cannot be prepared" in done.stderr and "Use ethotype check instead" in done.stderr, done
-    assert not (copy / "guard.json").exists() and not done.stdout
-    return len(jobs) + 1
+    return len(jobs)
 
 
 def catalog(work):
@@ -345,11 +342,9 @@ def main(work):
         (answer, work, "oneway", (), "UNKNOWN", "The claim IF is for a rule with values, and this rule has none", "small"),
         *linked(work)]
     together(jobs)
-    # Without values the checker only looks at the proof, and it extracts no program from one.
+    # Without values the checker only looks at the proof.
     done = run("lean-check", "validate", "room.expr", "two.hex", "oneway.pcc", cwd=work)
     assert done.stdout == "IF\n", done
-    done = run("lean-check", "prepare", "room.expr", "two.hex", "oneway.pcc", cwd=work, status=(2,))
-    assert "can be prepared" in done.stderr and not done.stdout, done
     count = wallets(work, rule)
     catalog(work)
     documented(work / "documented")
