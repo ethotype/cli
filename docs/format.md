@@ -695,7 +695,12 @@ A name in DNS has one TXT record at `_dnslink.etho.DOMAIN` with the text `dnslin
 
 A name in ENS has the text record with the key `eth.ethotype` on `NAME.eth` itself. Its value is `ipfs://ROOT`, 66 characters with nothing before or after them. An IPNS name, a path, a CID alone and the address of a gateway are wrong. Only an empty value says that the name has no root. A reader that gets anything else, or an error, has not found out what the name publishes.
 
-ENS has a record for the address of a website, which one name can use once and for one purpose. A text record leaves that one alone and needs no subname. It also makes publishers easy to find: a resolver writes each change into its log as `TextChanged(bytes32 indexed node, string indexed indexedKey, string key, string value)`, where the second search field is the Keccak-256 of the key. For `eth.ethotype` that is `87ef8a99d159d868c9cba060bec7dde91443534383c6b69a5dbc5344f257f57d`, so one query finds every name that has ever set it. **Such an entry is only a hint.** Anybody can write a contract that logs it, and the value can have changed since. A reader takes the value that the name has now.
+ENS has a record for the address of a website, which one name can use once and for one purpose. A text record leaves that one alone and needs no subname. It also makes publishers possible to find, because a resolver writes each change into its log. The second search field of these two events is the Keccak-256 of the key, for `eth.ethotype` `87ef8a99d159d868c9cba060bec7dde91443534383c6b69a5dbc5344f257f57d`:
+
+- `TextChanged(bytes32 indexed node, string indexed indexedKey, string key, string value)` in resolvers of the first ENS. The entry has only the hash of the name.
+- `TextUpdated(uint256 indexed recordId, string indexed keyHash, string key, string value)` in [resolvers of ENSv2](https://docs.ens.domains/ensv2/indexing). The entry has the number of a record and no name. `Linked(uint256 indexed recordId, bytes32 indexed node, bytes name)` in the log of the same resolver says which names have this record. One record can belong to several names, and a name without a link of its own has the record of the root name.
+
+So one query for each of the two events finds the candidates, and the names have to be found after that. **Such an entry is only a hint.** Anybody can write a contract that logs it, and the value and the links can have changed since. A reader takes the value that the name has now.
 
 [Publishing under a domain](catalogs.md) and [notices](notices.md) say how Ethotype looks a record up. A checker of proofs needs none of this.
 

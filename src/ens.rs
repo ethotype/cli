@@ -6,7 +6,7 @@ const UNIVERSAL: &str = "0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe";
 const RESOLVE: [u8; 4] = [0x90, 0x61, 0xb9, 0x23]; // resolve(bytes,bytes)
 const TEXT: [u8; 4] = [0x59, 0xd1, 0xd4, 0x3c]; // text(bytes32,string)
 /// The key of the text record. Resolvers write the hash of a key into their logs as a search field, so an index can find
-/// every name that has ever set this one.
+/// the records that have ever had this one.
 pub const KEY: &str = "eth.ethotype";
 /// The longest text that is read. The one form that counts has 66 characters.
 const LIMIT: usize = 256;
