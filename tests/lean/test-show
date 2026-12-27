@@ -100,6 +100,14 @@ def suite(desk):
     # An instance decides what a symbol means. One that is not the usual one is written out, whatever it is.
     always = ("a", c("LT.mk", 0), NAT, fun(NAT, NAT, body=c("True")))
     shown("another order", fun(BYTES, body=less(size(B0), nat(512), always)), [body("code.size < 512"), AGAIN])
+    # Also one that the rule itself is about: here + can be anything.
+    addition = ("a", c("instHAdd", 0), NAT, B0)
+    total = eq(("a", c("HAdd.hAdd", 0, 0, 0), NAT, NAT, NAT, addition, size(("b", 1)), nat(1)), nat(2))
+    shown("another sum", fun(BYTES, body=("p", ("a", c("Add", 0), NAT), total)),
+          [body("∀ (a : Add Nat), code.size + 1 = 2"), AGAIN])
+    # The number of a numeral is there to see, also if it is a variable.
+    shown("a number that varies", fun(BYTES, body=("p", NAT, eq(size(("b", 1)), ("a", c("OfNat.ofNat", 0), NAT, B0, ("a", c("instOfNatNat"), B0))))),
+          [body("∀ (a : Nat), code.size = OfNat.ofNat a")])
     other = fun(NAT, body=("a", c("OfNat.mk", 0), UINT8, B0, ("a", c("UInt8.ofNat"), nat(7))))
     shown("another byte", fun(BYTES, body=begins([byte(9, other)])), [body("List.take 1 code.data.toList = [9]"), AGAIN])
 

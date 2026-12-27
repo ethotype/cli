@@ -48,9 +48,10 @@ def nodes := 32
 /-- Rows of values that one check evaluates. -/
 def rows := 100
 
-/- What the kernel may spend: steps for each rule, statement, proof and row of values, for a model and for one
-   library, and the depth of a term. -/
+/- What the kernel may spend: steps for each rule, statement and proof, for a model and for one library, and the depth
+   of a term. A row of values has few, because all rows share the time of one check. -/
 def steps := 5000000
+def rowSteps := 50000
 def modelSteps := 20000000
 def librarySteps := 120000000
 def depth := 8192

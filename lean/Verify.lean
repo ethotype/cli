@@ -146,12 +146,17 @@ private def answer (env : Kernel.Environment) (inputs : Inputs) (proof : Proof) 
     unless n < 2^256 do throw <| IO.userError "oversized input"
     return mkRawNatLit n
   let test := mkAppN evaluator observed.toArray
-  let reduces := fun (result : Name) => do
+  -- None if the kernel did not finish. Then it is not asked again: a row that is too much must not cost the others.
+  let reduces := fun (result : Name) => alone fun _ => do
     let (equal, bool, result) := (mkConst `Eq [.succ .zero], mkConst `Bool, mkConst result)
     let proof := mkApp2 (mkConst `Eq.refl [.succ .zero]) bool result
-    return (← (prove env "value" `_pcc.result (mkApp3 equal bool test result) proof).toBaseIO).toBool
-  if ← reduces `Bool.true then return "PASS"
-  if ← reduces `Bool.false then return if proof.claim == .iff then "FAIL" else "UNCOVERED"
+    let decl := .thmDecl { name := `_pcc.result, levelParams := [], type := mkApp3 equal bool test result, value := proof }
+    return match env.addDeclCore Limits.rowSteps.toUSize Limits.depth.toUSize decl none with
+      | .ok _ => some true
+      | .error e => if (unfinished? e).isSome then none else some false
+  let some holds ← reduces `Bool.true | throw <| IO.userError "the kernel did not finish the evaluator"
+  if holds then return "PASS"
+  if (← reduces `Bool.false) == some true then return if proof.claim == .iff then "FAIL" else "UNCOVERED"
   throw <| IO.userError "evaluator did not reduce to a Boolean"
 
 private def pick {α : Type} (items : Array α) (i : Nat) : IO α := do
@@ -280,6 +285,9 @@ private def usual : List Name := [`instLTNat, `instLENat, `instOfNatNat, `instHA
   `Nat.instShiftRight, `instBEqOfDecidableEq, `instDecidableEqNat, `List.instMembership, `List.instGetElemNatLtLength,
   `UInt8.instOfNat]
 
+-- Of those the two that take a number, which is the one that the reader sees.
+private def numeral : List Name := [`instOfNatNat, `UInt8.instOfNat]
+
 -- Whether the usual notation leaves out something that could change the meaning. Types can't. An instance
 -- can, because it decides what a symbol such as < stands for. A proof of decidability can't either,
 -- because every such proof for one statement gives the same answer. So a proof that the notation
@@ -295,8 +303,7 @@ private partial def hides (env : Environment) (e : Expr) : Bool :=
           let .forallE _ t b bi := type | return true
           let decidable := t.getForallBody.getAppFn matches .const `Decidable _ | .const `DecidableEq _ | .const `DecidablePred _
           unless decidable && !bi.isExplicit do
-            -- The number in a usual instance is the one that its type shows.
-            let number := usual.contains n && (arg matches .lit _ | .bvar _)
+            let number := numeral.contains n && (arg matches .lit _ | .bvar _)
             if hides env arg || !(bi.isExplicit || number || plain arg) then return true
           type := b
         return false
@@ -310,7 +317,7 @@ where
   plain : Expr → Bool
     | .const n _ => usual.contains n || (env.find? n matches some (.inductInfo _))
     | .sort _ => true
-    | .app f x => plain f && (plain x || f.getAppFn.constName?.any usual.contains && (x matches .lit _ | .bvar _))
+    | .app f x => plain f && (plain x || f.getAppFn.constName?.any numeral.contains && (x matches .lit _ | .bvar _))
     | _ => false
 
 /-- A part of what `inspect` prints. -/

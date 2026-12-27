@@ -612,7 +612,7 @@ The order matters. The meaning of the question is fixed before anything is read 
 
 Without values the answer is the claim of the last proof, `PASS` or `FAIL`.
 
-With values, a check has 1 to 100 rows of them. Each value is below 2^256. For each row the kernel is asked whether `Eq.refl.{1} Bool Bool.true` proves `Eq.{1} Bool (T x₁ … xₙ) Bool.true`, where the values are literals, and then the same for `Bool.false`.
+With values, a check has 1 to 100 rows of them. Each value is below 2^256. For each row the kernel is asked whether `Eq.refl.{1} Bool Bool.true` proves `Eq.{1} Bool (T x₁ … xₙ) Bool.true`, where the values are literals, and then the same for `Bool.false`. If the first question runs out of steps, the second one is not asked.
 
 | The evaluator gives | `IFF` | `IF` |
 | --- | --- | --- |
@@ -620,7 +620,7 @@ With values, a check has 1 to 100 rows of them. Each value is below 2^256. For e
 | `false` | FAIL | UNKNOWN. The proof does not cover these values. |
 | neither, or not within the limits | UNKNOWN | UNKNOWN |
 
-One row never changes the answer for another one. Everything that goes wrong before this step gives UNKNOWN for all rows.
+A row that uses up its steps never changes the answer for another one, because all rows together fit into the time of a check. Everything that goes wrong before this step gives UNKNOWN for all rows, and so does a check that runs out of its time or memory.
 
 A verdict is about the model. Somebody can publish a [notice](#notices-about-models) that a model is wrong. Then a wallet answers UNKNOWN in place of PASS or FAIL.
 
@@ -707,7 +707,8 @@ These are all limits, for the program and for its checker in Lean. They are in o
 | `premises` | 8 | Premises of a proof |
 | `nodes` | 32 | Proofs in one check |
 | `rows` | 100 | Rows of values in one check |
-| `steps` | 5,000,000 | Steps of the kernel for each rule, statement, evaluator, proof, use of premises and row of values |
+| `steps` | 5,000,000 | Steps of the kernel for each rule, statement, evaluator, proof and use of premises |
+| `rowSteps` | 50,000 | Steps for each of the two questions about a row of values |
 | `modelSteps` | 20,000,000 | Steps for a model |
 | `librarySteps` | 120,000,000 | Steps for a library |
 | `depth` | 8,192 | How deep the kernel goes into a term |

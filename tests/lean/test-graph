@@ -369,6 +369,8 @@ def suite(desk):
     test = "a", loop, b(1), b(0)
     data = proof(fun(NAT, NAT, true(test), body=c("True.intro")), CODES[0], "IF", loop)
     rows("a row that the kernel does not finish", ["PASS", "UNKNOWN", "PASS"], [(always, data, (0,), ())], [(3, 0), (10**9, 0), (0, 0)])
+    rows("a batch of such rows", ["PASS", *["UNKNOWN"] * 98, "PASS"], [(always, data, (0,), ())],
+         [(3, 0), *[(10**9 + i, 0) for i in range(98)], (0, 0)])
     # An evaluator that no value makes true or false, because it asks an axiom.
     stuck = fun(NAT, NAT, body=("a", c("Decidable.decide"), c("True"), ("a", c("Classical.propDecidable"), c("True"))))
     data = proof(fun(NAT, NAT, true(("a", stuck, b(1), b(0))), body=c("True.intro")), CODES[0], "IF", stuck)
