@@ -2,7 +2,9 @@
 #   ethotype publish notices catalogs/ethotype.eth.toml --domain ethotype.eth
 # This name has notices only. Keep the list there also when it is empty, with the single line: notices = []
 
-# The full EVM model of examples/full-model covers Prague, Osaka, BPO1 and BPO2. Amsterdam starts on mainnet at slot
+# The four rules of examples/full-model cover Prague, Osaka, BPO1 and BPO2. Their model has Amsterdam too, so the reason
+# below, as it is published, says too much. The notice goes when rules that cover Amsterdam replace them.
+# Amsterdam starts on mainnet at slot
 # 16179200, epoch 505600 in https://github.com/ethereum/consensus-specs/blob/master/configs/mainnet.yaml.
 # That is 1606824023 + 12 * 16179200 = 1800974423, or 2027-01-26T14:40:23Z.
 [[notices]]

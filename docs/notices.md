@@ -3,7 +3,7 @@
 Lean checks a proof against the model that the rule links. Nothing checks that the model describes Ethereum correctly, and a published model cannot be corrected, because its CID follows from its content. Two things can make a correct proof say something untrue:
 
 - The model is found wrong.
-- The model describes a chain only up to some fork. The full EVM model, for example, covers Prague, Osaka, BPO1 and BPO2. After the next fork a contract can run in another way than the model says.
+- The model, or the rules on it, describe a chain only up to some fork. After the next fork a contract can run in another way than they say.
 
 So a publisher can say this in a list of notices. A check reads the lists and answers UNKNOWN where a notice speaks against the model of its rule. **A notice can only take a verdict away.** It never makes a PASS or a FAIL, never chooses a proof and never changes what a rule means.
 
