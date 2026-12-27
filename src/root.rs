@@ -2,10 +2,11 @@
 //! publisher are. A later version can add another type, which this one ignores.
 use crate::{
     catalog,
-    content::{self, Codec, cid, valid},
+    content::{self, Codec, valid},
     document::{self, Document},
     error::Result,
-    gateway, invalid, ipfs, json, limits, need, notices,
+    gateway, invalid, json, limits, need, notices,
+    property_dag::Get,
     world::World,
 };
 use serde_json::{Map, Value, json};
@@ -23,7 +24,7 @@ pub struct Root {
     pub rules: Option<String>,
     /// The CID of a list of notices about models.
     pub notices: Option<String>,
-    /// Indexes of proofs, each a CID or an IPNS name. Hints, because Lean checks every proof.
+    /// Indexes of proofs, each a CID. Hints, because Lean checks every proof.
     pub proofs: Vec<String>,
     /// Entries of other types. A reader ignores them. Whoever publishes a new root keeps them.
     pub others: BTreeMap<String, Value>,
@@ -47,8 +48,8 @@ impl Root {
         need!(raw(rules), "The rules of a root are the CID of a catalog");
         need!(raw(notices), "The notices of a root are the CID of a list of notices");
         need!(
-            proofs.len() <= MAX_PROOFS && proofs.iter().all(|index| ipfs::is_index(index)),
-            "A root has at most {MAX_PROOFS} indexes of proofs, each a CID or an IPNS name"
+            proofs.len() <= MAX_PROOFS && proofs.iter().all(|index| valid(index, Codec::Dag)),
+            "A root has at most {MAX_PROOFS} indexes of proofs, each a CID"
         );
         need!(rules.is_some() || notices.is_some() || !proofs.is_empty(), "A root needs rules, notices or proofs");
         let named =
@@ -67,71 +68,6 @@ impl Root {
         let raw = json::canonical(&Value::Object(whole)).into_bytes();
         need!(raw.len() <= LIMIT, "A root has at most {LIMIT} bytes");
         Ok(raw)
-    }
-
-    /// Put what a command has published into this root, and leave everything else as it is. Also says what became of
-    /// each type.
-    pub fn with(&self, new: Part) -> (Self, String) {
-        let mut root = self.clone();
-        let mut said = vec![];
-        let mut say = |name: &str, old: bool, new: Option<(bool, bool)>| {
-            let word = match new {
-                None if old => "kept",
-                None => return,
-                Some((true, _)) => "as before",
-                Some((_, true)) if old => "replaced",
-                Some((_, true)) => "new",
-                Some(_) => "removed",
-            };
-            said.push(format!("{name} {word}"));
-        };
-        say("rules", self.rules.is_some(), new.rules.as_ref().map(|key| (self.rules.as_ref() == Some(key), true)));
-        say(
-            "notices",
-            self.notices.is_some(),
-            new.notices.as_ref().map(|key| (self.notices.as_ref() == Some(key), true)),
-        );
-        let proofs = new.proofs.as_ref().filter(|proofs| !(proofs.is_empty() && self.proofs.is_empty()));
-        say("proofs", !self.proofs.is_empty(), proofs.map(|proofs| (*proofs == self.proofs, !proofs.is_empty())));
-        self.others.keys().for_each(|name| say(&format!("{name}, which this version does not know,"), true, None));
-        root.rules = new.rules.or(root.rules);
-        root.notices = new.notices.or(root.notices);
-        root.proofs = new.proofs.unwrap_or(root.proofs);
-        (root, said.join(", "))
-    }
-
-    /// The types that this root has and that a new one has not or has otherwise, apart from what the command with the
-    /// new one has published itself.
-    pub fn lost(&self, new: &Self, part: &Part) -> Vec<String> {
-        let known = [
-            ("rules", part.rules.is_none() && self.rules.is_some() && self.rules != new.rules),
-            ("notices", part.notices.is_none() && self.notices.is_some() && self.notices != new.notices),
-            ("proofs", part.proofs.is_none() && !self.proofs.is_empty() && self.proofs != new.proofs),
-        ];
-        let known = known.into_iter().filter(|(_, lost)| *lost).map(|(name, _)| name.to_string());
-        let others = self.others.iter().filter(|(name, value)| new.others.get(*name) != Some(value));
-        known.chain(others.map(|(name, _)| name.clone())).collect()
-    }
-}
-
-/// What one command publishes for a domain. None leaves this type of the present root as it is.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Part {
-    pub rules: Option<String>,
-    pub notices: Option<String>,
-    /// An empty list takes the proofs away.
-    pub proofs: Option<Vec<String>>,
-}
-
-impl Part {
-    /// A root with this part and nothing else.
-    pub fn root(&self) -> Root {
-        Root::default().with(self.clone()).0
-    }
-
-    /// The CID of that root.
-    pub fn key(&self) -> Result<String> {
-        Ok(cid(&self.root().raw()?, Codec::Raw))
     }
 }
 
@@ -188,7 +124,7 @@ pub fn is_key(text: &str) -> bool {
 }
 
 /// Read the block of a root, or say what it is if it is another list of this program.
-pub fn get(get: &dyn Fn(&str, usize) -> Result<Vec<u8>>, key: &str) -> Result<Root> {
+pub fn get(get: Get, key: &str) -> Result<Root> {
     decode(&get(key, catalog::LIMIT)?)
 }
 
@@ -235,6 +171,17 @@ pub fn load(world: &dyn World, source: &str, browse: bool) -> Result<Found> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::content::cid;
+
+    fn raw(text: &str) -> String {
+        cid(text.as_bytes(), Codec::Raw)
+    }
+
+    fn index(text: &str) -> String {
+        cid(text.as_bytes(), Codec::Dag)
+    }
+
     #[test]
     fn a_cid_says_which_format_a_publisher_uses() {
         let document = Document { indexers: vec!["https://example.org".into()], ..Document::default() };
@@ -247,20 +194,10 @@ mod tests {
         assert!(is_key(&cid(&new, Codec::Dag)) && is_key(&cid(&old, Codec::Raw)) && !is_key("example.org"));
     }
 
-    use super::*;
-
-    fn raw(text: &str) -> String {
-        cid(text.as_bytes(), Codec::Raw)
-    }
-
-    fn index(text: &str) -> String {
-        cid(text.as_bytes(), Codec::Dag)
-    }
-
     #[test]
     fn a_root_is_read_as_it_was_written() {
         let (rules, notices, proofs) = (raw("rules"), raw("notices"), index("proofs"));
-        let name = format!("k51{}", "a".repeat(59));
+        let name = index("more");
         let whole = Root {
             rules: Some(rules.clone()),
             notices: Some(notices.clone()),
@@ -339,33 +276,5 @@ mod tests {
             assert!(err.contains(what) && err.contains("ethotype publish"), "{err}");
         }
         assert!(decode(b"{\"format\":\"x\"}").unwrap_err().text.contains(FORMAT));
-    }
-
-    #[test]
-    fn a_command_replaces_only_what_it_publishes() {
-        let old = Root {
-            rules: Some(raw("rules")),
-            notices: Some(raw("notices")),
-            proofs: vec![index("proofs")],
-            others: [("later".into(), json!(["x"]))].into(),
-        };
-        let later = "later, which this version does not know, kept";
-        let new = Part { rules: Some(raw("new")), proofs: Some(vec![index("new")]), ..Part::default() };
-        let (root, said) = old.with(new.clone());
-        assert_eq!(root, Root { rules: Some(raw("new")), proofs: vec![index("new")], ..old.clone() });
-        assert_eq!(said, format!("rules replaced, notices kept, proofs replaced, {later}"));
-        assert_eq!(
-            root.with(new.clone()),
-            (root.clone(), format!("rules as before, notices kept, proofs as before, {later}"))
-        );
-        let (root, said) = old.with(Part { notices: Some(raw("new")), ..Part::default() });
-        assert_eq!(root, Root { notices: Some(raw("new")), ..old.clone() });
-        assert_eq!(said, format!("rules kept, notices replaced, proofs kept, {later}"));
-        let (root, said) = old.with(Part { proofs: Some(vec![]), ..Part::default() });
-        assert_eq!(root, Root { proofs: vec![], ..old });
-        assert_eq!(said, format!("rules kept, notices kept, proofs removed, {later}"));
-        assert_eq!(Root::default().with(new).1, "rules new, proofs new");
-        let none = Part { rules: Some(raw("new")), proofs: Some(vec![]), ..Part::default() };
-        assert_eq!(Root::default().with(none).1, "rules new");
     }
 }

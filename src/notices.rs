@@ -1892,7 +1892,6 @@ mod tests {
             composition::{Claim, Header},
             display::harmless,
             models::deflate,
-            root::Root,
             verifier::Verdict::{self, Fail, Pass, Uncovered, Unknown},
         };
 
@@ -2712,82 +2711,6 @@ mod tests {
                 exit == 2 && out.contains("SSTORE refunds are wrong.") && err.contains("392 days old"),
                 "{out}{err}"
             );
-        }
-
-        #[test]
-        fn a_publisher_pins_a_list_of_notices() {
-            let mut world = Fake::new();
-            let (prop, code) = proved(&mut world);
-            let entry = |model: &str| {
-                format!(
-                    "[[notices]]\nmodel = \"{model}\"\nkind = \"covers\"\nchain = 1\nuntil = 1800921600\n\
-                     reason = \"Amsterdam changes the EVM.\"\n"
-                )
-            };
-            world.file("notices.toml", entry(&model()));
-            let key = listed(&world, &model(), vec![covers(1_800_921_600)]);
-            let size = world.blocks.borrow_mut().remove(&key).unwrap().len();
-            let root = Root { notices: Some(key.clone()), ..Root::default() }.raw().unwrap();
-            let named = cid(&root, Codec::Raw);
-            world.absent = vec![DOMAIN.into(), "wallet.eth".into()];
-            world.calls.take();
-            let (exit, out, err) = run(&world, &["publish", "notices", "notices.toml", "--domain", DOMAIN]);
-            assert_eq!((exit, out), (0, format!("{named}\n")));
-            assert_eq!(
-                err,
-                format!(
-                    "Reading what example.org publishes now…\n\
-                     {}  The model describes chain 1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.\n\
-                     list of notices {key} ({size} bytes)\n\
-                     root {named} ({} bytes)\n\
-                     The first root of example.org: notices new.\n\
-                     Add this record, before you publish anything else for the domain:\n\
-                     _dnslink.etho.example.org. IN TXT \"dnslink=/ipfs/{named}\"\n",
-                    model(),
-                    root.len()
-                )
-            );
-            // Two blocks are pinned, and no domain is changed.
-            let calls = world.calls.take();
-            let puts = [format!("put {key}"), format!("put {named}")];
-            assert_eq!(calls, [&["publisher".to_string(), format!("present {DOMAIN}")][..], &puts].concat());
-            let (_, out, err) = run(&world, &["publish", "notices", "notices.toml", "--domain", "wallet.eth"]);
-            let record = format!("\nName:   wallet.eth\nKey:    eth.ethotype\nValue:  ipfs://{named}\n");
-            assert!(out == format!("{named}\n") && err.contains(&record), "{err}");
-            assert_eq!(run(&world, &["publish", "notices", "notices.toml"]).2.lines().count(), 4);
-            // A check that reads this list answers UNKNOWN from that time on.
-            world.notices = Some(named);
-            on_chain(&mut world, Some(1), Some(1_800_921_599));
-            assert_eq!(checked(&world, Pass, &["check", &prop, FIRST]).0, 0);
-            on_chain(&mut world, Some(1), Some(1_800_921_600));
-            assert_eq!(checked(&world, Pass, &["check", &prop, FIRST]).0, 2);
-            assert_eq!(checked(&world, Pass, &["check", &prop, &code]).0, 0);
-            // A list that withdraws every notice.
-            world.file("none.toml", "notices = []\n");
-            let (exit, out, _) = run(&world, &["publish", "notices", "none.toml"]);
-            let none = Root { notices: Some(cid(&List::default().raw(), Codec::Raw)), ..Root::default() };
-            assert_eq!((exit, out), (0, cid(&none.raw().unwrap(), Codec::Raw) + "\n"));
-            // What names no model would be a notice about nothing. Nothing is pinned then.
-            world.calls.take();
-            let absent = cid(b"absent", Codec::Dag);
-            for (text, domain, reason) in [
-                (entry(&prop), DOMAIN, "is not the CID of a published model"),
-                (entry(&absent), DOMAIN, "No block"),
-                (
-                    entry(&model()).replace("covers", "paused"),
-                    DOMAIN,
-                    "Expected [[notices]] with model, kind and reason",
-                ),
-                (entry(&model()).replace("EVM.", "EVM.\\nPASS"), DOMAIN, "one line of 1 to 160 printable characters"),
-                (entry(&model()), "Example.org", "Expected a lowercase ASCII domain or ENS name"),
-            ] {
-                world.file("notices.toml", text);
-                let (exit, out, err) = run(&world, &["publish", "notices", "notices.toml", "--domain", domain]);
-                assert!(exit == 2 && out.is_empty() && err.starts_with("ERROR ") && err.contains(reason), "{err}");
-            }
-            assert_eq!(world.called("put"), 0);
-            assert_eq!(run(&world, &["publish", "notices"]).0, 64);
-            assert_eq!(run(&world, &["publish", "notices", "absent.toml"]).0, 2);
         }
     }
 }

@@ -201,12 +201,6 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
          is named by its CID can be a block in the folder of ETHOTYPE_BLOCKS.",
     );
     page.paragraph(
-        "ETHOTYPE_PUBLISH_INDEX",
-        "Optional secondary IPNS name from ethotype init --index. ethotype publish adds the proofs of the project \
-         to this collection. Without it, they are only in the index that the published root names. \
-         The node's own IPNS name and mutable files stay untouched.",
-    );
-    page.paragraph(
         "ETHOTYPE_DNS_SERVER",
         "Resolver IP, used instead of any other. By default the system resolver \
          comes first, then 1.1.1.1 if the answer has no verifiable DNSSEC data. For the notices of a domain \

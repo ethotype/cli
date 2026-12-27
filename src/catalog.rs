@@ -1,10 +1,10 @@
 //! An IPFS catalog is canonical JSON. It names rules and describes them. Only local TOML remembers where they came from.
 use crate::{
-    content::{self, Codec, cid, suggestion, valid, validate_name},
-    document::Document,
+    content::{self, Codec, suggestion, valid, validate_name},
+    document::{self, Document, Place, Replaced, Row},
     domains,
     error::Result,
-    invalid, ipfs, json, library, need,
+    invalid, json, library, limits, need,
     project::start::Sheet,
     root::{self, Publisher},
     sys,
@@ -13,6 +13,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 
+/// Bytes of a catalog or a root of version 0.3.
 pub const LIMIT: usize = 32768;
 /// Also allow tracked domains and comments in local TOML.
 pub const LOCAL_LIMIT: usize = 256 * 1024;
@@ -39,11 +40,8 @@ fn validate_names<'a>(names: impl Iterator<Item = &'a String>) -> Result {
     let names: Vec<_> = names.collect();
     need!(!names.is_empty(), "Expected a nonempty catalog");
     names.iter().try_for_each(|name| validate_name(name))?;
-    // Every property CID has the same width. Measure the published JSON even when authoring, before compiling a single
-    // local Lean file. Descriptions come on top.
-    let entries = names.into_iter().map(|name| (name.clone(), cid(b"", Codec::Dag))).collect();
-    let least = Catalog { entries, ..Catalog::default() };
-    need!(least.raw().len() <= LIMIT, "Catalog exceeds 32 KiB of canonical JSON");
+    // Before a single Lean file is compiled.
+    need!(names.len() <= limits::ENTRIES, "A document has at most {} rules", limits::ENTRIES);
     Ok(())
 }
 
@@ -91,9 +89,7 @@ impl Catalog {
                 );
             }
         }
-        let result = Self { entries, notes, names };
-        need!(result.raw().len() <= LIMIT, "Catalog exceeds 32 KiB of canonical JSON");
-        Ok(result)
+        Ok(Self { entries, notes, names })
     }
 
     /// The rules of a document. It has been checked as a whole, and it can have more of them than a catalog.
@@ -129,6 +125,7 @@ fn text(value: &Value) -> String {
 }
 
 pub fn decode(raw: &[u8]) -> Result<Catalog> {
+    need!(raw.len() <= LIMIT, "A catalog has at most {LIMIT} bytes");
     let wrong = || invalid!("Expected a canonical Ethotype catalog");
     let object = json::parse(raw)?;
     need!(object.get("format").is_some_and(|format| format == FORMAT), "Expected a catalog in the format {FORMAT}");
@@ -157,7 +154,7 @@ pub fn load(world: &dyn World, source: Option<&str>, browse: bool) -> Result<Cat
     let Some(source) = source else {
         let path = world.folder().join(FILE);
         let result = described(&path)?;
-        library::saw(FILE, Some(&result), &extras(&path)?.1.unwrap_or_default());
+        library::saw(FILE, Some(&result), &extras(&path)?.1.proofs);
         return Ok(result);
     };
     let found = root::load(world, source, browse)?;
@@ -250,20 +247,123 @@ pub fn toml(text: &str) -> Result<toml::Table> {
 pub fn document(text: &str) -> Result<toml::Table> {
     let mut whole = toml(text)?;
     // Who only proves something about a contract needs no rule in the file.
-    if ["contracts", "library", "model"].iter().any(|name| whole.contains_key(*name)) {
+    if ["contracts", "library", "model"].iter().chain(&LISTS).any(|name| whole.contains_key(*name)) {
         whole.entry("properties").or_insert_with(|| toml::Table::new().into());
     }
-    let known =
-        whole.keys().all(|name| ["contracts", "indexes", "library", "model", "properties"].contains(&name.as_str()));
-    let lists = whole.get("indexes").is_none_or(toml::Value::is_array);
+    let tables = ["contracts", "library", "model", "properties"];
+    let known = whole.keys().all(|name| tables.iter().chain(&LISTS).any(|known| known == name));
+    let lists = LISTS.iter().filter_map(|name| whole.get(*name)).all(toml::Value::is_array);
     let Some(rules) = whole.get("properties").and_then(toml::Value::as_table).filter(|_| known && lists) else {
-        return Err(invalid!("Expected a single [properties] table, with an optional list of proof indexes above it"));
+        return Err(invalid!(
+            "Expected a single [properties] table, with optional lists of proofs and indexers above it and optional \
+             tables [[replaced]] and [[places]] below it"
+        ));
     };
     // A project can begin without a rule. What needs one says so.
     if !rules.is_empty() {
         validate_names(rules.keys())?;
     }
     Ok(whole)
+}
+
+/// What a local file can have for a document beside the rules.
+const LISTS: [&str; 4] = ["indexers", "places", "proofs", "replaced"];
+/// The kind that takes a replacement back.
+const WITHDRAWN: &str = "withdrawn";
+
+/// What a local file says for a document beside the rules. No list is something else than an empty one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Said {
+    pub indexers: Option<Vec<String>>,
+    pub places: Option<Vec<Place>>,
+    /// The CIDs of proofs that somebody has published.
+    pub proofs: Vec<String>,
+    pub replaced: Vec<Replaced>,
+    pub withdrawn: Vec<String>,
+}
+
+/// The rows of a list of tables. `only` are the keys that they can have.
+fn rows<'a>(whole: &'a toml::Table, name: &str, only: &[&str]) -> Result<Vec<&'a toml::Table>> {
+    let rows = whole.get(name).and_then(toml::Value::as_array).into_iter().flatten();
+    let row = |row: &'a toml::Value| {
+        let row = row.as_table().filter(|row| row.keys().all(|key| only.contains(&key.as_str())));
+        row.ok_or_else(|| invalid!("Expected tables [[{name}]] with {}", only.join(", ")))
+    };
+    rows.map(row).collect()
+}
+
+/// A word in a row. An error names the row, because a wrong type must not look like a missing word.
+fn field(row: &toml::Table, list: &str, name: &str) -> Result<Option<String>> {
+    let text = |value: &toml::Value| value.as_str().map(String::from);
+    let wrong = || invalid!("Expected a text as {name} in [[{list}]]");
+    row.get(name).map(|value| text(value).ok_or_else(wrong)).transpose()
+}
+
+fn needed(row: &toml::Table, list: &str, name: &str) -> Result<String> {
+    field(row, list, name)?.ok_or_else(|| invalid!("A table [[{list}]] lacks {name}"))
+}
+
+/// The tables [[places]] of a local file.
+fn places(whole: &toml::Table) -> Result<Option<Vec<Place>>> {
+    const LIST: &str = "places";
+    let row = |row: &toml::Table| {
+        let from = row.get("from").and_then(toml::Value::as_integer).and_then(|from| u64::try_from(from).ok());
+        let place = Place {
+            chain: needed(row, LIST, "chain")?,
+            from: from.ok_or_else(|| invalid!("A table [[{LIST}]] needs from, a Unix time or 0"))?,
+            fork: field(row, LIST, "fork")?,
+            model: field(row, LIST, "model")?,
+            reason: field(row, LIST, "reason")?,
+            others: document::Others::new(),
+        };
+        place.check()?;
+        Ok(place)
+    };
+    let rows = rows(whole, LIST, &["chain", "from", "fork", "model", "reason"])?;
+    let mut places = rows.into_iter().map(row).collect::<Result<Vec<_>>>()?;
+    places.sort_by_cached_key(Row::order);
+    // An index finds what one row alone cannot show: the same row twice, or two forks at one time.
+    document::check_places(&places)?;
+    Ok(whole.contains_key(LIST).then_some(places))
+}
+
+/// Everything that a local file says for a document beside the rules.
+fn said(whole: &toml::Table) -> Result<Said> {
+    const LIST: &str = "replaced";
+    let texts = |name: &str| -> Result<Vec<String>> {
+        let values = whole.get(name).and_then(toml::Value::as_array).into_iter().flatten();
+        let text = |value: &toml::Value| value.as_str().map(String::from);
+        values.map(|value| text(value).ok_or_else(|| invalid!("Expected {name} = [\"…\"]"))).collect()
+    };
+    let proofs = texts("proofs")?;
+    need!(proofs.iter().all(|key| valid(key, Codec::Raw)), "Expected the CIDs of published proofs in proofs");
+    let indexers = whole.contains_key("indexers").then(|| texts("indexers")).transpose()?;
+    need!(
+        indexers.iter().flatten().all(|address| document::is_address(address)),
+        "Expected HTTPS addresses in small letters without a path in indexers, like https://index.example.org"
+    );
+    let mut result = Said { indexers, places: places(whole)?, proofs, ..Said::default() };
+    for row in rows(whole, LIST, &["old", "by", "kind", "reason"])? {
+        let (old, kind) = (needed(row, LIST, "old")?, needed(row, LIST, "kind")?);
+        let known = result.replaced.iter().any(|row| row.old == old) || result.withdrawn.contains(&old);
+        need!(!known, "There are two tables [[{LIST}]] for {old}");
+        if kind == WITHDRAWN {
+            need!(row.len() == 2, "A table [[{LIST}]] with the kind {WITHDRAWN} has only old and kind");
+            result.withdrawn.push(old);
+            continue;
+        }
+        need!(kind == document::OUTDATED || kind == "wrong", "The kind in [[{LIST}]] is outdated, wrong or withdrawn");
+        let row = Replaced {
+            old,
+            by: field(row, LIST, "by")?,
+            kind,
+            reason: needed(row, LIST, "reason")?,
+            others: document::Others::new(),
+        };
+        row.check()?;
+        result.replaced.push(row);
+    }
+    Ok(result)
 }
 
 /// What a local file can say about a published rule beside its CID.
@@ -273,10 +373,10 @@ pub fn published_key(name: &str) -> bool {
     ["cid", "names", "source"].contains(&name) || TEXT.iter().any(|(text, _)| *text == name)
 }
 
-/// Descriptions by name, and indexes of proofs. No list of them is something else than an empty one.
-pub type Extras = (BTreeMap<String, Note>, Option<Vec<String>>);
+/// Descriptions by name, and what the file says beside the rules.
+pub type Extras = (BTreeMap<String, Note>, Said);
 
-/// The descriptions in a local file, for any kind of entry, and its indexes of proofs if it has a list of them.
+/// The descriptions in a local file, for any kind of entry, and what it says for a document beside the rules.
 pub fn extras(path: &Path) -> Result<Extras> {
     let whole = document(&read_text(path)?)?;
     // Catalog::new rejects the empty text that stands for a value of another type.
@@ -288,15 +388,7 @@ pub fn extras(path: &Path) -> Result<Extras> {
             TEXT.iter().filter_map(|(name, _)| Some((name.to_string(), text(value.get(*name)?)))).collect();
         (!note.is_empty()).then(|| (label.clone(), note))
     });
-    let indexes = whole.get("indexes").and_then(toml::Value::as_array);
-    let indexes: Option<Vec<String>> = indexes.map(|indexes| indexes.iter().map(text).collect());
-    need!(
-        indexes.iter().flatten().all(|index| ipfs::is_index(index))
-            && indexes.as_ref().is_none_or(|indexes| indexes.len() <= root::MAX_PROOFS),
-        "Expected up to {} indexes of proofs, each a CID or an IPNS name",
-        root::MAX_PROOFS
-    );
-    Ok((notes.collect(), indexes))
+    Ok((notes.collect(), said(&whole)?))
 }
 
 /// The names that an entry of a local file has for its rule. Catalog::new and Form reject the empty text that stands for
@@ -388,6 +480,13 @@ pub fn local(path: &Path) -> Result<Local> {
     parse(&found(path)?)
 }
 
+/// Everything in a local file with published rules, or None in place of the rules if it says nothing about them.
+pub fn whole(path: &Path) -> Result<(Option<Catalog>, Said)> {
+    let says = toml(&read_text(path)?)?.contains_key("properties");
+    let rules = if says { Some(described(path)?) } else { None };
+    Ok((rules, extras(path)?.1))
+}
+
 /// A local file with fixed CIDs as a catalog.
 pub fn described(path: &Path) -> Result<Catalog> {
     describe(path, local(path)?.0)
@@ -406,7 +505,7 @@ fn describe(path: &Path, entries: BTreeMap<String, String>) -> Result<Catalog> {
 pub fn chosen(path: &Path, label: &str) -> Result<Option<String>> {
     let (entries, _) = saved(path)?;
     let Some(key) = entries.get(label).cloned() else { return Ok(None) };
-    library::saw(FILE, Some(&describe(path, entries)?), &extras(path)?.1.unwrap_or_default());
+    library::saw(FILE, Some(&describe(path, entries)?), &extras(path)?.1.proofs);
     Ok(Some(key))
 }
 
@@ -433,7 +532,7 @@ pub fn edit(path: &Path, source: &str, label: &str, key: &str, names: Option<&st
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{identity::property_id, models::Rule, world::fake::Fake};
+    use crate::{content::cid, identity::property_id, models::Rule, world::fake::Fake};
     use std::{fs, os::unix::fs::PermissionsExt};
 
     const TERM: &str = "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
@@ -456,9 +555,8 @@ mod tests {
     }
 
     /// 239 long names and two shorter ones fill the JSON budget.
-    fn full(last: usize) -> BTreeMap<String, String> {
-        let names = (0..239).map(|i| format!("x{i:062}")).chain(["y".repeat(last), "z".repeat(45)]);
-        names.map(|name| (name, first())).collect()
+    fn many(count: usize) -> BTreeMap<String, String> {
+        (0..count).map(|i| (format!("x{i}"), first())).collect()
     }
 
     #[test]
@@ -472,7 +570,6 @@ mod tests {
         assert!(validate(&map([("x", "not a CID")])).is_err());
         assert!(validate(&map([("x", "Rule.lean")])).unwrap_err().text.contains("your own project"));
         assert!(validate(&map([("x", &cid(b"raw", Codec::Raw))])).is_err());
-        assert!(validate(&(0..512).map(|i| (format!("x{i}"), key.clone())).collect()).is_err());
         let raw = plain(map([("x", &key)])).raw();
         assert_eq!(decode(&raw).unwrap(), plain(map([("x", &key)])));
         let text = String::from_utf8(raw.clone()).unwrap();
@@ -591,11 +688,11 @@ mod tests {
 
     #[test]
     fn local_files() {
-        let (key, index, names) = (first(), cid(b"index", Codec::Dag), cid(b"names", Codec::Raw));
+        let (key, proof, names) = (first(), cid(b"proof", Codec::Raw), cid(b"names", Codec::Raw));
         let world = Fake::new();
         let path = world.folder.path().join(FILE);
         let text = format!(
-            "indexes = [\"{index}\"]\r\n[properties]\r\nplain = \"{}\"\r\n\
+            "proofs = [\"{proof}\"]\r\n[properties]\r\nplain = \"{}\"\r\n\
              exit = {{ cid = \"{key}\", source = \"example.org\", names = \"{names}\", \
              summary = \"Leave?\" }}\r\n",
             next()
@@ -605,7 +702,7 @@ mod tests {
         let entries = map([("plain", &next()), ("exit", &key)]);
         let known = Catalog { entries, notes, names: map([("exit", &names)]) };
         assert_eq!(described(&path).unwrap(), known);
-        assert_eq!(extras(&path).unwrap().1, Some(vec![index]));
+        assert_eq!(extras(&path).unwrap().1, Said { proofs: vec![proof], ..Said::default() });
         // The new CID keeps the rest of the file. Only the names of the old rule do not fit it.
         let other = cid(b"other names", Codec::Raw);
         edit(&path, DOMAIN, "exit", &next(), Some(&other), true).unwrap();
@@ -616,7 +713,8 @@ mod tests {
             "",
             "[properties]\n",
             "x = 1\n[properties]\na = \"KEY\"\n",
-            "indexes = 1\n[properties]\na = \"KEY\"\n",
+            "proofs = 1\n[properties]\na = \"KEY\"\n",
+            "indexes = []\n[properties]\na = \"KEY\"\n",
             "[properties]\na = \"KEY\"\na = \"KEY\"\n",
             "[properties]\na = \"KEY\"\n[other]\n",
             "[properties]\na = 1\n",
@@ -633,19 +731,65 @@ mod tests {
             fs::write(&path, format!("[properties]\na = {{ cid = \"{key}\", {bad} }}\n")).unwrap();
             assert!(described(&path).is_err(), "{bad}");
         }
-        // Where proofs are. No list is something else than an empty one, see ethotype publish catalog.
-        let index = cid(b"index", Codec::Dag);
-        let read = |line: &str| {
-            fs::write(&path, format!("{line}[properties]\na = \"{key}\"\n")).unwrap();
-            extras(&path).map(|(_, indexes)| indexes)
+    }
+
+    /// What a file can say for a document beside the rules.
+    #[test]
+    fn more_than_rules() {
+        let world = Fake::new();
+        let path = world.folder.path().join(FILE);
+        let (key, model, proof) = (first(), next(), cid(b"proof", Codec::Raw));
+        let read = |text: &str| {
+            let text = text.replace("KEY", &key).replace("MODEL", &model).replace("PROOF", &proof);
+            fs::write(&path, text).unwrap();
+            whole(&path)
         };
-        assert_eq!((read("").unwrap(), read("indexes = []\n").unwrap()), (None, Some(vec![])));
-        let list = |indexes: &[&str]| format!("indexes = {indexes:?}\n");
-        assert_eq!(read(&list(&[&*index; root::MAX_PROOFS])).unwrap().unwrap().len(), root::MAX_PROOFS);
-        for bad in [list(&[&*index; root::MAX_PROOFS + 1]), list(&[DOMAIN]), list(&[&names]), "indexes = [1]\n".into()]
-        {
-            assert!(read(&bad).is_err(), "{bad}");
+        let (rules, said) = read(
+            "proofs = [\"PROOF\"]\nindexers = [\"https://index.example.org\"]\n[properties]\na = \"MODEL\"\n\
+             [[replaced]]\nold = \"KEY\"\nby = \"MODEL\"\nkind = \"wrong\"\nreason = \"It ignores fees.\"\n\
+             [[replaced]]\nold = \"v4.37.1\"\nkind = \"withdrawn\"\n\
+             [[places]]\nchain = \"eip155:1\"\nfrom = 20\nreason = \"New instructions.\"\n\
+             [[places]]\nchain = \"eip155:1\"\nfrom = 10\nfork = \"0x07c9462e\"\nmodel = \"MODEL\"\n",
+        )
+        .unwrap();
+        assert_eq!(rules.unwrap().entries, map([("a", &model)]));
+        assert_eq!((said.proofs, said.withdrawn), (vec![proof.clone()], vec!["v4.37.1".to_string()]));
+        assert_eq!(said.indexers.unwrap(), ["https://index.example.org"]);
+        let row = &said.replaced[0];
+        assert_eq!((&row.old, row.by.as_ref(), row.is_wrong()), (&key, Some(&model), true));
+        // In the order of a document, whatever the order in the file.
+        let places = said.places.unwrap();
+        assert_eq!(places.iter().map(|place| place.from).collect::<Vec<_>>(), [10, 20]);
+        assert_eq!((places[0].model.as_ref(), places[1].model.as_ref()), (Some(&model), None));
+        // Nothing about something is not the same as an empty list of it. A file for ethotype.eth has no rules.
+        let (rules, said) = read("[properties]\na = \"KEY\"\n").unwrap();
+        assert_eq!((rules.is_some(), said), (true, Said::default()));
+        let (rules, said) = read("indexers = []\nplaces = []\n").unwrap();
+        assert!(rules.is_none() && said.indexers == Some(vec![]) && said.places == Some(vec![]));
+        for (bad, why) in [
+            ("proofs = [\"MODEL\"]", "CIDs of published proofs"),
+            ("proofs = [1]", "Expected proofs"),
+            ("proofs = \"PROOF\"", "[properties]"),
+            ("indexers = [\"http://index.example.org\"]", "HTTPS addresses"),
+            ("indexers = [\"https://index.example.org/\"]", "HTTPS addresses"),
+            ("[[replaced]]\nold = \"KEY\"\nkind = \"wrong\"", "lacks reason"),
+            ("[[replaced]]\nold = \"KEY\"\nreason = \"x\"", "lacks kind"),
+            ("[[replaced]]\nold = \"KEY\"\nkind = \"bad\"\nreason = \"x\"", "outdated, wrong or withdrawn"),
+            ("[[replaced]]\nold = \"KEY\"\nkind = \"withdrawn\"\nreason = \"x\"", "only old and kind"),
+            ("[[replaced]]\nold = \"KEY\"\nkind = 1\nreason = \"x\"", "a text as kind"),
+            ("[[replaced]]\nold = \"KEY\"\nto = \"MODEL\"", "with old, by, kind, reason"),
+            ("[[places]]\nchain = \"eip155:1\"", "needs from"),
+            ("[[places]]\nchain = \"eip155:1\"\nfrom = -1", "needs from"),
+            ("[[places]]\nchain = \"1\"\nfrom = 0\nmodel = \"MODEL\"", "chain"),
+            ("[[places]]\nchain = \"eip155:1\"\nfrom = 0\nmodel = \"PROOF\"", "model"),
+        ] {
+            let err = read(bad).unwrap_err().text;
+            assert!(err.contains(why), "{bad}: {err}");
         }
+        let twice = "[[replaced]]\nold = \"KEY\"\nkind = \"withdrawn\"\n";
+        assert!(read(&twice.repeat(2)).unwrap_err().text.contains("There are two tables [[replaced]]"));
+        let twice = "[[places]]\nchain = \"eip155:1\"\nfrom = 1\nmodel = \"MODEL\"\n";
+        assert!(read(&twice.repeat(2)).is_err());
     }
 
     #[test]
@@ -719,27 +863,31 @@ mod tests {
 
     #[test]
     fn budgets() {
-        let (exact, over) = (full(31), full(32));
-        assert_eq!(plain(exact.clone()).raw().len(), LIMIT);
+        let (exact, over) = (many(limits::ENTRIES), many(limits::ENTRIES + 1));
         assert!(validate(&exact).is_ok());
-        assert!(validate(&over).unwrap_err().text.contains("32 KiB"));
+        assert!(validate(&over).unwrap_err().text.contains("at most 8192 rules"));
+        // A catalog of version 0.3 is never longer than this.
+        assert!(decode(&plain(many(200)).raw()).is_ok());
+        assert!(decode(&plain(exact.clone()).raw()).unwrap_err().text.contains("at most 32768 bytes"));
         let toml = |entries: &BTreeMap<String, String>| -> String {
             entries.keys().fold("[properties]\n".into(), |text, name| text + name + " = \"Rule.lean\"\n")
         };
-        assert_eq!(table(&toml(&exact)).unwrap().len(), 241);
-        assert!(table(&toml(&over)).unwrap_err().text.contains("32 KiB"));
+        assert_eq!(table(&toml(&exact)).unwrap().len(), limits::ENTRIES);
+        assert!(table(&toml(&over)).unwrap_err().text.contains("at most 8192 rules"));
 
-        // Tracked choices can be larger than the published JSON.
+        let exact = many(1000);
         let world = Fake::new();
         let path = world.folder.path().join(FILE);
         let line = |name: &String| format!("{name} = {{ cid = \"{}\", source = \"{DOMAIN}\" }}\n", first());
         let text = exact.keys().fold("[properties]\n".to_string(), |text, name| text + &line(name));
-        assert!(text.len() > LIMIT);
         fs::write(&path, &text).unwrap();
         let sources = exact.keys().map(|name| (name.clone(), DOMAIN.to_string())).collect();
         assert_eq!(local(&path).unwrap(), (exact, sources));
-        assert!(edit(&path, DOMAIN, "extra", &first(), None, false).unwrap_err().text.contains("32 KiB"));
-        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        // A choice that has no room leaves the file as it is.
+        let near = format!("{text}#{}\n", " ".repeat(LOCAL_LIMIT - text.len() - 20));
+        fs::write(&path, &near).unwrap();
+        assert!(edit(&path, DOMAIN, "extra", &first(), None, false).unwrap_err().text.contains("256 KiB"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), near);
         fs::write(&path, format!("#{}", " ".repeat(LOCAL_LIMIT))).unwrap();
         assert!(local(&path).unwrap_err().text.contains("256 KiB"));
     }

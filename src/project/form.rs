@@ -320,7 +320,7 @@ mod tests {
         let folder = folder();
         let (rule, model) = (cid(b"rule", Codec::Dag), cid(b"model", Codec::Dag));
         let text = format!(
-            "indexes = []\nmodel = \"{model}\"\nlibrary = [\"kit\", \"Far.Away\"]\n[properties]\n\
+            "indexers = []\nmodel = \"{model}\"\nlibrary = [\"kit\", \"Far.Away\"]\n[properties]\n\
              one = \"A.lean\"\ntwo = {{ file = \"kit/B.lean\", inputs = [\"wallet:a\", \"storage:0\"], summary = \"?\" }}\n\
              far = {{ cid = \"{rule}\", source = \"x.org\" }}\nplain = \"{rule}\"\n\
              [contracts.my-token]\ncode = \"token.hex\"\nproofs = [\"A.lean\", {{ file = \"kit/B.lean\", theorem = \"B.b\" }}]\n\

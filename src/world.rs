@@ -4,9 +4,9 @@ use crate::{
     catalog::Catalog,
     content::Codec,
     domains::{self, Record},
-    error::Result,
+    error::{Error, Result},
     ethereum::{self, Snapshot, Target},
-    index::{Listed, Listing},
+    index::Listing,
     ipfs, lean, library,
     models::Rule,
     notices::{self, Answer, Source},
@@ -65,19 +65,19 @@ pub trait World {
         ipfs::put(data, codec)
     }
 
-    /// The folder with the roots that this user has published for a domain. None if someone else could change it.
+    /// Publish a block with links after what it links. Returns its CID, and why something behind it is missing.
+    fn keep(&self, data: &[u8]) -> Result<(String, Option<Error>)> {
+        ipfs::keep(data)
+    }
+
+    /// The folder with what this user has published for a domain. None if someone else could change it.
     fn pending(&self) -> Option<PathBuf> {
-        cache::notes("roots")
+        cache::notes("documents")
     }
 
     /// What publish sends for the project in this directory.
     fn parcel(&self) -> Result<Parcel> {
         project::parcel()
-    }
-
-    /// Add proofs to the user's own index, if there is one. Returns its name.
-    fn announce(&self, proofs: &[Listed]) -> Result<Option<String>> {
-        ipfs::announce(proofs)
     }
 
     /// Fetch a rule by its property CID.
@@ -205,9 +205,11 @@ impl World for Real {}
 pub mod fake {
     use super::*;
     use crate::{
-        content::{cid, hex, sha256},
-        error::{Error, Kind},
-        identity, invalid,
+        content::{cid, hex, sha256, valid},
+        error::Kind,
+        identity,
+        index::Listed,
+        invalid,
         root::Root,
         verifier::Verdict,
     };
@@ -474,15 +476,14 @@ pub mod fake {
             self.parcel.clone().ok_or_else(|| invalid!("Run ethotype build again"))
         }
 
-        fn announce(&self, proofs: &[Listed]) -> Result<Option<String>> {
-            self.call(format!("announce {}", proofs.len()));
-            Ok(self.name.clone())
-        }
-
         fn put(&self, data: &[u8], codec: Codec) -> Result<String> {
             let key = self.block(data, codec);
             self.call(format!("put {key}"));
             Ok(key)
+        }
+
+        fn keep(&self, data: &[u8]) -> Result<(String, Option<Error>)> {
+            self.put(data, Codec::Dag).map(|key| (key, None))
         }
 
         fn rule(&self, key: &str) -> Result<Rule> {
@@ -510,7 +511,8 @@ pub mod fake {
         }
 
         fn index(&self, source: &str) -> Result<Listing> {
-            Listing::decode(&self.get(source, crate::limits::BLOCK)?)
+            let raw = self.get(source, crate::limits::BLOCK)?;
+            if valid(source, Codec::Raw) { Listing::raw(&raw) } else { Listing::decode(&raw) }
         }
 
         fn indexed(&self) -> Result<bool> {

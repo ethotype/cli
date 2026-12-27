@@ -88,6 +88,12 @@ pub fn cid(data: &[u8], codec: Codec) -> String {
     text([&codec.prefix()[..], &sha256(data)].concat().as_slice())
 }
 
+/// The CID of the raw block whose SHA-256 is this one, in lowercase hex.
+pub fn cid_of(digest: &str) -> Option<String> {
+    let digest = unhex(digest.as_bytes()).filter(|digest| digest.len() == 32)?;
+    Some(text(&[&Codec::Raw.prefix()[..], &digest].concat()))
+}
+
 /// The text of a binary CID.
 pub fn text(binary: &[u8]) -> String {
     format!("b{}", base32(binary))

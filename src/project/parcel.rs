@@ -1,21 +1,20 @@
-//! What `ethotype publish` sends: every block behind the root of the last build. Nothing here compiles or checks.
+//! What `ethotype publish` sends: every block behind the document of the last build. Nothing here compiles or checks.
 use super::{
     code_in,
     form::{Entry, Form, Source},
-    note::{Note, listed},
+    note::Note,
 };
 use crate::{
     composition::{self, Header},
     content::{Codec, cid, valid},
     error::Result,
-    index::Listed,
     limits,
     property_dag::{self, Get, MAX_INDEX},
-    root::Part,
+    publication::Part,
 };
 use std::{collections::BTreeSet, path::Path};
 
-/// The runtime code of a contract with a proof. An index and a proof name it by its SHA-256, and the CID of its bytes as
+/// The runtime code of a contract with a proof. A document and a proof name it by its SHA-256, and the CID of its bytes as
 /// a raw block has the same one. So whoever finds a proof can get what it is about, also without an address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Code {
@@ -24,19 +23,21 @@ pub struct Code {
     pub size: usize,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Parcel {
-    /// The CIDs of all blocks but the root and the code, each one after those that it links. So nobody can read a catalog
-    /// before its rules.
+    /// The CIDs of all blocks but the document and the code, each one after those that it links. So nobody can read about
+    /// a rule before it is there.
     pub blocks: Vec<String>,
     /// Two contracts can have the same bytes, and then the same block.
     pub codes: Vec<Code>,
     /// Whether a library or a proof goes along. What Lean has checked there can contain the code of a contract.
     pub evidence: bool,
-    /// What the project says in a root.
+    /// What the project says in a document.
     pub part: Part,
-    pub index: Option<String>,
-    pub proofs: Vec<Listed>,
+    /// The CIDs of proofs that somebody else has published and that ethotype.toml lists.
+    pub others: Vec<String>,
+    /// The CID of the document that the build has made.
+    pub document: String,
     /// What all of this is, in a few words.
     pub summary: String,
     /// What the project names by its CID, because somebody else has made it.
@@ -53,7 +54,7 @@ fn counted(count: usize, one: &str, many: &str) -> Option<String> {
 
 impl Parcel {
     /// Everything that the note of a build names, and what that links.
-    pub fn new(here: &Path, form: &Form, note: &Note, part: Part, get: Get) -> Result<Self> {
+    pub fn new(here: &Path, form: &Form, note: &Note, part: Part, others: Vec<String>, get: Get) -> Result<Self> {
         let (mut blocks, mut proofs, mut codes) = (vec![], vec![], Vec::<Code>::new());
         for key in note.rules.values().chain(&note.model).chain(&note.library) {
             property_dag::blocks(get, key, &mut blocks)?;
@@ -86,18 +87,17 @@ impl Parcel {
             counted(names.len(), "file of names for show", "files of names for show"),
             counted(libraries, "library", "libraries"),
             counted(proofs.len(), "proof", "proofs"),
-            note.index.as_ref().map(|_| "the index".to_string()),
         ];
         let evidence = libraries > 0 || !proofs.is_empty();
-        blocks.extend(names.into_iter().chain(proofs).chain(note.index.clone()).chain(part.rules.clone()));
+        blocks.extend(names.into_iter().chain(proofs));
         Ok(Self {
             blocks,
             codes,
             evidence,
             part,
-            index: note.index.clone(),
-            proofs: listed(&note.proofs),
-            summary: format!("{} and the catalog", parts.into_iter().flatten().collect::<Vec<_>>().join(", ")),
+            others,
+            document: note.document.clone(),
+            summary: parts.into_iter().flatten().collect::<Vec<_>>().join(", "),
             foreign: foreign(form),
         })
     }

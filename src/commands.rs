@@ -25,8 +25,8 @@ macro_rules! exits {
 }
 macro_rules! domain {
     () => {
-        "With --domain, read the present root of the domain first, keep in it what this command does not publish, and \
-         print the one record that names the new root. You set the record yourself. "
+        "With --domain, read what the domain publishes first, keep what this command says nothing about, and print the \
+         one record that names the new document. You set the record yourself. "
     };
 }
 macro_rules! publisher {
@@ -161,10 +161,11 @@ static ROOT: Command = Command {
 const PROPERTY: Arg = place("PROPERTY", property!());
 const TRACKED: Arg = place("DOMAIN/NAME", "Published property name");
 const DOMAIN: Arg = option("--domain", "DOMAIN", "Keep what else the domain publishes, and print its new record");
-const FIRST: Arg = flag("--first", "The domain has no record yet. Only needed if nothing proves that");
+const FIRST: Arg = flag("--first", "Begin anew: the domain has no record, or one of version 0.3");
+const ON: Arg = option("--on", "CID", "Start from this document and not from what the domain names, or from none");
 const REVIEWED: Arg = option("--expect", "CID", "Require the reviewed property CID");
 
-pub static COMMANDS: [Command; 16] = [
+pub static COMMANDS: [Command; 15] = [
     Command {
         name: "setup",
         summary: "Install Lean now instead of at the first check",
@@ -283,19 +284,13 @@ pub static COMMANDS: [Command; 16] = [
     Command {
         name: "init",
         summary: "Create a project, for a rule of your own or a published one",
-        usage: &["[-h] [RULE | --index]"],
+        usage: &["[-h] [RULE]"],
         about: "In a new directory, create ethotype.toml and SizeLimit.lean. Edit the rule, then run ethotype prove. \
                 With RULE, create a project for proofs about a published rule. It gets the rule, the model that \
                 the rule is about, and the library that other proofs of the rule share if an index of its \
-                publisher leads to one. Theorems can import the library, and proofs that name it stay small. \
-                With --index instead, generate a secondary key on your own IPFS node, set in IPFS_PATH, and publish \
-                an empty IPNS index. Save its name for future updates and share it with readers.",
-        args: &[
-            place("RULE", "Published rule as DOMAIN/NAME, ROOT_CID/NAME or property CID").optional().exclusive(),
-            flag("--index", "Create a new IPNS proof index").exclusive(),
-        ],
-        examples: "ethotype init\nethotype init wallet.winterlock.app/sole-exit-permission-48h\nindex=$(ethotype init --index)\nexport ETHOTYPE_PUBLISH_INDEX=\"$index\"\n\
-                   export ETHOTYPE_INDEXES=\"$index\"",
+                publisher leads to one. Theorems can import the library, and proofs that name it stay small.",
+        args: &[place("RULE", "Published rule as DOMAIN/NAME, CID/NAME or property CID").optional()],
+        examples: "ethotype init\nethotype init wallet.winterlock.app/sole-exit-permission-48h",
         ..EMPTY
     },
     Command {
@@ -305,7 +300,7 @@ pub static COMMANDS: [Command; 16] = [
         about: "Read ethotype.toml and compile its trusted Lean sources offline: the rules in [properties], and the \
                 theorems about each contract in [contracts.NAME]. Print every rule as its CID has it, and check \
                 every proof as a wallet does, from the blocks that would be published. They go to .ethotype, where \
-                ethotype check finds them. Show how much of each limit is used, and print the CID of the root. A project \
+                ethotype check finds them. Show how much of each limit is used, and print the CID of the document that says all of this. A project \
                 with a lakefile is built by Lake. Nothing is published. Only compile code you trust.",
         more: "model lists the Lean modules with the definitions that rules can name, library\n\
                those with lemmas for all contracts. Either can be a published CID instead.\n\n  \
@@ -379,69 +374,71 @@ pub static COMMANDS: [Command; 16] = [
     },
     Command {
         name: "publish",
-        summary: "Publish a project, a catalog or notices to IPFS",
+        summary: "Publish a project or a list of published rules to IPFS",
         usage: &[
             "[--expect CID] [--without-code]
-                         [--domain DOMAIN [--first]]",
-            "catalog [FILE] [--domain DOMAIN [--first]]",
-            "notices FILE [--domain DOMAIN [--first]]",
+                         [--domain DOMAIN [--first]] [--on CID]",
+            "catalog [FILE] [--domain DOMAIN [--first]] [--on CID]",
         ],
         about: concat!(
             "With no subcommand, pin all that the last ethotype build has checked: the rules, the model, the \
-             libraries, the proofs, an index of the proofs, the catalog of the rules and a root that names both. \
-             The runtime code of each contract with a proof goes along, so that a reader can check the proof without \
-             an address. --without-code leaves it out for contracts that are not released yet, but the libraries and \
-             proofs can contain it all the same. \
-             The CID of the root goes to stdout, and whoever has it finds the rules and the proofs. Nothing is \
+             libraries, the proofs, and one document that lists them. The runtime code of each contract with a proof \
+             goes along, so that a reader can check the proof without an address. --without-code leaves it out for \
+             contracts that are not released yet, but the libraries and proofs can contain it all the same. \
+             The CID of the document goes to stdout, and whoever has it finds the rules and the proofs. Nothing is \
              compiled. If something has changed since the build or has not passed, nothing is sent. Published data \
              may be publicly retrievable, and nobody can take it back. ",
             domain!(),
-            "To add the proofs to an index with a stable name too, set ETHOTYPE_PUBLISH_INDEX to the name from \
-             ethotype init --index. ",
+            "The rules of the project stand beside those of your other projects. A rule that takes the place of an \
+             earlier one under the same name leaves a note that leads from the old one to the new one. ",
             publisher!()
+        ),
+        more: concat!(
+            "In ethotype.toml, a project can say more for its document:\n",
+            "\n",
+            "  proofs = [\"bafk...\"]        # what others have proved\n",
+            "\n",
+            "  [[replaced]]\n",
+            "  old = \"bafy...\"             # a rule or a model\n",
+            "  by = \"bafy...\"              # a newer one, optional if it is wrong\n",
+            "  kind = \"wrong\"              # or outdated, or withdrawn to take it back\n",
+            "  reason = \"It ignores fees.\"\n",
+            "\n",
+            "  [[places]]                  # which model describes a chain\n",
+            "  chain = \"eip155:1\"\n",
+            "  from = 1767747671           # Unix time\n",
+            "  fork = \"0x07c9462e\"         # its ID from eth_config, optional\n",
+            "  model = \"bafy...\"           # leave it out if nobody has described the fork\n",
+            "\n",
+            "With such a document, a check answers UNKNOWN for a wrong rule, for a wrong\n",
+            "model, and on a chain that no list says the model describes.",
         ),
         args: &[
             DOMAIN,
             FIRST,
-            option("--expect", "CID", "Require the reviewed root that ethotype build has printed"),
+            ON,
+            option("--expect", "CID", "Require the reviewed document that ethotype build has printed"),
             flag("--without-code", "Leave out the runtime code. Libraries and proofs can contain it all the same"),
         ],
         examples: "ethotype build\nethotype publish --domain example.org\nethotype help publish catalog",
         nested: "kind",
-        ..EMPTY
     },
     Command {
         name: "publish catalog",
-        summary: "Pin a catalog of property CIDs",
-        usage: &["[-h] [--domain DOMAIN [--first]] [FILE]"],
+        summary: "Publish a list of rules, proofs or warnings",
+        usage: &["[-h] [--domain DOMAIN [--first]] [--on CID]
+                                 [FILE]"],
         about: concat!(
-            "For a collection of rules that others have published. Read a TOML catalog of existing CIDs, fetch and \
-             check the rules, pin the catalog, the rules and a root on IPFS and print the CID of the root. It needs \
-             no project and no build. The root also names the proofs in indexes, a list in the file. ",
+            "For a collection of what others have published, or for warnings alone. Read a TOML file with rules, \
+             fetch and check them, pin them with one document on IPFS and print its CID. It needs no project and no \
+             build. The file can also have proofs, [[replaced]], [[places]] and indexers, see ethotype help publish. \
+             Its rules and its places are the whole list, so what is no longer in the file is gone. A row of \
+             [[replaced]] stays until you write it with the kind withdrawn. ",
             domain!(),
             publisher!()
         ),
-        args: &[place("FILE", "Catalog TOML (default ethotype.toml)").optional(), DOMAIN, FIRST],
+        args: &[place("FILE", "TOML file (default ethotype.toml)").optional(), DOMAIN, FIRST, ON],
         examples: "ethotype publish catalog choices.toml --domain example.org",
-        ..EMPTY
-    },
-    Command {
-        name: "publish notices",
-        summary: "Pin a list of notices about models",
-        usage: &["[-h] [--domain DOMAIN [--first]] FILE"],
-        about: concat!(
-            "Read a TOML file with one [[notices]] table for each notice, pin the list and a root that names it \
-             on IPFS and print the CID of the root. A notice names a model by its CID, which ethotype show prints as Definitions, a \
-             kind and a reason of one line. The kind wrong says that the model is wrong. The kind covers \
-             says that the model describes the chain with the number chain, only before the Unix time \
-             until, and no chain that no such notice names. A check that reads the list answers UNKNOWN where a notice speaks against the model \
-             of its rule. A notice never makes a PASS or a FAIL. A new list replaces the earlier one, \
-             so keep every notice that still holds. Write notices = [] to withdraw all. ",
-            domain!(),
-            publisher!()
-        ),
-        args: &[place("FILE", "Notices TOML"), DOMAIN, FIRST],
-        examples: "ethotype publish notices notices.toml --domain example.org",
         ..EMPTY
     },
 ];
@@ -838,7 +835,8 @@ mod tests {
             (&["check", "--js"], "unrecognized arguments: --js\n"),
             (&["list", "x", "y"], "unrecognized arguments: y\n"),
             (&["list", "x", "--all"], "not allowed with"),
-            (&["init", "x", "--index"], "not allowed with"),
+            (&["init", "--index"], "unrecognized arguments: --index\n"),
+            (&["publish", "notices"], "invalid choice: 'notices'"),
             (&["show"], "the following arguments are required: PROPERTY\n"),
             (&["check", "a", "b", "--proof"], "argument --proof: expected one argument\n"),
             (&["check", "a", "b", "--json=1"], "argument --json: ignored explicit argument '1'\n"),

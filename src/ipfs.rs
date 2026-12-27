@@ -1,27 +1,17 @@
 //! Read verified blocks via HTTPS. Use a Kubo node only when the user has configured one.
 use crate::{
-    cache, catalog,
-    content::{Codec, cid, hex, valid},
+    cache,
+    content::{Codec, cid, valid},
     document::{self, Document},
     domains,
     error::{Error, Kind, Result},
     gateway, http,
-    index::{Index, Listed, Listing},
-    invalid, json,
+    index::Listing,
+    invalid,
     library::Sources,
-    limits, need,
-    root::{self, Publisher},
-    sys,
+    limits, need, root, sys,
 };
-use ring::rand::{SecureRandom, SystemRandom};
-use std::{
-    collections::VecDeque,
-    mem,
-    os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
-};
+use std::{collections::VecDeque, mem, path::Path, process::Command, time::Duration};
 
 const MAX_INDEXES: usize = 32;
 
@@ -90,16 +80,35 @@ pub fn put(data: &[u8], codec: Codec) -> Result<String> {
 }
 
 fn put_with(data: &[u8], codec: Codec, kubo: Kubo) -> Result<String> {
+    stored(data, codec, &["--pin"], kubo)
+}
+
+fn stored(data: &[u8], codec: Codec, options: &[&str], kubo: Kubo) -> Result<String> {
     need!(data.len() <= limits::BLOCK, "Block exceeds 1 MiB");
     let format = format!("--cid-codec={}", codec.name());
-    let key = text(kubo, &["block", "put", "--pin", &format, "--mhtype=sha2-256"], data, 12)?;
+    let args = [&["block", "put"], options, &[&format, "--mhtype=sha2-256"]].concat();
+    let key = text(kubo, &args, data, 12)?;
     need!(key == cid(data, codec), "Kubo returned an unexpected CID");
     Ok(key)
 }
 
+/// Pin a DAG-CBOR block with everything that it links, also what another node has published. Returns its CID, and why
+/// something is missing if it is. Then only the block itself is pinned: Kubo frees no space any more while one of its
+/// pins has a gap.
+pub fn keep(data: &[u8]) -> Result<(String, Option<Error>)> {
+    keep_with(data, &kubo).map_err(ours)
+}
+
+fn keep_with(data: &[u8], kubo: Kubo) -> Result<(String, Option<Error>)> {
+    let key = stored(data, Codec::Dag, &[], kubo)?;
+    let Err(err) = kubo(&["pin", "add", "--progress=false", &key], b"", 60) else { return Ok((key, None)) };
+    kubo(&["pin", "add", "--recursive=false", &key], b"", 12)?;
+    Ok((key, Some(err)))
+}
+
 /// Read one raw or DAG-CBOR block and check it against its CID.
 pub fn get(key: &str, limit: usize) -> Result<Vec<u8>> {
-    let gateway = |codec, limit| gateway::read(key, Some(codec), limit);
+    let gateway = |codec, limit| gateway::read(key, codec, limit);
     let folder = |codec, limit| gateway::given(key, codec, limit);
     get_with(key, limit, &folder, if use_kubo() { None } else { Some(&gateway) }, &kubo).map_err(ours)
 }
@@ -126,112 +135,13 @@ fn get_with(key: &str, limit: usize, folder: Folder, gateway: Option<Gateway>, k
     Ok(data)
 }
 
-fn is_name(value: &str) -> bool {
-    value
-        .strip_prefix("k51")
-        .is_some_and(|rest| rest.len() == 59 && rest.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
-}
-
-pub fn is_index(value: &str) -> bool {
-    valid(value, Codec::Dag) || is_name(value)
-}
-
-fn snapshot(index: &Index, kubo: Kubo) -> Result<String> {
-    put_with(&index.raw()?, Codec::Dag, kubo)
-}
-
-fn publish(label: &str, root: &str, kubo: Kubo) -> Result {
-    kubo(&["name", "publish", &format!("--key={label}"), "--ttl=1m", &format!("/ipfs/{root}")], b"", 120)?;
-    Ok(())
-}
-
-/// Create a new secondary IPNS name. Never publish under the node identity.
-pub fn init_index() -> Result<String> {
-    require_publisher()?;
-    new_index(&kubo).map_err(ours)
-}
-
-fn new_index(kubo: Kubo) -> Result<String> {
-    let mut random = [0; 16];
-    SystemRandom::new().fill(&mut random).map_err(|_| invalid!("Could not read random numbers"))?;
-    let label = format!("pcc-{}", hex(&random));
-    let name = text(kubo, &["key", "gen", "--type=ed25519", &label], b"", 12)?;
-    need!(is_name(&name), "Unexpected IPNS key identifier");
-    publish(&label, &snapshot(&Index::default(), kubo)?, kubo)?;
-    Ok(name)
-}
-
-fn publisher_label(name: &str, kubo: Kubo) -> Result<String> {
-    need!(is_name(name), "Set ETHOTYPE_PUBLISH_INDEX to the name printed by ethotype init --index");
-    let keys = json::parse(&kubo(&["key", "ls", "--enc=json"], b"", 12)?)?;
-    let created = |label: &&str| {
-        label
-            .strip_prefix("pcc-")
-            .is_some_and(|rest| rest.len() == 32 && rest.bytes().all(|c| matches!(c, b'a'..=b'f' | b'0'..=b'9')))
-    };
-    keys["Keys"]
-        .as_array()
-        .and_then(|keys| {
-            keys.iter().filter(|key| key["Id"] == name).find_map(|key| key["Name"].as_str().filter(created))
-        })
-        .map(String::from)
-        .ok_or_else(|| {
-            invalid!("ETHOTYPE_PUBLISH_INDEX must be a secondary key created by ethotype init --index on this node")
-        })
-}
-
-/// Read the last locally signed version, even after a network timeout.
-fn announced(name: &str, kubo: Kubo) -> Result<Index> {
-    let unrelated = || invalid!("Refusing to overwrite an unrelated IPNS record");
-    let path = text(kubo, &["--offline", "name", "resolve", "--recursive=false", name], b"", 12)?;
-    let root = path.strip_prefix("/ipfs/").filter(|root| valid(root, Codec::Dag)).ok_or_else(unrelated)?;
-    let raw = kubo(&["--offline", "block", "get", root], b"", 12)?;
-    Index::decode(&raw).ok().filter(|_| cid(&raw, Codec::Dag) == root).ok_or_else(unrelated)
-}
-
-/// Add proofs to the index of the user with the name in ETHOTYPE_PUBLISH_INDEX. Returns the name, or None without that
-/// setting.
-pub fn announce(proofs: &[Listed]) -> Result<Option<String>> {
-    let Some(name) = sys::setting("PUBLISH_INDEX") else { return Ok(None) };
-    let state = || Ok(sys::base("XDG_STATE_HOME", ".local/state")?.join("pcc"));
-    announce_with(proofs, &name, &state, &kubo).map_err(ours)?;
-    Ok(Some(name))
-}
-
-fn announce_with(proofs: &[Listed], name: &str, state: &dyn Fn() -> Result<PathBuf>, kubo: Kubo) -> Result<String> {
-    let label = publisher_label(name, kubo)?;
-    // Serialize read/modify/publish across this user's concurrent commands.
-    let _lock = lock(&state()?, name)?;
-    let mut index = announced(name, kubo)?;
-    index.add(proofs)?;
-    let root = snapshot(&index, kubo)?;
-    publish(&label, &root, kubo)?;
-    Ok(root)
-}
-
-/// Held until the file is dropped.
-fn lock(folder: &Path, name: &str) -> Result<std::fs::File> {
-    let path = folder.join(format!("{name}.lock"));
-    let open = || {
-        cache::make(folder)?;
-        // Never follow a link or wait on a pipe.
-        let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        let file = std::fs::File::options().append(true).create(true).custom_flags(flags).open(&path)?;
-        if !file.metadata()?.is_file() {
-            return Err(std::io::Error::other("not an ordinary file"));
-        }
-        file.lock()?;
-        Ok(file)
-    };
-    open().map_err(|err| Error::file(&path, err))
-}
-
 /// The value of ETHOTYPE_INDEXES for a search that asks nobody but the publishers of the rules in use.
 const NONE: &str = "none";
 
-/// Whether a user can name this as a place to look for proofs: a publisher, an indexer, or an index of version 0.3.
+/// Whether a user can name this as a place to look for proofs: a publisher, an indexer, an index of version 0.3, or a
+/// proof itself.
 fn is_source(value: &str) -> bool {
-    root::is_key(value) || is_name(value) || document::is_address(value) || domains::name(value).is_ok()
+    root::is_key(value) || document::is_address(value) || domains::name(value).is_ok()
 }
 
 /// Who a search asks, in this order: the user's choice, then the publishers in use. Without a choice other known
@@ -266,33 +176,22 @@ pub fn indexes(chosen: Option<&str>, sources: &Sources) -> Result<Vec<String>> {
     Ok(found)
 }
 
-/// The index that a name leads to now. A name is one hop.
-fn target(name: &str, kubo: Kubo) -> Result<Option<String>> {
-    let path = text(kubo, &["name", "resolve", "--recursive=false", "--nocache", name], b"", 15)?;
-    Ok(path.strip_prefix("/ipfs/").filter(|root| valid(root, Codec::Dag)).map(String::from))
-}
-
 /// Everything that one source lists. A search looks into it on this machine, so nobody learns which rule and contract it
 /// is about.
 pub fn listing(source: &str) -> Result<Listing> {
     if document::is_address(source) {
         return indexer(source).map_err(ours);
     }
-    let named = !is_name(source) && !root::is_key(source);
-    let source = &if named { domains::resolve(source, false)? } else { source.into() };
+    let source = &if root::is_key(source) { source.into() } else { domains::resolve(source, false)? };
     let codec = if valid(source, Codec::Raw) { Codec::Raw } else { Codec::Dag };
     let raw = if use_kubo() {
-        let key = if is_name(source) { target(source, &kubo).map_err(ours)? } else { Some(source.clone()) };
-        let key = key.ok_or_else(|| ours(invalid!("{source} leads to no index")))?;
-        let folder = |codec, limit| gateway::given(&key, codec, limit);
-        get_with(&key, limits::BLOCK, &folder, None, &|args, data, _| kubo(args, data, 15)).map_err(ours)?
+        let folder = |codec, limit| gateway::given(source, codec, limit);
+        get_with(source, limits::BLOCK, &folder, None, &|args, data, _| kubo(args, data, 15)).map_err(ours)?
     } else {
-        gateway::read(source, (!is_name(source)).then_some(codec), limits::BLOCK)?
+        gateway::read(source, codec, limits::BLOCK)?
     };
     if codec == Codec::Raw {
-        need!(raw.len() <= catalog::LIMIT, "Expected a root of at most {} bytes", catalog::LIMIT);
-        let Publisher::Root(root) = Publisher::decode(source, &raw)? else { return Ok(Listing::default()) };
-        return Ok(Listing { proofs: vec![], more: root.proofs });
+        return Listing::raw(&raw);
     }
     if document::is_one(&raw) {
         return opened(&raw).map(Listing::from);
@@ -425,12 +324,8 @@ pub fn each(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{composition::Claim, content::unhex, index::tests::listed, sys::TempDir};
+    use crate::{composition::Claim, content::hex, index::Listed, sys::TempDir};
     use std::cell::RefCell;
-
-    fn name() -> String {
-        format!("k51{}", "a".repeat(59))
-    }
 
     fn rule() -> String {
         cid(b"rule", Codec::Dag)
@@ -514,27 +409,25 @@ mod tests {
         assert_eq!(kubo.commands(), ["12s block put --pin --cid-codec=dag-cbor --mhtype=sha2-256 < data"]);
         assert_eq!(put(b"data").unwrap_err().text, "Kubo returned an unexpected CID");
         assert_eq!(put(&vec![0; limits::BLOCK + 1]).unwrap_err().text, "Block exceeds 1 MiB");
+        // A document is pinned with all that it links. If something of that is nowhere, the document alone is.
+        let commands = |answers: Vec<Result<Vec<u8>>>| {
+            let kubo = Fake::with(answers);
+            let (found, gap) = keep_with(b"data", &|a, b, c| kubo.answer(a, b, c)).unwrap();
+            assert_eq!(found, key);
+            (gap.map(|err| err.text), kubo.commands())
+        };
+        let put = "12s block put --cid-codec=dag-cbor --mhtype=sha2-256 < data".to_string();
+        let whole = format!("60s pin add --progress=false {key}");
+        let block = || Ok(key.clone().into_bytes());
+        assert_eq!(commands(vec![block(), Ok(vec![])]), (None, vec![put.clone(), whole.clone()]));
+        let alone = format!("12s pin add --recursive=false {key}");
+        assert_eq!(
+            commands(vec![block(), Err(invalid!("timeout")), Ok(vec![])]),
+            (Some("timeout".into()), vec![put, whole, alone])
+        );
         assert!(publisher(false, &|_, _, _| panic!("Kubo was asked")).unwrap_err().text.contains("none is configured"));
         let down = publisher(true, &|_, _, _| Err(invalid!("connection refused"))).unwrap_err().text;
         assert_eq!(down, "The IPFS node in IPFS_PATH does not answer. Start it with ipfs daemon. connection refused");
-    }
-
-    #[test]
-    fn index_names() {
-        assert!(is_index(&name()) && is_index(&rule()));
-        for bad in [
-            "",
-            "self",
-            "/ipns/x",
-            "example.org",
-            &cid(b"proof", Codec::Raw),
-            // A UnixFS directory.
-            "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
-            &name()[1..],
-            &name().replace("aa", "aA"),
-        ] {
-            assert!(!is_index(bad));
-        }
     }
 
     #[test]
@@ -556,7 +449,7 @@ mod tests {
         let many: Vec<_> = (0..40u8).map(|n| cid(&[n], Codec::Dag)).collect();
         assert_eq!(indexes(None, &of(&many, &[])).unwrap(), [&many[..32], std::slice::from_ref(&service)].concat());
         assert_eq!(indexes(Some(&own), &of(&many, &[])).unwrap().len(), 41);
-        for good in ["example.org", "alice.eth", &name(), &cid(b"root", Codec::Raw), &service, "https://a.example:444"]
+        for good in ["example.org", "alice.eth", &rule(), &cid(b"root", Codec::Raw), &service, "https://a.example:444"]
         {
             assert_eq!(indexes(Some(good), &Sources::default()).unwrap(), [good]);
         }
@@ -653,107 +546,5 @@ mod tests {
         // Without a cache there is never one.
         assert_eq!(read(None, Ok(Some(raw(&old)))), Ok(old));
         assert_eq!((read(None, down()), last()), (Err("timed out".into()), None));
-    }
-
-    #[test]
-    fn a_name_is_one_hop() {
-        let run = |answer: &str| {
-            let kubo = Fake::new(&[answer]);
-            let found = target(&name(), &|a, b, c| kubo.answer(a, b, c)).unwrap();
-            assert_eq!(kubo.commands(), [format!("15s name resolve --recursive=false --nocache {}", name())]);
-            found
-        };
-        assert_eq!(run(&format!("/ipfs/{}\n", rule())), Some(rule()));
-        for bad in [
-            format!("/ipns/{}", name()),
-            format!("/ipfs/{}/sub", rule()),
-            format!("/ipfs/{}", cid(b"proof", Codec::Raw)),
-            format!("/ipfs/{}?x", rule()),
-        ] {
-            assert_eq!(run(&bad), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn announcements() {
-        let folder = TempDir::new().unwrap();
-        let (old, new) = (listed(1, 1), listed(1, 2));
-        let label = format!("pcc-{}", "0f".repeat(16));
-        let keys = format!(r#"{{"Keys":[{{"Name":"self","Id":"k51other"}},{{"Name":"{label}","Id":"{}"}}]}}"#, name());
-        let run = |name: String, answers: &[&[u8]]| {
-            let kubo = Fake::with(answers.iter().map(|answer| Ok(answer.to_vec())).collect());
-            let state = || Ok(folder.path().join("state/pcc"));
-            let result = announce_with(std::slice::from_ref(&new), &name, &state, &|a, b, c| kubo.answer(a, b, c));
-            (result.map_err(|err| err.text), kubo.commands())
-        };
-        let (index, both) = (Index::new(std::slice::from_ref(&old)).unwrap(), Index::new(&[old, new.clone()]).unwrap());
-        let (index, data) = (index.raw().unwrap(), both.raw().unwrap());
-        let (before, after) = (cid(&index, Codec::Dag), cid(&data, Codec::Dag));
-        let path = format!("/ipfs/{before}");
-        let (result, commands) = run(name(), &[keys.as_bytes(), path.as_bytes(), &index, after.as_bytes(), b""]);
-        assert_eq!(result, Ok(after.clone()));
-        assert_eq!(
-            commands,
-            [
-                "12s key ls --enc=json".to_string(),
-                format!("12s --offline name resolve --recursive=false {}", name()),
-                format!("12s --offline block get {before}"),
-                format!(
-                    "12s block put --pin --cid-codec=dag-cbor --mhtype=sha2-256 < {}",
-                    String::from_utf8_lossy(&data)
-                ),
-                format!("120s name publish --key={label} --ttl=1m /ipfs/{after}"),
-            ]
-        );
-        assert!(folder.path().join(format!("state/pcc/{}.lock", name())).is_file());
-        // Never publish under the node identity, another key, or over a record of something else.
-        assert!(run("self".into(), &[]).0.unwrap_err().contains("printed by ethotype init --index"));
-        for other in
-            [keys.replace("pcc-", "own-"), keys.replace(&label, "self"), keys.replace("k51a", "k51b"), "{}".into()]
-        {
-            assert!(run(name(), &[other.as_bytes()]).0.unwrap_err().contains("must be a secondary key"));
-        }
-        // An index that is not the one of the record, and a block that is none.
-        for bad in [&data[..], b"{}", b"", b"\xa1\x66format\x6cpcc-index-v1"] {
-            assert!(run(name(), &[keys.as_bytes(), path.as_bytes(), bad]).0.unwrap_err().contains("unrelated IPNS"));
-        }
-        let other = format!("/ipfs/{}", cid(b"\xa0", Codec::Dag));
-        assert!(run(name(), &[keys.as_bytes(), other.as_bytes(), b"\xa0"]).0.unwrap_err().contains("unrelated IPNS"));
-        let raw = format!("/ipfs/{}", new.proof);
-        assert!(run(name(), &[keys.as_bytes(), raw.as_bytes()]).0.unwrap_err().contains("unrelated IPNS"));
-        // A full index stays as it is.
-        let full: Vec<_> = (0..limits::ENTRIES as u32).map(|contract| listed(2, contract)).collect();
-        let full = Index::new(&full).unwrap().raw().unwrap();
-        let path = format!("/ipfs/{}", cid(&full, Codec::Dag));
-        let (result, commands) = run(name(), &[keys.as_bytes(), path.as_bytes(), &full]);
-        assert!(result.unwrap_err().starts_with("The index has too many proofs"));
-        assert_eq!(commands.len(), 3);
-    }
-
-    #[test]
-    fn concurrent_announcements_wait() {
-        let folder = TempDir::new().unwrap();
-        assert!(Command::new("mkfifo").arg(folder.path().join("pipe.lock")).status().unwrap().success());
-        assert!(lock(folder.path(), "pipe").is_err());
-        let held = lock(folder.path(), "k51").unwrap();
-        let path = folder.path().join("k51.lock");
-        let other = std::fs::File::open(&path).unwrap();
-        assert!(other.try_lock().is_err());
-        drop(held);
-        assert!(other.try_lock().is_ok());
-    }
-
-    #[test]
-    fn new_names() {
-        let empty = cid(&Index::default().raw().unwrap(), Codec::Dag);
-        let kubo = Fake::new(&[&name(), &empty, ""]);
-        assert_eq!(new_index(&|a, b, c| kubo.answer(a, b, c)).unwrap(), name());
-        let commands = kubo.commands();
-        let label = commands[0].strip_prefix("12s key gen --type=ed25519 pcc-").unwrap();
-        assert!(label.len() == 32 && unhex(label.as_bytes()).is_some());
-        assert!(commands[1].starts_with("12s block put --pin --cid-codec=dag-cbor --mhtype=sha2-256 < "));
-        assert_eq!(commands[2], format!("120s name publish --key=pcc-{label} --ttl=1m /ipfs/{empty}"));
-        let kubo = Fake::new(&["QmNode"]);
-        assert!(new_index(&|a, b, c| kubo.answer(a, b, c)).is_err());
     }
 }

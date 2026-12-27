@@ -1,5 +1,5 @@
 //! The note about the last build, `.ethotype/build.json`.
-use crate::{composition::Claim, index::Listed, json};
+use crate::{composition::Claim, json};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,10 +24,8 @@ pub struct Proved {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Note {
-    /// The CID of the root with these rules and this index.
-    pub root: String,
-    /// The index of these proofs.
-    pub index: Option<String>,
+    /// The CID of the document with these rules and proofs.
+    pub document: String,
     /// The CIDs of the model and the library that ethotype.toml names.
     pub model: Option<String>,
     pub library: Option<String>,
@@ -79,9 +77,9 @@ impl Proved {
 
 impl Note {
     pub fn json(&self) -> String {
-        let Self { root, index, model, library, names, passed, proofs, rules, sources, contracts, roots } = self;
+        let Self { document, model, library, names, passed, proofs, rules, sources, contracts, roots } = self;
         let proofs: Vec<Value> = proofs.iter().map(Proved::json).collect();
-        json::canonical(&json!({"root": root, "index": index, "model": model, "library": library,
+        json::canonical(&json!({"document": document, "model": model, "library": library,
             "names": names, "passed": passed, "proofs": proofs, "properties": rules, "sources": sources,
             "contracts": contracts, "roots": roots}))
     }
@@ -92,8 +90,7 @@ impl Note {
             value[name].as_object()?.iter().map(|(label, key)| Some((label.clone(), word(key)?))).collect()
         };
         Some(Self {
-            root: word(&value["root"])?,
-            index: maybe(&value["index"])?,
+            document: word(&value["document"])?,
             model: maybe(&value["model"])?,
             library: maybe(&value["library"])?,
             names: words("names")?,
@@ -111,8 +108,8 @@ impl Note {
     }
 }
 
-/// What an index says about these proofs. It has one for each rule and contract.
-pub fn listed(proofs: &[Proved]) -> Vec<Listed> {
+/// The proofs that a document lists: one for each rule and contract.
+pub fn listed(proofs: &[Proved]) -> Vec<&Proved> {
     let mut found: BTreeMap<(&str, &str), &Proved> = BTreeMap::new();
     for proof in proofs {
         let chosen = found.entry((&proof.property, &proof.digest)).or_insert(proof);
@@ -121,12 +118,7 @@ pub fn listed(proofs: &[Proved]) -> Vec<Listed> {
             *chosen = proof;
         }
     }
-    let listed = |proof: &Proved| Listed {
-        property: proof.property.clone(),
-        digest: proof.digest.clone(),
-        proof: proof.proof.clone(),
-    };
-    found.into_values().map(listed).collect()
+    found.into_values().collect()
 }
 
 #[cfg(test)]
@@ -150,7 +142,7 @@ mod tests {
     #[test]
     fn a_note_is_read_as_it_was_written() {
         let note = Note {
-            root: "r".into(),
+            document: "d".into(),
             library: Some("l".into()),
             names: [("x".into(), "names".into())].into(),
             passed: ["a".into(), "b".into()].into(),
@@ -173,7 +165,7 @@ mod tests {
         let (all, other) = (proved("b", Claim::Iff, "all"), proved("c", Claim::Pass, "other"));
         let keys = |proofs: &[&Proved]| -> Vec<String> {
             let proofs: Vec<Proved> = proofs.iter().map(|proof| (*proof).clone()).collect();
-            listed(&proofs).into_iter().map(|proof| proof.proof).collect()
+            listed(&proofs).into_iter().map(|proof| proof.proof.clone()).collect()
         };
         assert_eq!(keys(&[&some]), ["some"]);
         assert_eq!(keys(&[&some, &all, &other]), ["all"]);

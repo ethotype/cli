@@ -32,6 +32,7 @@ pub mod notices;
 pub mod pending;
 pub mod project;
 pub mod property_dag;
+pub mod publication;
 pub mod resolver;
 pub mod root;
 pub mod shared;

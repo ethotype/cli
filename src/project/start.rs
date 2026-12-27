@@ -398,14 +398,14 @@ mod tests {
         assert_eq!(sheet.text, first);
 
         let mut sheet = Sheet {
-            text: "# mine\nindexes = []\n\n[properties] # my rules\n# last\n\n[contracts.b]\n# proofs [of mine]\n\
+            text: "# mine\nindexers = []\n\n[properties] # my rules\n# last\n\n[contracts.b]\n# proofs [of mine]\n\
                    proofs = [ # why\n  \"B.lean\"]\ncode = \"b.hex\""
                 .into(),
         };
         sheet.rule("quiet", "bafyx", None, None).unwrap();
         assert!(sheet.text.contains("[properties] # my rules\n# last\nquiet = \"bafyx\"\n\n[contracts.b]\n"));
         sheet.model("bafym").unwrap();
-        assert!(sheet.text.starts_with("model = \"bafym\"\n# mine\nindexes = []\n"));
+        assert!(sheet.text.starts_with("model = \"bafym\"\n# mine\nindexers = []\n"));
         // An entry in front of a comment is safe only on the line of the bracket.
         sheet.proof("b", "New.lean").unwrap();
         assert!(sheet.text.contains("proofs = [\"New.lean\",  # why\n  \"B.lean\"]"), "{}", sheet.text);
@@ -474,8 +474,8 @@ mod tests {
         assert_eq!(both("# mine\n\n [properties]\n"), format!("{lines}\n# mine\n\n [properties]\n"));
         assert_eq!(both("\n[properties]\n"), format!("{lines}\n[properties]\n"));
         assert_eq!(
-            both("# mine\nindexes = []\n[properties]\n"),
-            format!("{lines}# mine\nindexes = []\n[properties]\n")
+            both("# mine\nindexers = []\n[properties]\n"),
+            format!("{lines}# mine\nindexers = []\n[properties]\n")
         );
         let below = |text: &str| {
             let mut sheet = Sheet { text: text.into() };

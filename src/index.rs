@@ -2,11 +2,10 @@
 //! and nobody has to trust it, because Lean checks every proof.
 use crate::{
     content::{Codec, link_target, valid},
-    display,
     document::{self, Document, Page, Proof},
     error::Result,
     identity::link,
-    invalid, limits, need,
+    invalid, limits, need, root,
 };
 use std::collections::BTreeMap;
 
@@ -40,6 +39,14 @@ impl Listing {
         }
     }
 
+    /// Read a raw block: a proof, which stands for itself, or a root of version 0.3.
+    pub fn raw(raw: &[u8]) -> Result<Self> {
+        if let Ok(proof) = Proof::of(raw) {
+            return Ok(Self { proofs: listed(vec![proof]), more: vec![] });
+        }
+        Ok(Self { proofs: vec![], more: root::decode(raw)?.proofs })
+    }
+
     /// The proofs about this rule and this contract.
     pub fn about(&self, property: &str, digest: &str) -> Vec<String> {
         let fits = |listed: &&Listed| listed.property == property && listed.digest == digest;
@@ -68,26 +75,6 @@ pub(crate) fn is_digest(text: &str) -> bool {
 }
 
 impl Index {
-    pub fn new(proofs: &[Listed]) -> Result<Self> {
-        let mut index = Self::default();
-        index.add(proofs)?;
-        Ok(index)
-    }
-
-    /// A new proof takes the place of an earlier one about the same rule and contract.
-    pub fn add(&mut self, proofs: &[Listed]) -> Result {
-        for Listed { property, digest, proof } in proofs {
-            need!(valid(property, Codec::Dag) && is_digest(digest), "Expected a rule and the SHA-256 of a contract");
-            need!(valid(proof, Codec::Raw), "Invalid proof CID");
-            self.0.entry(property.clone()).or_default().insert(digest.clone(), proof.clone());
-        }
-        Ok(())
-    }
-
-    pub fn proof(&self, property: &str, digest: &str) -> Option<&String> {
-        self.0.get(property)?.get(digest)
-    }
-
     pub fn proofs(&self) -> impl Iterator<Item = Listed> + '_ {
         self.0.iter().flat_map(|(property, proofs)| {
             proofs.iter().map(|(digest, proof)| Listed {
@@ -112,27 +99,6 @@ impl Index {
         out
     }
 
-    /// The block of this index.
-    pub fn raw(&self) -> Result<Vec<u8>> {
-        let count = self.proofs().count();
-        let advice = "Put some of these proofs into another index";
-        need!(
-            count <= limits::ENTRIES,
-            "The index has too many proofs. {}. {advice}",
-            display::above(count as u64, limits::ENTRIES as u64, "proofs")
-        );
-        let raw = self.encoded();
-        // Each rule takes space beside its proofs. So an index of many rules is full before it has that many proofs.
-        need!(
-            raw.len() <= limits::BLOCK,
-            "The index is too large for one block, with {} proofs for {} rules. {}. {advice}",
-            display::figure(count as u64),
-            display::figure(self.0.len() as u64),
-            display::above(raw.len() as u64, limits::BLOCK as u64, "bytes")
-        );
-        Ok(raw)
-    }
-
     /// Read a block. It has the one encoding of what it says.
     pub fn decode(raw: &[u8]) -> Result<Self> {
         let index = Reader(raw).index().filter(|index| index.encoded() == raw);
@@ -148,7 +114,7 @@ fn head(count: usize, out: &mut Vec<u8>) {
         ..24 => out.push(0xa0 + count as u8),
         24..256 => out.extend([0xb8, count as u8]),
         256..65536 => out.extend([0xb9, (count >> 8) as u8, count as u8]),
-        // No block has room for so many, and `raw` says that.
+        // No block has room for so many.
         _ => out.extend([&[0xba][..], &(count as u32).to_be_bytes()].concat()),
     }
 }
@@ -214,9 +180,22 @@ pub mod tests {
         Listed { property: rule(name), digest, proof: cid(format!("{name} {contract}").as_bytes(), Codec::Raw) }
     }
 
+    /// The block that version 0.3 wrote for these proofs.
+    pub fn raw(proofs: &[Listed]) -> Vec<u8> {
+        index(proofs).encoded()
+    }
+
+    fn index(proofs: &[Listed]) -> Index {
+        let mut index = Index::default();
+        for Listed { property, digest, proof } in proofs {
+            index.0.entry(property.clone()).or_default().insert(digest.clone(), proof.clone());
+        }
+        index
+    }
+
     fn many(rules: u32, contracts: u32) -> Index {
         let pairs = (0..rules).flat_map(|name| (0..contracts).map(move |contract| listed(name, contract)));
-        Index::new(&pairs.collect::<Vec<_>>()).unwrap()
+        index(&pairs.collect::<Vec<_>>())
     }
 
     #[test]
@@ -231,10 +210,10 @@ pub mod tests {
         let page = Page { proofs: whole.proofs.clone(), ..Page::default() };
         let older = vec![cid(b"page", Codec::Dag)];
         let document = Document { older: older.clone(), ..whole.clone() };
-        let index = Index::new(&expected(&[]).proofs).unwrap();
+        let old = raw(&expected(&[]).proofs);
         assert_eq!(Listing::decode(&document.raw().unwrap()).unwrap(), expected(&older));
         assert_eq!(Listing::decode(&page.raw().unwrap()).unwrap(), expected(&[]));
-        let old = Listing::decode(&index.raw().unwrap()).unwrap();
+        let old = Listing::decode(&old).unwrap();
         for listing in [&old, &expected(&[])] {
             let found = listing.about(&first.rule, &first.contract);
             assert!(found.contains(&first.proof), "{found:?}");
@@ -251,60 +230,21 @@ pub mod tests {
     #[test]
     fn an_index_is_read_as_it_was_written() {
         for (rules, contracts) in
-            [(0, 0), (1, 1), (1, 23), (1, 24), (1, 255), (1, 256), (23, 2), (24, 2), (255, 3), (256, 3), (2, 4096)]
+            [(0, 0), (1, 1), (1, 23), (1, 24), (1, 255), (1, 256), (23, 2), (24, 2), (255, 3), (256, 3), (1, 8192)]
         {
             let index = many(rules, contracts);
-            let read = Index::decode(&index.raw().unwrap()).unwrap();
+            let read = Index::decode(&index.encoded()).unwrap();
             assert_eq!(read, index, "{rules} {contracts}");
             assert_eq!(read.proofs().count() as u32, rules * contracts);
         }
-        let index = many(3, 3);
-        let one = listed(1, 2);
-        assert_eq!(index.proof(&one.property, &one.digest), Some(&one.proof));
-        assert_eq!(index.proof(&rule(3), &one.digest), None);
-        assert_eq!(index.proof(&one.property, &listed(0, 3).digest), None);
-        // There is one proof for each rule and contract, and the last one counts.
-        let mut changed = index.clone();
-        changed.add(&[Listed { proof: cid(b"new", Codec::Raw), ..one.clone() }]).unwrap();
-        assert_eq!(changed.proof(&one.property, &one.digest), Some(&cid(b"new", Codec::Raw)));
-        assert_eq!(changed.proofs().count(), 9);
-        for bad in [
-            Listed { property: one.proof.clone(), ..one.clone() },
-            Listed { proof: one.property.clone(), ..one.clone() },
-            Listed { digest: one.digest.to_uppercase(), ..one.clone() },
-            Listed { digest: one.digest[2..].into(), ..one },
-        ] {
-            assert!(Index::new(&[bad]).is_err());
-        }
-    }
-
-    #[test]
-    fn a_full_index() {
-        // One rule has room for all the proofs that an index can have.
-        let most = limits::ENTRIES as u32;
-        let raw = many(1, most).raw().unwrap();
-        assert!(raw.len() <= limits::BLOCK && Index::decode(&raw).is_ok());
-        let over = many(1, most + 1);
-        assert_eq!(
-            over.raw().unwrap_err().text,
-            "The index has too many proofs. It has 8,193 proofs and the limit is 8,192, so it is 1 above. Put some of \
-             these proofs into another index"
-        );
-        assert_eq!(Index::decode(&over.encoded()).unwrap_err().text, "An index has at most 8192 proofs");
-        // With a rule for each proof the block is full before that.
-        let fits = many(6204, 1).raw().unwrap();
-        assert!(fits.len() <= limits::BLOCK && Index::decode(&fits).is_ok());
-        assert_eq!(
-            many(6205, 1).raw().unwrap_err().text,
-            "The index is too large for one block, with 6,205 proofs for 6,205 rules. It has 1,048,676 bytes and the \
-             limit is 1,048,576, so it is 100 above. Put some of these proofs into another index"
-        );
+        let over = many(1, limits::ENTRIES as u32 + 1).encoded();
+        assert_eq!(Index::decode(&over).unwrap_err().text, "An index has at most 8192 proofs");
     }
 
     #[test]
     fn there_is_one_encoding() {
-        let index = Index::new(&[listed(0, 0), listed(1, 0), listed(1, 1)]).unwrap();
-        let good = index.raw().unwrap();
+        let index = index(&[listed(0, 0), listed(1, 0), listed(1, 1)]);
+        let good = index.encoded();
         assert_eq!(Index::decode(&good).unwrap(), index);
         for cut in 0..good.len() {
             assert!(Index::decode(&good[..cut]).is_err());

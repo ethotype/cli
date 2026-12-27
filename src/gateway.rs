@@ -57,22 +57,14 @@ pub(crate) fn origins(setting: &str) -> Result<Vec<String>> {
     Ok(hosts)
 }
 
-fn fetch(host: &str, key: &str, codec: Option<Codec>, limit: usize) -> Result<Vec<u8>> {
-    let folder = if codec.is_none() { "ipns" } else { "ipfs" };
+fn fetch(host: &str, key: &str, codec: Codec, limit: usize) -> Result<Vec<u8>> {
     let headers = [("Accept", "application/vnd.ipld.raw"), ("Accept-Encoding", "identity")];
-    let (data, root) =
-        http::get(&format!("https://{host}/{folder}/{key}?format=raw"), &headers, "X-Ipfs-Roots", limit)?;
-    verified(data, &root, key, codec)
+    let (data, _) = http::get(&format!("https://{host}/ipfs/{key}?format=raw"), &headers, "X-Ipfs-Roots", limit)?;
+    verified(data, key, codec)
 }
 
-/// A name supplies only an untrusted index hint. Never use a response header to replace an expected CID,
-/// including for the proof itself.
-fn verified(data: Vec<u8>, root: &str, key: &str, codec: Option<Codec>) -> Result<Vec<u8>> {
-    // A name stands for an index, and that is a DAG-CBOR block.
-    let expected = if codec.is_some() { key } else { root };
-    let codec = codec.unwrap_or(Codec::Dag);
-    need!(valid(expected, codec), "missing index CID");
-    need!(cid(&data, codec) == expected, "CID mismatch");
+fn verified(data: Vec<u8>, key: &str, codec: Codec) -> Result<Vec<u8>> {
+    need!(cid(&data, codec) == key, "CID mismatch");
     Ok(data)
 }
 
@@ -227,33 +219,27 @@ fn together(hosts: &[String], also: &[String]) -> Vec<String> {
     hosts.iter().chain(also.iter().filter(|host| !hosts.contains(host))).cloned().collect()
 }
 
-/// Read one verified block. Without a codec, key is an IPNS name of an index. A block comes from the folder of
-/// ETHOTYPE_BLOCKS if it is there, and from nowhere else then.
-pub fn read(key: &str, codec: Option<Codec>, limit: usize) -> Result<Vec<u8>> {
+/// Read one verified block. It comes from a document that this command has read or from the folder of ETHOTYPE_BLOCKS if
+/// one of them has it, and else from the gateways.
+pub fn read(key: &str, codec: Codec, limit: usize) -> Result<Vec<u8>> {
     let hosts = origins(&sys::setting("GATEWAYS").unwrap_or_else(|| DEFAULT.into()))?;
-    if let Some(codec) = codec
-        && let Some(data) = given(key, codec, limit)?
-    {
+    if let Some(data) = given(key, codec, limit)? {
         return Ok(data);
     }
-    // A name is in no folder.
-    let given = codec.and_then(|_| sys::setting("BLOCKS"));
-    let lacking = || lacking(given.as_deref().map(Path::new), key, limit);
+    let folder = sys::setting("BLOCKS");
+    let lacking = || lacking(folder.as_deref().map(Path::new), key, limit);
     let ask = || {
         need!(!hosts.is_empty(), "{}", unasked(key, &lacking()));
         let wanted = key.to_string();
-        // A name is no block, so only a gateway knows where it leads.
-        let hosts = if codec.is_some() { together(&hosts, &locked(&ALSO)) } else { hosts.clone() };
+        let hosts = together(&hosts, &locked(&ALSO));
         race(&hosts, key, HEAD_START, Arc::new(move |host| fetch(host, &wanted, codec, limit)), &over_limit)
             .map_err(|err| Error::new(err.kind, format!("{err} {}", lacking()).trim_end().to_string()))
     };
-    match codec {
-        Some(codec) if sys::setting("NO_CACHE").as_deref() != Some("1") => {
-            let load = || cache::load_block(key, limit);
-            cached(&MEMORY, key, codec, limit, load, |data| cache::save_block(key, data), ask)
-        }
-        _ => ask(),
+    if sys::setting("NO_CACHE").as_deref() == Some("1") {
+        return ask();
     }
+    let load = || cache::load_block(key, limit);
+    cached(&MEMORY, key, codec, limit, load, |data| cache::save_block(key, data), ask)
 }
 
 /// Look on the disk, then in memory, then ask. The bytes on the disk are checked before every use.
@@ -305,7 +291,7 @@ mod tests {
         let wanted = key.clone();
         let ask = move |host: &str| {
             asked.send(host.to_string()).unwrap();
-            verified(fetch(host)?, "", &wanted, Some(Codec::Raw))
+            verified(fetch(host)?, &wanted, Codec::Raw)
         };
         let notices = Cell::new(0);
         let result =
@@ -501,21 +487,5 @@ mod tests {
         }
         assert_eq!(memory.lock().unwrap().0.len(), REMEMBERED);
         assert_eq!(read(None, 9, None), (false, true, false));
-    }
-
-    #[test]
-    fn a_mutable_name_is_only_a_hint() {
-        assert_eq!(verified(BLOCK.to_vec(), &cid(BLOCK, Codec::Dag), "k51", None).unwrap(), BLOCK);
-        for (root, reason) in [
-            ("", "missing index CID"),
-            (&cid(BLOCK, Codec::Raw), "missing index CID"),
-            (&[cid(BLOCK, Codec::Dag), cid(BLOCK, Codec::Dag)].join(", "), "missing index CID"),
-            (&cid(b"other", Codec::Dag), "CID mismatch"),
-        ] {
-            assert_eq!(verified(BLOCK.to_vec(), root, "k51", None).unwrap_err().text, reason);
-        }
-        // The header never replaces an expected CID.
-        let key = cid(b"other", Codec::Raw);
-        assert!(verified(BLOCK.to_vec(), &cid(BLOCK, Codec::Raw), &key, Some(Codec::Raw)).is_err());
     }
 }

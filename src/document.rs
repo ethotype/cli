@@ -26,7 +26,7 @@ pub const FORMAT: &str = "pcc-root-v2";
 /// The format of a page, which has the older proofs of a document.
 pub const PAGE: &str = "pcc-page-v1";
 /// Proofs in one list for the same rule and contract. Whoever checks tries one after the other.
-const TRIES: usize = 4;
+pub const TRIES: usize = 4;
 const PAGES: usize = 16;
 const INDEXERS: usize = 8;
 /// Bytes of the address of an indexer.
@@ -34,9 +34,9 @@ const ADDRESS: usize = 255;
 /// A document with more bytes than this gives away its blocks and then its proofs, because every check reads all of it.
 const FULL: usize = 262_144;
 /// The kind of a replacement that lets a verdict stand.
-const OUTDATED: &str = "outdated";
+pub const OUTDATED: &str = "outdated";
 /// A chain whose forks are named as EIP-2124 does it.
-const ETHEREUM: &str = "eip155:";
+pub const ETHEREUM: &str = "eip155:";
 
 /// The entries that this version does not know. A reader ignores them. Whoever publishes a new document for the same name
 /// keeps them.
@@ -157,7 +157,7 @@ fn to_list(values: impl IntoIterator<Item = Value>) -> Option<Value> {
 }
 
 /// The entries of a map while it is read. Each known one is taken out, so the others are left at the end.
-struct Entries(Others);
+pub(crate) struct Entries(Others);
 
 impl Entries {
     fn new(value: Value) -> Result<Self> {
@@ -207,7 +207,7 @@ fn map<const N: usize>(known: [(&str, Option<Value>); N], others: &Others) -> Re
 }
 
 /// A row of a list that is in order.
-trait Row: Sized {
+pub(crate) trait Row: Sized {
     /// The key of the list in a document.
     const LIST: &'static str;
     fn read(entries: Entries) -> Result<Self>;
@@ -435,7 +435,7 @@ impl Row for Place {
     }
 }
 
-fn check_places(places: &[Place]) -> Result {
+pub fn check_places(places: &[Place]) -> Result {
     check_rows(places)?;
     for (at, pair) in places.windows(2).enumerate() {
         need!(
@@ -753,6 +753,26 @@ impl Proof {
     /// Whether the row says that the proof is about this rule and the contract with this SHA-256.
     pub fn is_about(&self, rule: &str, contract: &str) -> bool {
         self.rule == rule && self.contract == contract
+    }
+
+    /// The row of the proof in this block, with what its first line says.
+    pub fn of(block: &[u8]) -> Result<Self> {
+        let key = cid(block, Codec::Raw);
+        let about = composition::about(&composition::unpack(block)?);
+        let about = about.ok_or_else(|| invalid!("The block {key} is no proof"))?;
+        let claim =
+            about.claim.ok_or_else(|| invalid!("The proof {key} makes a claim that this version does not know"));
+        let row = Self {
+            rule: about.rule,
+            contract: about.digest,
+            claim: claim?,
+            proof: key,
+            library: about.library,
+            code: None,
+            others: Others::new(),
+        };
+        row.check()?;
+        Ok(row)
     }
 
     /// Compare the copies with the first line of the proof itself. A false copy ends this row and no other one.

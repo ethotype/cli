@@ -64,7 +64,7 @@ mod tests {
     use crate::{
         composition::{Claim, Header},
         content::{Codec, hex, sha256},
-        index::Index,
+        index::tests::raw,
         library as seen,
         models::{Text, deflate},
         world::fake::Fake,
@@ -88,8 +88,7 @@ mod tests {
 
     /// A catalog that was read names these indexes.
     fn name(world: &Fake, indexes: &[&[Listed]]) {
-        let indexes: Vec<_> =
-            indexes.iter().map(|proofs| world.block(&Index::new(proofs).unwrap().raw().unwrap(), Codec::Dag)).collect();
+        let indexes: Vec<_> = indexes.iter().map(|proofs| world.block(&raw(proofs), Codec::Dag)).collect();
         seen::start(None);
         seen::saw("example.org", None, &indexes);
     }
