@@ -286,10 +286,10 @@ a3646c65616e66342e33372e316570617274738068656e636f64696e67727063632d6e646a736f6e
 
 ### The parts
 
-The parts are one text that is cut at line ends. Each part is compressed by itself. All parts together unpack to at most 100,663,296 bytes. The text alone says where it is cut:
+The parts are one text that is cut at line ends. Each part is compressed by itself. All parts together unpack to at most 67,108,864 bytes, and those of a library that rests on another library to at most 16,777,216. The text alone says where it is cut:
 
 - A part takes whole lines, as long as they have at most 1,048,576 bytes together. A longer line is a part of its own.
-- If that gives more than 16 parts, a part takes up to twice as much, then three times, and so on up to six times. The first of these steps that gives 16 parts or fewer counts.
+- If that gives more than 16 parts, a part takes up to twice as much, then three times, and so on up to five times. The first of these steps that gives 16 parts or fewer counts.
 
 A checker unpacks the parts, cuts the text itself and refuses other cuts. The order of the parts is the order of the text.
 
@@ -687,12 +687,13 @@ These are all limits, for the program and for its checker in Lean. They are in o
 | `block` | 1,048,576 | Bytes of a block |
 | `parts` | 16 | Parts of a model or a library |
 | `cut` | 1,048,576 | Bytes of text in a part, before it is compressed |
-| `cuts` | 6 | How many times that a part can take, if a text would have too many parts |
-| `text` | 100,663,296 | Bytes of the text of a model or a library |
+| `cuts` | 5 | How many times that a part can take, if a text would have too many parts |
+| `text` | 67,108,864 | Bytes of the text of a model, or of the library on it |
+| `upperText` | 16,777,216 | Bytes of the text of a library that rests on another library |
 | `libraries` | 4 | Libraries in one check, each on the one before |
 | `entries` | 8,192 | Entries of an index |
 | `ruleBytes` | 262,144 | Bytes of the table of a rule |
-| `ruleRows` | 16,384 | Rows of a rule |
+| `ruleRows` | 2,048 | Rows of a rule |
 | `proofBytes` | 1,048,576 | Bytes of the table of a proof |
 | `proofRows` | 65,536 | Rows of a proof |
 | `rowBytes` | 1,300 | Bytes of a row |
@@ -709,10 +710,11 @@ These are all limits, for the program and for its checker in Lean. They are in o
 | `rows` | 100 | Rows of values in one check |
 | `steps` | 5,000,000 | Steps of the kernel for each rule, statement, evaluator, proof and use of premises |
 | `rowSteps` | 50,000 | Steps for each of the two questions about a row of values |
-| `modelSteps` | 20,000,000 | Steps for a model |
-| `librarySteps` | 120,000,000 | Steps for a library |
+| `modelSteps` | 5,000,000 | Steps for a model |
+| `librarySteps` | 25,000,000 | Steps for the library on a model |
+| `upperSteps` | 10,000,000 | Steps for a library that rests on another library |
 | `depth` | 8,192 | How deep the kernel goes into a term |
-| `seconds` | 120 | Processor time of a check without a library |
+| `seconds` | 60 | Processor time of a check without a library |
 | `memory` | 4,096 | Megabytes of a check without a library |
 | `librarySeconds` | 150 | Processor time of a check with libraries |
 | `libraryMemory` | 8,192 | Megabytes of a check with libraries |

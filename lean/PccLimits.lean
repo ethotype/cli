@@ -8,11 +8,14 @@ def block := 1048576
 /-- Parts of a model or a library. -/
 def parts := 16
 /-- Text that one part takes before it is compressed. If a text then has too many parts, a part takes twice as
-    much, and so on up to `cuts` times. -/
+    much, and so on up to `cuts` times. That is once more than the longest text would need if its lines filled every
+    part, because a part ends with a whole line. -/
 def cut := 1048576
-def cuts := 6
+def cuts := 5
 /-- Text of a model or a library, all parts together. -/
-def text := 100663296
+def text := 67108864
+/-- The same for a library that rests on another one, such as the one for a single contract. -/
+def upperText := 16777216
 /-- Libraries of a proof, one resting on the other. -/
 def libraries := 4
 /-- Entries of an index. -/
@@ -20,7 +23,7 @@ def entries := 8192
 
 /- Tables -/
 def ruleBytes := 262144
-def ruleRows := 16384
+def ruleRows := 2048
 def proofBytes := 1048576
 def proofRows := 65536
 def rowBytes := 1300
@@ -49,18 +52,21 @@ def nodes := 32
 def rows := 100
 
 /- What the kernel may spend: steps for each rule, statement and proof, for a model and for one library, and the depth
-   of a term. A row of values has few, because all rows share the time of one check. -/
+   of a term. A row of values has few, because all rows share the time of one check. A library that rests on another
+   one has fewer than the one on the model: that one has the lemmas for all contracts, and the one above it what a
+   single contract needs. The largest so far are a model of the EVM with 2,095,040 steps, its library with
+   19,113,280, and the library for one contract with 1,525,376. -/
 def steps := 5000000
 def rowSteps := 50000
-def modelSteps := 20000000
-def librarySteps := 120000000
+def modelSteps := 5000000
+def librarySteps := 25000000
+def upperSteps := 10000000
 def depth := 8192
 
 /- What the process of a check may use: seconds of processor time and megabytes, without and with libraries. The
-   largest proof so far, about a wallet contract on a model of the EVM, needs 38,621,304 steps for its library,
-   48 seconds and 2.7 GB. The seconds on the clock are the same for every check, because a busy machine would
-   otherwise turn a proof into UNKNOWN. -/
-def seconds := 120
+   largest proof so far, on that model and those libraries, needs 48 seconds and 1.1 GB. The seconds on the clock are
+   the same for every check, because a busy machine would otherwise turn a proof into UNKNOWN. -/
+def seconds := 60
 def memory := 4096
 def librarySeconds := 150
 def libraryMemory := 8192

@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
 from formats import (DAG, LEAN, Link, cid, cut, dag_cbor, model_block, property_cid, rule_table,  # noqa: E402
                      save_copy, text_blocks, unpack)
-from checker import BOOL, BYTES, NAT, c, fun, proof, refl  # noqa: E402
+from checker import BOOL, BYTES, NAT, c, eq, fun, proof, refl  # noqa: E402
 from sources import build  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
@@ -41,17 +41,21 @@ PASS = ("a", c("And.intro"), ("a", c("Eq", 1), NAT, SIZE, ("n", 3)), ("a", c("Eq
         refl(("n", 3)), refl(DATA, BYTE_ARRAY))
 FAIL = fun(("a", c("Wide.Sized"), R, ("n", 3)), body=(
     "a", c("Nat.ne_of_beq_eq_false"), ("n", 2), ("n", 3), refl(c("Bool.false"), BOOL), ("j", "And", 0, ("b", 0))))
-# A model with a theorem that costs the kernel some four million steps, of the five million that a rule or a proof has.
+# A model with a theorem that costs the kernel some 4,140,000 steps, of the 5,000,000 that a model, a rule and a proof have
+# each, and one that costs 35,000.
+WALKED, TICKED = (sum(n % 7 for n in range(count)) for count in (60000, 500))
 SLOW = """namespace Slow
 def walk : Nat → Nat → Nat
   | 0, sum => sum
   | n + 1, sum => walk n (sum + n %% 7)
 theorem slow : walk 60000 0 = %d := by decide +kernel
+theorem tick : walk 500 0 = %d := by decide +kernel
 -- An export starts from the definitions of a model and takes the theorems that they use.
 def kept : PLift (walk 60000 0 = %d) := ⟨slow⟩
+def kept_too : PLift (walk 500 0 = %d) := ⟨tick⟩
 def Sized (code : ByteArray) : Prop := code.size = 3
 end Slow
-""" % (2 * (sum(n % 7 for n in range(60000)),))
+""" % (WALKED, TICKED, WALKED, TICKED)
 SLOWLY = "import Slow\ndef Slowly (code : ByteArray) : Prop := Slow.Sized code\n"
 
 
@@ -189,9 +193,9 @@ def main(work):
          no_list),
         (dict(blocks=parts, model=canonical + b"\0"), no_list),
         (dict(blocks=parts, model=model_block(parts, "Lean 4.37.1")), no_list),
-        # A part of more than 1 MiB, and more than 96 MiB in all.
+        # A part of more than 1 MiB, and more than 64 MiB in all.
         (dict(blocks=[zlib.compress(long, 9)]), "Oversized"),
-        (dict(blocks=[zlib.compress(b"x" * (96 << 20) + b"\n", 9)]), "Invalid or oversized Lean definitions"),
+        (dict(blocks=[zlib.compress(b"x" * (64 << 20) + b"\n", 9)]), "Invalid or oversized Lean definitions"),
         # The same text cut elsewhere.
         (dict(blocks=[zlib.compress(text[:text.index(b"\n") + 1], 9), zlib.compress(text[text.index(b"\n") + 1:], 9)]),
          "not cut into their parts"),
@@ -286,41 +290,43 @@ def main(work):
 
 
 def budget(work, three, slow):
-    """The kernel has 20,000,000 steps for a model, and 5,000,000 for each rule and each proof."""
+    """The kernel has 5,000,000 steps for a model, and as many for each rule and each proof."""
     (work / "slowly.expr").write_bytes(slow.rule("slowly"))
-    (work / "slower.pcc").write_bytes(proof(refl(("n", 3)), bytes.fromhex("60f400")))
-    (work / "slower.zlib").write_bytes(zlib.compress((work / "slower.pcc").read_bytes(), 9))
     (work / "slower").mkdir()
     table, model = slow.rule("slowly"), Model(work / "slower", slow.model)
-    theorems = [row["thm"] for row in model.rows if "thm" in row]
-    assert len(theorems) == 2, theorems
+    names = {number: name for name, number in model.names.items()}
+    ticks = [row["thm"] for row in model.rows if "thm" in row and names[row["thm"]["name"]].startswith("Slow.tick")]
+    assert len(ticks) == 2, ticks
+    # The proof computes the slow sum once more, which it does not need. So it costs as much as the model.
+    walked = eq(("a", c("Slow.walk"), ("n", 60000), ("n", 0)), ("n", WALKED))
+    decided = ("a", c("instDecidableEqNat"), ("a", c("Slow.walk"), ("n", 60000), ("n", 0)), ("n", WALKED))
+    again = ("a", c("of_decide_eq_true"), walked, decided, refl(c("Bool.true"), BOOL))
+    data = proof(("a", fun(walked, body=refl(("n", 3))), again), bytes.fromhex("60f400"))
+    (work / "slower.pcc").write_bytes(data)
+    (work / "slower.zlib").write_bytes(zlib.compress(data, 9))
 
-    def again(times):
-        """The same model with every theorem this many times more, under other names."""
+    def more(times):
+        """The same model with the small theorem this many times more, under other names."""
         rows = []
-        for i in range(times * len(theorems)):
+        for i in range(times * len(ticks)):
             name = model.free + i
             rows += [{"in": name, "str": {"pre": 0, "str": f"again{i}"}},
-                     {"thm": {**theorems[i % len(theorems)], "name": name, "all": [name]}}]
+                     {"thm": {**ticks[i % len(ticks)], "name": name, "all": [name]}}]
         return model.extra(*rows)
 
-    # Eight times the theorem is more than the kernel may do for a model. So twice is more than it may do for
-    # a rule or a proof, and the rule still has its answer: the model has a count of its own.
-    twice, eight = again(1), again(7)
-    (work / "eight.ndjson").write_bytes(eight)
+    # Two texts on the two sides of the limit, one in a hundred apart. The proof has a count of its own.
+    below, above = more(23), more(25)
+    (work / "above.ndjson").write_bytes(above)
 
-    def refuse(_):
-        done = run("lean-check", "--model", "eight.ndjson", "verify", "slowly.expr", "three.hex", "slower.pcc",
+    def refuse():
+        done = run("lean-check", "--model", "above.ndjson", "verify", "slowly.expr", "three.hex", "slower.pcc",
                    cwd=work, status=(2,))
         assert "the kernel did not finish again" in done.stderr and "more steps than a check has" in done.stderr and not done.stdout, done
 
-    with ThreadPoolExecutor(3) as pool:
-        list(pool.map(lambda job: job[0](*job[1:]), [
-            (check, model.copy(table, twice), three, work / "slower.zlib", "PASS"),
-            (check, model.copy(table, eight), three, work / "slower.zlib", "UNKNOWN"),
-            (refuse, None)]))
+    together(lambda: check(model.copy(table, below), three, work / "slower.zlib", "PASS"),
+             lambda: check(model.copy(table, above), three, work / "slower.zlib", "UNKNOWN"), refuse)
     # A check keeps a model that the kernel has replayed for the next check, see test-cache. Not this one.
-    refused = cid(model_block(text_blocks(eight)), DAG)
+    refused = cid(model_block(text_blocks(above)), DAG)
     assert not list((Path.home() / ".cache/ethotype-lean").glob(f"*/layers/{refused}*/*.olean")), refused
 
 

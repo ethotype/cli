@@ -6,6 +6,7 @@ use super::{Limit, Log, check, compiler, modules};
 use crate::{
     composition::Claim,
     content::{hex, sha256},
+    display,
     error::{Error, Result},
     inputs, invalid, json, limits,
     models::{Library, Rule, Text},
@@ -231,11 +232,18 @@ impl Bench {
         let raw = read(&out, limits::TEXT, "What these proofs say")?;
         let answer = json::parse(&raw)?;
         let has = answer["library"].as_bool() == Some(true);
-        let library = has.then(|| read(&text, limits::TEXT, "The library of this contract")).transpose()?;
+        let most = if below.libraries.is_empty() { limits::TEXT } else { limits::UPPER_TEXT };
+        let library = has.then(|| read(&text, most, "The text of its library")).transpose()?;
         let items = |name: &str| answer[name].as_array().into_iter().flatten();
         let proofs = items("proofs").map(|item| stated(item).ok_or_else(|| invalid!("Lean gave an unexpected answer")));
         let problems = items("problems").filter_map(Value::as_str).map(String::from).collect();
         Ok(Read { library, proofs: proofs.collect::<Result<_>>()?, problems })
+    }
+
+    /// The steps of the uppermost layer, also if they are more than a check has. None if they are far more.
+    pub fn cost(&mut self, below: &Below) -> Option<u64> {
+        let answer = self.run(below, &[], vec!["cost".into()]).ok()?;
+        answer.trim().strip_prefix("LAYERS ")?.split(' ').next_back()?.parse().ok()
     }
 
     /// Count the steps of a proof that a check has accepted, with its premises, and for these values.
@@ -293,5 +301,8 @@ fn stated(value: &Value) -> Option<Stated> {
 }
 
 fn read(path: &Path, limit: usize, what: &str) -> Result<Vec<u8>> {
-    sys::read_limited(path, limit)?.ok_or_else(|| invalid!("{what} exceeds {limit} bytes"))
+    sys::read_limited(path, limit)?.ok_or_else(|| {
+        let size = std::fs::metadata(path).map_or(0, |file| file.len());
+        invalid!("{what} is too long. {}", display::above(size, limit as u64, "bytes"))
+    })
 }

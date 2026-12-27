@@ -139,8 +139,8 @@ private def rebuild (env : Kernel.Environment) (own : NameSet) : MetaM Unit := d
 def write (below : Option Name) (name : Name) (library : Bool) (texts : List String) (out : String) : IO Unit := do
   let env ← Export.project ((below.map ([·])).getD (Model.baseModules.toList.map (·.module))) true
   let mut (kernel, own) := (env.toKernelEnv, ({} : NameSet))
-  for text in texts do
-    let loaded ← Model.load kernel text library
+  for text in texts, i in [0:texts.length] do
+    let loaded ← Model.load kernel text (Model.Place.next library i)
     (kernel, own) := (loaded.env, loaded.declared.foldl (·.insert ·) own)
   let context : Core.Context := {
     fileName := name.toString, fileMap := default, maxHeartbeats := 0, maxRecDepth := 100000

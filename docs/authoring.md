@@ -129,7 +129,7 @@ Rules, libraries and proofs can then `import Opcodes`. New inductive types, stru
 
 A rule means what it says on the text of its model, because a wallet has nothing else. So `build` compiles each rule against that text too, and refuses one that your modules read differently, for example through a notation or an instance that the text lacks. The message shows both readings.
 
-Wallets need no update. They fetch the definitions with the rule and check them with Lean's kernel. The CID of the rule covers them and the version of Lean, so any change to a definition gives the rule a new CID. Rules that use none of your definitions keep the CID that they have without a model. A model has at most 96 MiB of text in sixteen compressed blocks of 1 MiB. `build` cuts it for you.
+Wallets need no update. They fetch the definitions with the rule and check them with Lean's kernel. The CID of the rule covers them and the version of Lean, so any change to a definition gives the rule a new CID. Rules that use none of your definitions keep the CID that they have without a model. A model has at most 64 MiB of text in sixteen compressed blocks of 1 MiB. `build` cuts it for you.
 
 [This example](../examples/own-model/) asks whether a contract is free of instructions that run foreign code. The [exit model](../examples/wallet-rules/Exit.lean) is a small interpreter for a wallet that can change its implementation.
 

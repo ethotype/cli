@@ -312,13 +312,13 @@ def main(work):
                "cheat.pcc", cwd=work, status=(2,))
     assert "forbidden axiom sorryAx" in done.stderr and not done.stdout, done
     # A proof with libraries and one without them on kept layers have the processor time of a check that replays the
-    # texts, 150 and 120 seconds, and its memory with room for the modules. So a proof whose own check takes
+    # texts, 150 and 60 seconds, and its memory with room for the modules. So a proof whose own check takes
     # long has its answer on every check, and not only on the first one.
     if Path("/proc/self/limits").exists():
         def room(*kept):
             return -(-sum((layers(home) / layer.cid / MODULE).stat().st_size for layer in kept) // 2**20)
         found = together((limits, home, *rows[0][1:4]), (limits, home, *rows[6][1:4]))
-        assert found == [(150, 8192 + room(*stack)), (120, 4096 + room(world))], found
+        assert found == [(150, 8192 + room(*stack)), (60, 4096 + room(world))], found
 
     # The parts below have users of their own, so that they can run side by side.
     users = {name: user(work, name, home, cold) for name, cold in (

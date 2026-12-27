@@ -427,6 +427,23 @@ def count (source : Model.Source) (rule hex digest proof : String) (rest : List 
     | _, _ => pure "-"
   IO.println s!"STEPS {ruled} {stated} {proved} {row}"
 
+/-- What the kernel spends on each layer, with a hundred times the budget of a check. For an author whose text takes
+    more than a check has. -/
+def cost (source : Model.Source) : IO Unit := do
+  let mut env := (← Export.base).toKernelEnv
+  let mut (steps, libraries) := (#[], 0)
+  for layer in source.model.toList ++ source.libraries do
+    let place := Model.Place.next layer.cid.isSome libraries
+    if layer.cid.isSome then libraries := libraries + 1
+    if let some { name, out := none } := layer.module then
+      env := (← Export.project [name]).toKernelEnv
+      steps := steps.push "-"
+    else
+      let loaded ← Model.load env layer.path place (100 * place.steps)
+      env := loaded.env
+      steps := steps.push (toString loaded.steps)
+  IO.println s!"LAYERS {" ".intercalate steps.toList}"
+
 end PCC.Stated
 
 namespace PCC.Author
@@ -439,6 +456,7 @@ namespace PCC.Author
       agrees MODULE NAME TABLE               whether the project reads that rule alike
       missing MODULE NAME                    why there is no such table
       proofs SPEC OUT                        proof tables from theorems
+      cost                                   the steps of the layers themselves
       count RULE HEX DIGEST PROOF PREMISE… / VALUE…  -/
 unsafe def main (args : List String) : IO Unit := do
   initSearchPath (← findSysroot)
@@ -453,6 +471,7 @@ unsafe def main (args : List String) : IO Unit := do
   | ["agrees", module, name, path] => Stated.agrees source module.toName name.toName path
   | ["missing", module, name] => Stated.missing source module.toName name.toName
   | ["proofs", spec, out] => Stated.proofs source spec out
+  | ["cost"] => Stated.cost source
   | "count" :: rule :: hex :: digest :: proof :: rest => Stated.count source rule hex digest proof rest
   | _ => throw <| IO.userError "expected something to do"
 

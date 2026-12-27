@@ -232,18 +232,39 @@ structure Loaded where
   /-- What the kernel spent of the budget of the text. An author sees this. -/
   steps : Nat
 
-/-- Add the text of a layer to what it rests on. The budget is for the whole text, on a thread of its own. -/
-def load (below : Kernel.Environment) (path : String) (library : Bool) : IO Loaded := alone fun _ => do
-  let data ← IO.FS.withFile path .read fun handle => handle.read (Limits.text + 1).toUSize
+/-- What a text is. Its place decides how long it may be and what the kernel may spend on it. -/
+inductive Place where
+  | model
+  /-- The library on the model. -/
+  | library
+  /-- A library on another library, such as the one for a single contract. -/
+  | upper
+
+def Place.text : Place → Nat
+  | .model | .library => Limits.text
+  | .upper => Limits.upperText
+
+def Place.steps : Place → Nat
+  | .model => Limits.modelSteps
+  | .library => Limits.librarySteps
+  | .upper => Limits.upperSteps
+
+/-- The place of the next text, which is a library or not, after so many libraries. -/
+def Place.next (library : Bool) (libraries : Nat) : Place :=
+  if !library then .model else if libraries == 0 then .library else .upper
+
+/-- Add the text of a layer to what it rests on. The budget is for the whole text, on a thread of its own. An author
+    can ask for another budget, to see how much a text needs. The checker never does. -/
+def load (below : Kernel.Environment) (path : String) (place : Place) (budget := place.steps) : IO Loaded := alone fun _ => do
+  let data ← IO.FS.withFile path .read fun handle => handle.read (place.text + 1).toUSize
   let some text := String.fromUTF8? data | throw <| IO.userError "invalid UTF-8 definitions"
-  unless data.size ≤ Limits.text && text.endsWith "\n" do throw <| IO.userError "invalid size or end of definitions"
+  unless data.size ≤ place.text && text.endsWith "\n" do throw <| IO.userError "invalid size or end of definitions"
   let first :: rows := (text.dropEnd 1).toString.splitOn "\n" | throw <| IO.userError "empty definitions"
   let version := do
     let info ← (← Json.parse first).getObjVal? "meta"
     (← (← info.getObjVal? "format").getObjVal? "version").getStr?
   unless version matches .ok "3.1.0" do throw <| IO.userError "unknown format of definitions"
-  let budget := if library then Limits.librarySteps else Limits.modelSteps
-  let mut state : State := { tables := { budget }, env := below, below, library }
+  let mut state : State := { tables := { budget }, env := below, below, library := !(place matches .model) }
   for row in rows do
     match step state row with
     | .ok next => state := next
@@ -409,6 +430,8 @@ structure Stack where
   env : Kernel.Environment
   /-- What the uppermost layer declares. -/
   own : Array ConstantInfo := #[]
+  /-- How many of the layers are libraries. -/
+  libraries : Nat := 0
   /-- The modules of these layers, if each of them has one. Only then the next layer can be kept as a module, because its
       module imports the one below. -/
   modules : Option (Array Name) := some #[]
@@ -434,6 +457,8 @@ def Stack.base (read : ImportState) : IO Stack := do
     set of limits. So a check that imports the module does none of this again. It would find what the check that
     wrote the module found. -/
 def Stack.add (ours : Kernel.Environment) (below : Stack) (layer : Layer) : IO Stack := do
+  let place := Place.next layer.cid.isSome below.libraries
+  let libraries := below.libraries + if layer.cid.isSome then 1 else 0
   if let some { name, out := none } := layer.module then
     let (some read, some modules) := (below.read, below.modules)
       | throw <| IO.userError s!"The {layer.title} is a module, and a layer below it is not"
@@ -442,8 +467,8 @@ def Stack.add (ours : Kernel.Environment) (below : Stack) (layer : Layer) : IO S
     let some data := env.header.moduleData.back? | throw <| IO.userError "Lean has imported nothing"
     unless env.header.moduleNames.back? == some name && data.imports == lowest modules do
       throw <| IO.userError s!"The module {name} does not rest on the layers below it"
-    return { env := env.toKernelEnv, own := data.constants, modules := modules.push name, read, steps := below.steps.push none }
-  let { env, declared, steps } ← load below.env layer.path layer.cid.isSome
+    return { env := env.toKernelEnv, own := data.constants, libraries, modules := modules.push name, read, steps := below.steps.push none }
+  let { env, declared, steps } ← load below.env layer.path place
   if let some n := differs ours env declared then
     throw <| IO.userError s!"invalid definitions: {n} differs from the installed Lean"
   let own := added below.env env
@@ -452,7 +477,7 @@ def Stack.add (ours : Kernel.Environment) (below : Stack) (layer : Layer) : IO S
       let kept ← keep module (lowest modules) own
       pure (if kept then some (modules.push module.name) else none)
     | _, _ => pure none
-  return { env, own, modules, steps := below.steps.push (some steps) }
+  return { env, own, libraries, modules, steps := below.steps.push (some steps) }
 
 /-- What the tools of an author know of the layers. -/
 structure Seen where
@@ -478,14 +503,17 @@ def Source.stack (source : Source) (base producer : Kernel.Environment)
     (own : Kernel.Environment → Array Brought → Expr → Expr)
     (read : Name → IO Environment := fun name => importModules #[{ module := name }] {}) : IO Seen := do
   let mut seen : Seen := { top := base, levels := #[base] }
+  let mut libraries := 0
   for layer in source.model.toList ++ source.libraries do
+    let place := Place.next layer.cid.isSome libraries
+    if layer.cid.isSome then libraries := libraries + 1
     let (env, declared) ← match layer.module with
       | some { name, out := none } => do
         let env ← read name
         let some data := env.header.moduleData.back? | throw <| IO.userError "Lean has imported nothing"
         pure (env.toKernelEnv, data.constNames.foldl (·.insert ·) ({} : NameSet))
       | _ => do
-        let { env, declared, .. } ← load seen.top layer.path layer.cid.isSome
+        let { env, declared, .. } ← load seen.top layer.path place
         pure (env, declared)
     let shapes := seen.shapes ++ shapesOf env declared
     if let some n := differs producer env declared (own env shapes) then

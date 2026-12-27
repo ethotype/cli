@@ -79,6 +79,11 @@ impl Text {
         &self.blocks
     }
 
+    /// Bytes before they are compressed.
+    pub fn size(&self) -> usize {
+        self.parts.iter().map(|part| part.size).sum()
+    }
+
     /// What Lean loads.
     pub fn unpack(&self) -> Result<Vec<u8>> {
         self.blocks.iter().map(|block| unpack(block, limits::TEXT)).collect::<Result<Vec<_>>>().map(|all| all.concat())
@@ -103,7 +108,7 @@ fn split(text: &[u8], step: usize) -> Vec<&[u8]> {
 /// the text alone says where its parts end, and every reader can check that.
 fn layout(text: &[u8]) -> Result<Vec<&[u8]>> {
     let whole = text.ends_with(b"\n") && text.len() <= limits::TEXT;
-    need!(whole, "Expected at most 96 MiB of Lean definitions in whole lines");
+    need!(whole, "Expected at most {} bytes of Lean definitions in whole lines", limits::TEXT);
     let steps = (1..=limits::CUTS).map(|times| times * limits::CUT);
     let found = steps.map(|step| split(text, step)).find(|parts| parts.len() <= limits::PARTS);
     found.ok_or_else(|| invalid!("These Lean definitions need more than {} parts", limits::PARTS))
@@ -279,13 +284,13 @@ mod tests {
         assert_eq!(blocks.len(), 17);
         assert_eq!(error(&blocks), "Expected 1 to 16 parts of Lean definitions");
         assert!(Text::new(blocks[..16].to_vec()).is_ok());
-        let lines = [&vec![b'x'; 5 << 20][..], b"\n"].concat().repeat(17);
+        let lines = [&vec![b'x'; 3 << 20][..], b"\n"].concat().repeat(17);
         assert_eq!(Text::cut(&lines).unwrap_err().text, "These Lean definitions need more than 16 parts");
-        assert_eq!(cut(&lines[..lines.len() - (5 << 20) - 1]).len(), 16);
+        assert_eq!(cut(&lines[..lines.len() - (3 << 20) - 1]).len(), 16);
         // A part is one block of at most 1 MiB.
         let big = deflate(&text[..2 << 20], 9);
         assert!(big.len() > limits::BLOCK && error(&[big]) == "Invalid or oversized Lean definitions");
-        // All parts together unpack to at most 96 MiB.
+        // All parts together unpack to at most 64 MiB.
         let mut line = vec![b'x'; limits::TEXT];
         *line.last_mut().unwrap() = b'\n';
         assert_eq!(cut(&line).len(), 1);

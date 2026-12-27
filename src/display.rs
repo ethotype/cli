@@ -75,6 +75,25 @@ pub fn shell(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\"'\"'"))
 }
 
+/// A number with commas between its thousands.
+pub fn figure(number: u64) -> String {
+    let digits = number.to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// By how much something is more than a limit.
+pub fn above(number: u64, most: u64, what: &str) -> String {
+    let more = figure(number.saturating_sub(most));
+    format!("It has {} {what} and the limit is {}, so it is {more} above", figure(number), figure(most))
+}
+
 /// A path that would be unsafe to print, like ascii() in Python.
 fn escaped(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') { '"' } else { '\'' };

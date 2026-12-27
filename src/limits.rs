@@ -42,6 +42,8 @@ pub const BLOCK: usize = limit("block") as usize;
 /// Parts of a model or a library, and its text, all parts together.
 pub const PARTS: usize = limit("parts") as usize;
 pub const TEXT: usize = limit("text") as usize;
+/// The same for a library that rests on another one.
+pub const UPPER_TEXT: usize = limit("upperText") as usize;
 /// Text that a part takes before it is compressed, and how often a longer text can add that much.
 pub const CUT: usize = limit("cut") as usize;
 pub const CUTS: usize = limit("cuts") as usize;
@@ -64,11 +66,13 @@ pub const NODES: usize = limit("nodes") as usize;
 pub const ROWS: usize = limit("rows") as usize;
 /// The depth of a term.
 pub const DEPTH: usize = limit("depth") as usize;
-/// Steps of the kernel: for a rule, a statement and a proof, for a row of values, for a model and for a library.
+/// Steps of the kernel: for a rule, a statement and a proof, for a row of values, for a model, for the library on it
+/// and for a library on another one.
 pub const STEPS: u64 = limit("steps");
 pub const ROW_STEPS: u64 = limit("rowSteps");
 pub const MODEL_STEPS: u64 = limit("modelSteps");
 pub const LIBRARY_STEPS: u64 = limit("librarySteps");
+pub const UPPER_STEPS: u64 = limit("upperSteps");
 /// What the process of a check may use, without and with libraries: seconds of processor time and megabytes.
 pub const SECONDS: u64 = limit("seconds");
 pub const MEMORY: u64 = limit("memory");

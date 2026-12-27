@@ -94,6 +94,18 @@ def suite(desk):
         case(f"field {number!r} in a proof", answer.replace("rule", "proof"), one,
              proof(refl(pair(size(("r",)), ("n", 7), number)), ONE))
 
+    # A rule has at most 2,048 rows. The number in this one is that much larger than zero, and the rule does not need it.
+    def tall(rows):
+        lines = ["c ByteArray", "c Nat", "c True", "l 1 2", "c Nat.succ", "n 0"]
+        lines += [f"a 4 {row}" for row in range(5, rows - 3)]
+        lines += [f"a 3 {rows - 3}", f"l 0 {rows - 2}"]
+        assert len(lines) == rows
+        return "\n".join(["pcc-rule-v1", *lines, ""])
+
+    trivial = proof(c("True.intro"), ONE)
+    case("2048 rows", "PASS", tall(2048), trivial)
+    case("2049 rows", "invalid rule table", tall(2049), trivial)
+
     # The largest number of a bound variable and the largest level, and the next ones.
     for index, answer in {16384: "kernel rejected rule", 16385: "invalid rule table"}.items():
         case(f"variable {index}", answer, rule_table(fun(BYTES, body=eq(("b", index), ("n", 1)))), good)

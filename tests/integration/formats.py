@@ -18,7 +18,7 @@ RAW, DAG = 0x55, 0x71
 # The Lean whose modules Init and Std every model rests on.
 LEAN = "4.37.1"
 ENCODING = "pcc-ndjson-zlib-v1"
-MAX_BLOCK, MAX_PARTS, MAX_TEXT = 1 << 20, 16, 96 << 20
+MAX_BLOCK, MAX_PARTS, MAX_TEXT, MAX_UPPER = 1 << 20, 16, 64 << 20, 16 << 20
 
 
 class Link(str):
@@ -93,11 +93,11 @@ def cut(text):
     """The parts of the text of a model or a library, before they are compressed.
 
     A part takes whole lines of at most 1 MiB together. If that gives more than 16 parts it is 2 MiB, and so on
-    up to 6 MiB. A longer line is a part of its own.
+    up to 5 MiB. A longer line is a part of its own.
     """
     if not text.endswith(b"\n") or len(text) > MAX_TEXT:
-        raise ValueError("Expected at most 96 MiB in whole lines")
-    for step in range(1 << 20, (6 << 20) + 1, 1 << 20):
+        raise ValueError("Expected at most 64 MiB in whole lines")
+    for step in range(1 << 20, (5 << 20) + 1, 1 << 20):
         parts, start, end = [], 0, 0
         while end < len(text):
             line = text.index(b"\n", end) + 1

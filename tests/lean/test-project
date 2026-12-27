@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -204,7 +205,7 @@ def author(work, home):
     # The same definition with other inputs is another rule, and one block proves both.
     assert proofs["token", "bounded"]["proof"] == proofs["token", "limited"]["proof"]
     assert note["catalog"] == first.stdout.strip()
-    for words in ("of 20,000,000 steps", "of 120,000,000 steps", "of 5,000,000 steps", "of 50,000 steps", "of 16 parts",
+    for words in ("of 5,000,000 steps", "of 25,000,000 steps", "of 10,000,000 steps", "of 50,000 steps", "of 16 parts",
                   "short: FAIL, by Token.not_short", "T1.c0 : "):
         assert words in first.stderr, (words, first.stderr)
     # A second build finds everything done. So Lean does not run.
@@ -573,6 +574,44 @@ def meaning(work, home):
            model='model = ["Rule"]\n')
 
 
+def limits(work, home):
+    """A build says which limit a project is above, by how much and for which contract."""
+    words = "def Words.limit : Nat := 9\ndef Words.walk : Nat → Nat → Nat\n  | 0, sum => sum\n  | n + 1, sum => walk n (sum + n % 7)\n"
+    slow = "theorem {} : Words.walk {} 0 = Words.walk {} 0 + 0 := by decide +kernel\n"
+    # What the theorem uses, and Lean's own string for a text that no author would write out.
+    head = ("import Lean\nimport Rule\nimport Lemmas\nimport Ethotype.Token\n"
+            'elab "long%" : term => return Lean.mkStrLit ("".pushn \'x\' 17000000)\n')
+    theorem = "theorem Token.fits : Rule Token.code := (fun _ => by unfold Rule Words.limit; decide +kernel : {} → Rule Token.code) {}\n"
+    files = {
+        "ethotype.toml": 'model = ["Words"]\nlibrary = ["Lemmas"]\n[properties]\nrule = "Rule.lean"\n'
+                         '[contracts.token]\ncode = "token.hex"\nproofs = ["Token.lean"]\n',
+        "token.hex": "60f400", "Words.lean": words, "Lemmas.lean": "import Words\ntheorem Words.low : 1 < Words.limit := by decide\n",
+        "Rule.lean": "import Words\ndef Rule (code : ByteArray) : Prop := code.size < Words.limit\n",
+        "Token.lean": head + slow.format("Token.slow", 150000, 150000)
+                      + theorem.format("Words.walk 150000 0 = Words.walk 150000 0 + 0", "Token.slow"),
+    }
+
+    def above(project, what, most, unit):
+        said = project.refused(f"{unit} and the limit is {most:,}, so it is ")
+        found = re.search(rf"{what}\W* It has ([0-9,]+) {unit} and the limit is [0-9,]+, so it is ([0-9,]+) above", said)
+        assert found, said
+        size, more = (int(number.replace(",", "")) for number in found.groups())
+        assert size - more == most and most < size < 1.2 * most, said
+
+    project = Project(work / "limits", files, home)
+    above(project, "No wallet could load the library of token", 10_000_000, "steps of the kernel")
+    project.write({"Token.lean": head + theorem.format("long% = long%", "rfl")})
+    above(project, "The proofs about token: The text of its library is too long", 16 << 20, "bytes")
+    # The same as a library for all contracts is within its limits, and so is the small library on it.
+    project.write({"Lemmas.lean": files["Lemmas.lean"] + slow.format("Token.slow", 150000, 150000)})
+    project.write({"Token.lean": files["Token.lean"].replace(slow.format("Token.slow", 150000, 150000), "")})
+    project.run("build")
+    # A model has fewer steps.
+    kept = "def Words.kept : PLift (Words.walk 75000 0 = Words.walk 75000 0 + 0) := ⟨Words.slow⟩\n"
+    project.write({"Words.lean": words + slow.format("Words.slow", 75000, 75000) + kept})
+    above(project, "No wallet could load the model", 5_000_000, "steps of the kernel")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="ethotype-project-") as folder:
         work = Path(folder)
@@ -586,7 +625,7 @@ def main():
             jobs = [pool.submit(stranger, work, blocks, note), pool.submit(newcomer, work, blocks, note),
                     pool.submit(prover, work, blocks, note),
                     pool.submit(mistakes, work, home), pool.submit(unasked, work, home),
-                    pool.submit(meaning, work, home), pool.submit(lake, work, home, note)]
+                    pool.submit(meaning, work, home), pool.submit(limits, work, home), pool.submit(lake, work, home, note)]
             for job in jobs:
                 job.result()
     print("A project, what it publishes, a stranger's proofs of its rules, Lake, and what each of them can get wrong")

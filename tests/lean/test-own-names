@@ -136,7 +136,7 @@ def large : IO PCC.Brought := do
   IO.FS.writeFile "layer.ndjson" (← IO.FS.readFile "small.ndjson")
   let jobs : List (String × IO Unit) := [("a proof", discard <| PCC.prove env "work" `work work.1 work.2),
     ("a statement", PCC.fix env ⟨0, 0⟩ work.1), ("the types of a rule", discard <| PCC.meet env rule),
-    ("a model", discard <| PCC.Model.load env "layer.ndjson" false)]
+    ("a model", discard <| PCC.Model.load env "layer.ndjson" .model)]
   for (what, job) in jobs do
     last ← counted env
     job

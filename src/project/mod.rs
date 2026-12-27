@@ -7,7 +7,7 @@ use crate::{
     catalog::{self, Catalog},
     composition::{self, Claim, Header},
     content::{Codec, cid, hex, sha256},
-    display,
+    display::{self, figure},
     error::{Error, Kind, Result},
     identity, inputs, invalid, ipfs, json,
     lean::{
@@ -65,6 +65,8 @@ const LIBRARY_TEXT: &str = "EthotypeLibraryText";
 /// The private notes about the projects of this user.
 const PROJECTS: &str = "projects";
 const BUILDS: &str = "builds";
+/// What the checker says of a text that takes more steps than its limit, see lean/PccCodec.lean.
+const OUT_OF_STEPS: &str = "it takes more steps than a check has";
 const UNBUILT: &str = "The rules in this directory are not compiled yet. Run ethotype build if you trust them";
 
 pub type Terms = BTreeMap<String, Rule>;
@@ -665,18 +667,6 @@ fn answers(claim: Claim) -> Option<&'static str> {
     }
 }
 
-fn figure(number: u64) -> String {
-    let digits = number.to_string();
-    let mut out = String::new();
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
-
 /// So much of a limit.
 fn of(number: u64, most: u64, what: &str) -> String {
     format!("{} of {} {what} ({} %)", figure(number), figure(most), (100 * number).div_ceil(most))
@@ -884,7 +874,7 @@ impl<'a> Work<'a> {
         };
         self.model = identity::model_cid(&text);
         self.below.model = Arc::new(text);
-        self.layers(&self.below.clone())?;
+        self.layers(&self.below.clone(), "the model")?;
         if matches!(self.form.model, Source::Cid(_)) && !self.lean.lake() && self.form.authored() {
             let (folder, key) = (self.model_text()?, self.model.clone());
             self.lean.give(MODEL, &folder, &key);
@@ -903,14 +893,16 @@ impl<'a> Work<'a> {
     }
 
     /// Let the checker load these layers, which it keeps for all that follows, and show their size.
-    fn layers(&mut self, below: &Below) -> Result {
+    /// `what` names the uppermost one in an error.
+    fn layers(&mut self, below: &Below, what: &str) -> Result {
         let mut cids = vec![];
         if !below.model.parts().is_empty() {
             cids.push(("model", identity::model_cid(&below.model), &*below.model, limits::MODEL_STEPS));
         }
         for layer in &identity::stack(&below.model, &below.libraries)? {
             let at = cids.len() - usize::from(!below.model.parts().is_empty());
-            cids.push(("library", layer.cid.clone(), &below.libraries[at].text, limits::LIBRARY_STEPS));
+            let steps = if at == 0 { limits::LIBRARY_STEPS } else { limits::UPPER_STEPS };
+            cids.push(("library", layer.cid.clone(), &below.libraries[at].text, steps));
         }
         let key = |cid: &str| Memory::key(&["steps", &checker_key(), cid]);
         if cids.iter().any(|(_, cid, _, _)| self.memory.get(&key(cid)).is_none()) {
@@ -921,7 +913,19 @@ impl<'a> Work<'a> {
                     if err.kind == Kind::Invalid { invalid!("No wallet could load this.\n{err}") } else { err }
                 })
             };
-            let mut answer = ask(false)?;
+            let mut answer = match ask(false) {
+                // The layers below passed before, so it is the uppermost one that takes too much.
+                Err(err) if err.kind == Kind::Invalid && err.text.contains(OUT_OF_STEPS) => {
+                    let most = cids.last().map_or(0, |(_, _, _, most)| *most);
+                    let used = self.bench()?.cost(below).filter(|used| *used > most);
+                    let much = used.map_or_else(
+                        || format!("It takes more than the {} steps that a check has", figure(most)),
+                        |used| display::above(used, most, "steps of the kernel"),
+                    );
+                    return Err(invalid!("No wallet could load {what}. {much}.\n{}", err.text));
+                }
+                answer => answer?,
+            };
             // An earlier check has kept a layer, and nobody has noted its steps.
             if cids
                 .iter()
@@ -1226,7 +1230,7 @@ impl<'a> Work<'a> {
                 };
             }
         }
-        self.layers(&self.below.clone())?;
+        self.layers(&self.below.clone(), "the library of this project")?;
         self.pass(None, None);
         Ok(())
     }
@@ -1286,7 +1290,7 @@ impl<'a> Work<'a> {
         }
         self.say(&format!("{name}, {} bytes", figure(code.len() as u64)));
         if built.library.is_some() {
-            self.layers(&below)?;
+            self.layers(&below, &format!("the library of {name}"))?;
         }
         let mut problems = built.problems;
         for proof in built.proofs {
@@ -1310,7 +1314,8 @@ impl<'a> Work<'a> {
             .map(|(file, theorem)| Wanted { module: form::module(file).unwrap_or_default(), theorem: theorem.clone() })
             .collect();
         let own = self.form.library != Source::None;
-        let read = self.bench()?.proofs(&below, &named, code, &wanted, own, &more)?;
+        let read = self.bench()?.proofs(&below, &named, code, &wanted, own, &more);
+        let read = read.map_err(|err| Error { text: format!("The proofs about {name}: {}", err.text), ..err })?;
         let mut chain: Vec<String> =
             identity::stack(&below.model, &below.libraries)?.into_iter().map(|layer| layer.cid).collect();
         let mut library = None;
@@ -1349,11 +1354,10 @@ impl<'a> Work<'a> {
         let raw = format!("{}\n{}", header.line(code), stated.rows);
         need!(
             raw.len() <= limits::PROOF,
-            "The proof {} has {} and the limit is {}. Give the project a library, with a line such as library = [] \
-             above [properties], and its steps move there",
+            "The proof {} is too long. {}. Give the project a library, with a line such as library = [\"Lemmas\"] \
+             above [properties], and its steps move into a library for this contract",
             stated.theorem,
-            figure(raw.len() as u64),
-            figure(limits::PROOF as u64)
+            display::above(raw.len() as u64, limits::PROOF as u64, "bytes")
         );
         self.store.put(&models::deflate(raw.as_bytes(), 6), Codec::Raw)
     }

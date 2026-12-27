@@ -85,7 +85,7 @@ pub fn chain(model: &Text, libraries: &[Arc<Library>], named: Option<&str>) -> R
     Ok(layers)
 }
 
-/// The CIDs of libraries that rest on this model and on each other.
+/// The CIDs of libraries that rest on this model and on each other. Only the lowest one can have a long text.
 pub fn stack(model: &Text, libraries: &[Arc<Library>]) -> Result<Vec<Layer>> {
     let (mut below, mut layers) = (model_cid(model), vec![]);
     for library in libraries {
@@ -98,6 +98,11 @@ pub fn stack(model: &Text, libraries: &[Arc<Library>]) -> Result<Vec<Layer>> {
         }
         need!(*base == below, "A library of this proof rests on {base}. The library below it is {below}");
         below = library_cid(library);
+        let (size, most) = (library.text.size(), limits::UPPER_TEXT);
+        need!(
+            layers.is_empty() || size <= most,
+            "The library {below} has {size} bytes of text. One that rests on another library has at most {most}"
+        );
         layers.push(Layer { cid: below.clone(), library: library.clone() });
     }
     Ok(layers)

@@ -23,7 +23,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
 from checker import BOOL, c, proof, refl  # noqa: E402
-from formats import (DAG, LEAN, Link, cid, dag_cbor, library_block, model_block, proof_head,  # noqa: E402
+from formats import (DAG, LEAN, MAX_TEXT, MAX_UPPER, Link, cid, dag_cbor, library_block, model_block, proof_head,  # noqa: E402
                      property_block, rule_table, save_copy, text_blocks, unpack)
 from sources import build  # noqa: E402
 
@@ -79,16 +79,17 @@ def Small (_ : ByteArray) : Prop := True
 theorem small (code : ByteArray) : Small code := trivial
 end Lib
 """,
-    # A theorem that costs the kernel some four million steps.
+    # A theorem that costs the kernel some 4,140,000 steps, and one that costs 35,000.
     "Slow": """import Plain
 namespace Slow
 def walk : Nat → Nat → Nat
   | 0, sum => sum
   | n + 1, sum => walk n (sum + n %% 7)
 theorem slow : walk 60000 0 = %d := by decide +kernel
+theorem tick : walk 500 0 = %d := by decide +kernel
 theorem sized (code : ByteArray) (h : code.size = 3) : Plain.Sized code 3 := h
 end Slow
-""" % sum(n % 7 for n in range(60000)),
+""" % tuple(sum(n % 7 for n in range(count)) for count in (60000, 500)),
     # A library can declare a type. For this one, the kernel derives the names Tree.rec and Tree.rec_1 itself.
     "Nested": """import Plain
 namespace Lib
@@ -199,6 +200,14 @@ class Text:
             return json.dumps(row) + "\n"
 
         return self.text + "".join(map(line, range((size - len(self.text)) // 1024))).encode()
+
+
+    def filled(self, size):
+        """The same with exactly this size."""
+        text = self.padded(size - 2048)
+        row = {"in": self.free + (len(text) - len(self.text)) // 1024, "str": {"pre": 0, "str": ""}}
+        row["str"]["str"] = "p" * (size - len(text) - len(json.dumps(row)) - 1)
+        return text + json.dumps(row).encode() + b"\n"
 
 
 class Library:
@@ -562,12 +571,12 @@ def lists(work, world, table, text, low, proofs, files, **_):
         refused(name, no_library, Library(world.cid, blocks=parts, listed=listed))
     refused("empty", no_library, Library(world.cid, blocks=[]))
     refused("seventeen", no_library, Library(world.cid, blocks=seventeen))
-    # The limits of a model: 1 MiB for a part, 96 MiB of text, and the one way to cut it.
+    # The limits of a model: 1 MiB for a part, 64 MiB of text, and the one way to cut it.
     long, lemmas = noise(3 << 19) + b"\n", text["lemmas"]
     assert len(zlib.compress(long, 9)) > 1 << 20
     line = lemmas.index(b"\n") + 1
     refused("large", "", Library(world.cid, blocks=[zlib.compress(long, 9)]))
-    refused("long", "Invalid or oversized Lean definitions", Library(world.cid, blocks=[zlib.compress(b"x" * (96 << 20) + b"\n", 9)]))
+    refused("long", "Invalid or oversized Lean definitions", Library(world.cid, blocks=[zlib.compress(b"x" * (64 << 20) + b"\n", 9)]))
     refused("cut", "not cut into their parts", Library(world.cid, blocks=[zlib.compress(lemmas[:line], 9), zlib.compress(lemmas[line:], 9)]))
     refused("lines", "whole lines", Library(world.cid, blocks=[zlib.compress(lemmas[:-1], 9)]))
     # Four and sixteen parts. The parts in another order are another library, with another CID. Lean can read
@@ -673,23 +682,47 @@ def chains(work, world, table, text, low, top, proofs, files, **_):
 
 
 def budgets(work, world, table, text, **_):
-    """The kernel counts what it does for each library apart from the others, the rule and the proof, and it may do
-    more for a library than for a model. How the counts end is in test-model and test-own-names."""
-    rows = Text(text["slow"])
-    # The theorem that costs some four million steps, and the one that names it.
-    slow = [name for name in rows.found if name.startswith("Slow.slow")]
-    assert len(slow) == 2 and all("thm" in rows.rows[rows.found[name]] for name in slow), slow
+    """The kernel counts what it does for each library apart from the others, the rule and the proof. The library on
+    the model may take 25,000,000 steps and have 64 MiB of text, and one that rests on another library 10,000,000
+    steps and 16 MiB. The blocks alone say which one it is. How the counts end is in test-model and test-own-names."""
+    rows, three = Text(text["slow"]), work / "three.hex"
+    slow, tick = ([name for name in rows.found if name.startswith(f"Slow.{word}")] for word in ("slow", "tick"))
+    assert len(slow) == len(tick) == 2 and all("thm" in rows.rows[rows.found[name]] for name in slow + tick), (slow, tick)
 
-    def again(prefix, times, lines=None):
-        return rows.again([(old, f"{prefix}{i}_{j}") for j in range(times) for i, old in enumerate(slow)], lines)
+    def again(prefix, times, ticks, lines=None):
+        """The text with the two theorems so many times more."""
+        return rows.again([(old, f"{prefix}{old[5:9]}{i}_{j}") for part, most in ((slow, times), (tick, ticks))
+                           for j in range(most) for i, old in enumerate(part)], lines)
 
-    # The lower library costs more than a model may, and both together cost far more than the proof may. The proof
-    # names a theorem of the lower one, which says what Lib.good says.
-    lower = Library(world.cid, again("again", 7))
-    upper = Library(lower.cid, again("above", 1, rows.bare()))
-    path = named(work, "slowly", proof(("a", c("Slow.sized"), R, SIZE), bytes.fromhex(CODES["three"])), upper.cid)
-    check(world.copy(table, lower, upper), work / "three.hex", path, "PASS")
-    return 1
+    # The proof names a theorem of the library on the model, which says what Lib.good says.
+    data = proof(("a", c("Slow.sized"), R, SIZE), bytes.fromhex(CODES["three"]))
+    names, jobs = count(), []
+
+    def case(verdict, *libraries, reason=""):
+        path = named(work, f"budget{next(names)}", data, libraries[-1].cid)
+        jobs.append((lambda: check(world.copy(table, *libraries), three, path, verdict, reason=reason),))
+
+    # Each pair is less than one in a hundred apart, on the two sides of a limit. All libraries of a check together may
+    # take far more than one of them.
+    small, large = Library(world.cid, text["slow"]), Library(world.cid, again("again", 5, 3))
+    upper = Library(large.cid, again("above", 2, 47, rows.bare()))
+    case("PASS", large, upper)
+    for name, body, below, texts in (("again", again("again", 5, 5), [], []),
+                                     ("above", again("above", 2, 51, rows.bare()), [small], ["slow"])):
+        library = Library((below or [world])[-1].cid, body)
+        (work / f"{name}.ndjson").write_bytes(body)
+        named(work, f"late-{name}", data, library.cid)
+        jobs.append((refuse, work, world, f"late-{name}", "it takes more steps than a check has", [*below, library], [*texts, name]))
+    # A text has its largest size exactly, or one byte more. The same text is short enough for the library on the model.
+    declared = Text(rows.again([("Slow.sized", "Slow.again")], rows.bare()))
+    for size, verdict in ((MAX_UPPER, "PASS"), (MAX_UPPER + 1, "UNKNOWN")):
+        filled = Library(small.cid, declared.filled(size))
+        reason = "" if verdict == "PASS" else f"has {size} bytes of text. One that rests on another library has at most {MAX_UPPER}"
+        case(verdict, small, filled, reason=reason)
+    case("PASS", Library(world.cid, rows.filled(MAX_UPPER + 1)))
+    case("PASS", Library(world.cid, rows.filled(MAX_TEXT)))
+    together(*jobs)
+    return len(jobs)
 
 
 if __name__ == "__main__":

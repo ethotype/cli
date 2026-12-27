@@ -225,7 +225,7 @@ mod tests {
             // Lean imports modules of 67 MB and a byte. The proof has the same time, and the modules have room.
             assert_eq!(all(libraries, 67 * mb + 1), (seconds, memory + 68, 2 * (memory + 68) * mb));
         }
-        assert_eq!(all(0, 0), (120, 4096, 8 << 30));
+        assert_eq!(all(0, 0), (60, 4096, 8 << 30));
         assert_eq!(all(1, 0), (150, 8192, 16 << 30));
     }
 
