@@ -4,11 +4,11 @@
 Lean checks a proof against the model of its rule. Nothing checks the model, so its publisher can say in a list
 that it is wrong, or that it describes a chain only before some time. Check a contract with real proofs for PASS
 and for FAIL, the way a service without network does: the list and its root are blocks in the folder of
-ETHOTYPE_BLOCKS, and ETHOTYPE_NOTICES names the root. A notice against the model makes both answers UNKNOWN with status 2, as a line and as
-JSON, and --accept-model with the exact CID of the model brings both back. A notice about a chain says nothing
-about a runtime file. A notice of a kind from a later version counts. A list that is missing or that is no list
-leaves every verdict as it is and says so in one line. A root without a list says nothing. Whatever a list says, no line of the output but the verdict
-of Lean starts with PASS or FAIL.
+ETHOTYPE_BLOCKS, and ETHOTYPE_NOTICES names the root. A notice against the model makes both answers UNKNOWN with
+status 2, as a line and as JSON, and --accept-model with the exact CID of the model brings both back. A notice about a
+chain says nothing about a runtime file. A notice of a kind from a later version counts. A list that is missing or that
+is no list leaves every verdict as it is and says so in one line. A root without a list says nothing. Whatever a list
+says, no line of the output but the verdict of Lean starts with PASS or FAIL.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
