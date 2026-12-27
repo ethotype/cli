@@ -282,8 +282,7 @@ impl Dns {
                 let key = link.strip_prefix("/ipfs/").and_then(|link| link.strip_suffix('"'));
                 let key = key.filter(|key| root::is_key(key));
                 found.push(
-                    key.ok_or_else(|| invalid!("Expected a direct DNSLink to the CID of an Ethotype root"))?
-                        .to_string(),
+                    key.ok_or_else(|| invalid!("Expected a direct DNSLink to the CID of a document"))?.to_string(),
                 );
             }
         }
@@ -394,7 +393,7 @@ pub fn chain_with(host: &str, own: Option<String>, times: Times, rpc: Rpc) -> Re
         Said::Text(text) if text.is_empty() => Ok(Record::Nothing { proved: true }),
         Said::Text(text) => match text.strip_prefix(IPFS).filter(|key| root::is_key(key)) {
             Some(key) => Ok(Record::Link(key.into())),
-            None => Err(invalid!("Expected {IPFS} and the CID of a root, and nothing else, in the {record}")),
+            None => Err(invalid!("Expected {IPFS} and the CID of a document, and nothing else, in the {record}")),
         },
         Said::Unreadable(why) => Err(unread(&why)),
     }
@@ -714,11 +713,7 @@ mod tests {
             (Some(record.clone()), None, "No validated DNS response"),
             (None, None, "No validated DNS response"),
             (Some(format!("{signed}\n{record}")), None, "Expected one DNSLink"),
-            (
-                Some(signed.replace("/ipfs/", "/ipns/")),
-                None,
-                "Expected a direct DNSLink to the CID of an Ethotype root",
-            ),
+            (Some(signed.replace("/ipfs/", "/ipns/")), None, "Expected a direct DNSLink to the CID of a document"),
             (Some(signed.replace(&key(), FILES)), None, "Expected a direct DNSLink to the CID"),
             (Some(signed.replace("etho", "notices.etho")), None, "Expected direct TXT records"),
         ] {
@@ -928,7 +923,7 @@ mod tests {
             "\u{1b}[2J".into(),
         ] {
             let said = || {
-                Err("Expected ipfs:// and the CID of a root, and nothing else, in the text record eth.ethotype of \
+                Err("Expected ipfs:// and the CID of a document, and nothing else, in the text record eth.ethotype of \
                      example.eth"
                     .to_string())
             };

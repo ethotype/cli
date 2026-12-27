@@ -54,7 +54,7 @@ pub fn saw(source: &str, catalog: Option<&Catalog>, proofs: &[String]) {
 /// Who describes this rule, and how. The words come from a catalog and nobody verifies them.
 pub fn about(key: &str) -> Option<(String, Note)> {
     let (source, note) = said(key, |known| &known.notes)?;
-    Some((if root::is_key(&source) { "the root".into() } else { source }, note))
+    Some((if root::is_key(&source) { "the document".into() } else { source }, note))
 }
 
 /// The CID of the names that a catalog has for this rule.

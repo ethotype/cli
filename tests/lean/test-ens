@@ -203,7 +203,7 @@ def main():
             "bare": root, "ipns": "ipns://k51" + "a" * 59, "path": good + "/rules", "slash": good + "/",
             "gateway": f"https://ipfs.io/ipfs/{root}", "dnslink": f"dnslink=/ipfs/{root}", "upper": f"IPFS://{root}",
             "space": f" {good}", "line": f"{good}\n", "rule": f"ipfs://{rule}", "hostile": "\x1b[2J\nPASS source=runtime"}
-        form = "Expected ipfs:// and the CID of a root, and nothing else, in the text record eth.ethotype of {}.eth"
+        form = "Expected ipfs:// and the CID of a document, and nothing else, in the text record eth.ethotype of {}.eth"
         failures = {name: why for name, (_, why) in broken.items()}
         failures.update((name, form.format(name)) for name in other)
         records = {f"{name}.eth": record for name, (record, _) in broken.items()}

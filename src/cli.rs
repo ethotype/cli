@@ -278,7 +278,7 @@ impl<'a> Question<'a> {
         });
         let answered = results.iter().any(Option::is_some);
         let unread = match searched {
-            Ok(unread) => unread.map(|source| format!(" The root of {source} could not be read.")),
+            Ok(unread) => unread.map(|source| format!(" The document of {source} could not be read.")),
             // What is known about other targets stays.
             Err(err) if answered => Some(format!(" The search for another one failed. {err}")),
             Err(err) if uncovered[0] => {
@@ -337,7 +337,7 @@ impl<'a> Question<'a> {
             format!("No published proof found for this contract and rule.{}", unread.unwrap_or_default())
         } else {
             let advice = " Name the rule as DOMAIN/NAME, or use --proof CID_OR_FILE.";
-            let nowhere = "No proof can be found without a root that says where proofs are, or a proof file.";
+            let nowhere = "No proof can be found without a document that lists proofs, or a proof file.";
             format!("{nowhere}{}", unread.unwrap_or(advice))
         };
         if let Some(name) = self.given.reference.filter(|name| content::slug(name)) {
@@ -481,7 +481,7 @@ fn check_all(
         None => catalog::load(world, source, false)?.entries,
     };
     let sources = if source.is_none() { saved_sources(world)? } else { BTreeMap::new() };
-    // The root of these rules can name notices, and so can each one that a choice was saved from.
+    // The document of these rules can have notices, and so can each one that a choice was saved from.
     let asked: Vec<&str> = source.into_iter().chain(sources.values().map(String::as_str)).collect();
     let watch = Watch::start(world, &asked, accepted)?;
     let snapshot = world.subject(target)?;
@@ -629,7 +629,7 @@ fn publish_rules(world: &dyn World, rules: &BTreeMap<String, Rule>) -> Result {
     let (mut blocks, mut required) = (vec![], vec![]);
     for (key, rule) in rules {
         let block = identity::predicate(rule)?;
-        need!(cid(&block, Codec::Dag) == *key, "Rule differs from catalog");
+        need!(cid(&block, Codec::Dag) == *key, "Rule differs from the list");
         world.inspect(rule, None)?;
         blocks.push((rule, block));
         required.push(&**rule.model());
@@ -965,7 +965,7 @@ fn publish_catalog(world: &dyn World, source: &Catalog, rules: &BTreeMap<String,
     for (label, key) in &source.names {
         let found = world.get(key, limits::NAMES)?;
         if let Err(why) = world.named(&rules[&source.entries[label]], &found)? {
-            return Err(invalid!("The names for {label} do not fit it: {why}. Remove them from the catalog"));
+            return Err(invalid!("The names for {label} do not fit it: {why}. Remove them from the file"));
         }
         names.push(found);
     }
@@ -1073,7 +1073,7 @@ fn track(world: &dyn World, reference: &str, update: bool, expected: Option<&str
     let file = world.folder().join(catalog::FILE);
     need!(!bundle::saved(world.folder())?, "Use a separate directory for saved choices");
     if update {
-        need!(!root::is_key(source), "A root with a CID never changes. Update works for DOMAIN/NAME");
+        need!(!root::is_key(source), "A document with a CID never changes. Update works for DOMAIN/NAME");
         need!(
             saved_source(world, label)?.is_some_and(|known| known == source),
             "No tracked property {reference}. Run ethotype add {reference} first"
@@ -1325,7 +1325,7 @@ mod tests {
     const TERM: &str = "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
     const DOMAIN: &str = "example.org";
     /// What a check says if no proof index is known.
-    const NOWHERE: &str = "No proof can be found without a root that says where proofs are, or a proof file. \
+    const NOWHERE: &str = "No proof can be found without a document that lists proofs, or a proof file. \
                            Name the rule as DOMAIN/NAME, or use --proof CID_OR_FILE.";
     const FIRST: &str = "0x0101010101010101010101010101010101010101";
     const SECOND: &str = "0x0202020202020202020202020202020202020202";
@@ -1803,7 +1803,7 @@ mod tests {
         assert_eq!(catalog::indexes(&world, "old.example").unwrap(), std::slice::from_ref(&gone));
         world.broken = vec![gone];
         let lost = "IPFS proof discovery failed. Retry or use --proof CID_OR_FILE. Could not read a list of proofs.";
-        // The root of the choice cannot be read either, or names nothing new. Then the first error stands.
+        // The document of the choice cannot be read either, or names nothing new. Then the first error stands.
         for step in 0..2 {
             library::start(Some(cache.path().join("library")));
             let (status, out, _) = run(&world, &["check", "rule", &code]);
@@ -1821,8 +1821,8 @@ mod tests {
 
     #[test]
     fn an_unreadable_source_leaves_the_answer_unknown() {
-        let unread = format!("The root of {DOMAIN} could not be read.");
-        let without = "No proof can be found without a root that says where proofs are, or a proof file.";
+        let unread = format!("The document of {DOMAIN} could not be read.");
+        let without = "No proof can be found without a document that lists proofs, or a proof file.";
         let mut world = Fake::new();
         let (prop, code) = choice(&world);
         let hint = format!("To prove it yourself, run ethotype prove rule {}", display::shell(&code));
@@ -2381,7 +2381,7 @@ mod tests {
         }
         // A rule that is not the one in the list.
         let rules = BTreeMap::from([(a.clone(), term()), (b, term())]);
-        assert_eq!(publish_catalog(&world, &source, &rules).unwrap_err().text, "Rule differs from catalog");
+        assert_eq!(publish_catalog(&world, &source, &rules).unwrap_err().text, "Rule differs from the list");
         assert!(publish_catalog(&world, &source, &BTreeMap::from([(a, term())])).is_err());
         assert_eq!(world.called("put"), 0);
     }
