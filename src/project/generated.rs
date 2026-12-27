@@ -2,7 +2,7 @@
 //! use. A file of the project gets one by importing it, and what nobody imports is not written.
 use super::{
     form::{self, Entry, Form, camel},
-    modules::{GENERATED, closure, file},
+    modules::{GENERATED, closure, file, generated},
 };
 use crate::{
     error::{Error, Result},
@@ -10,7 +10,11 @@ use crate::{
     models::Rule,
     need, sys,
 };
-use std::{fmt::Write, fs, path::Path};
+use std::{
+    fmt::Write,
+    fs,
+    path::{Path, PathBuf},
+};
 
 /// The first line of every such file. Only a file that starts with it is ever replaced.
 const MARK: &str = "/- Written by ethotype from ethotype.toml. The next ethotype build replaces it.";
@@ -51,17 +55,9 @@ pub fn kind<'a>(form: &'a Form, module: &str) -> Result<Kind<'a>> {
     ))
 }
 
-/// The modules below `Ethotype` that the files of these modules import.
-pub fn wanted(here: &Path, modules: &[String]) -> Result<Vec<String>> {
-    // What an earlier build has written is no file of the author.
-    let own = |module: &String| module.split('.').next() != Some(GENERATED);
-    let (files, others) = closure(here, &modules.iter().filter(|name| own(name)).cloned().collect::<Vec<_>>())?;
-    let prefix = format!("{GENERATED}/");
-    let there = files.keys().filter(|name| name.starts_with(&prefix)).filter_map(|name| form::module(name));
-    Ok(there
-        .chain(others.into_iter().filter(|name| !own(name)))
-        .filter(|name| *name != format!("{GENERATED}.Table"))
-        .collect())
+/// The modules below `Ethotype` among these and those that their files import.
+pub fn wanted(here: &Path, roots: &[PathBuf], modules: &[String]) -> Result<Vec<String>> {
+    Ok(closure(here, roots, modules)?.1.into_iter().filter(|module| generated(module)).collect())
 }
 
 /// Text inside a comment of Lean.
@@ -179,16 +175,12 @@ mod tests {
         assert!(kind(&form, "Ethotype.Own").unwrap_err().text.ends_with("Import Own"));
         let err = kind(&form, "Ethotype.Tokn").unwrap_err();
         assert!(err.text.ends_with("It has Ethotype.Far, Ethotype.Token"), "{err}");
-        let find = || wanted(folder.path(), &["Proof".into(), "Ethotype.Token".into()]).unwrap();
-        let mut found = find();
-        found.sort();
-        assert_eq!(found, ["Ethotype.Far", "Ethotype.Token"]);
+        let find = || wanted(folder.path(), &[], &["Proof".into(), "Ethotype.Token".into()]).unwrap();
+        assert_eq!(find(), ["Ethotype.Far", "Ethotype.Token"]);
         // The same once they are there.
         table(folder.path()).unwrap();
         write(folder.path(), "Ethotype.Token", &contract("token", "token.hex", &[0])).unwrap();
-        found = find();
-        found.sort();
-        assert_eq!(found, ["Ethotype.Far", "Ethotype.Token"]);
+        assert_eq!(find(), ["Ethotype.Far", "Ethotype.Token"]);
     }
 
     #[test]

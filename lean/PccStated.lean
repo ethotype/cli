@@ -389,8 +389,8 @@ private def items (j : Json) (key : String) : IO (List Json) := do
   return (← IO.ofExcept <| (← field j key).getArr?.mapError IO.userError).toList
 
 /-- A proof for the table that Ethotype publishes. The program writes its first line, which has CIDs. -/
-private def written (found : Found) (level : Nat) (index : Option Nat) (rows : Array String) : Json := Json.mkObj [
-  ("rule", found.rule), ("theorem", found.theorem_.toString false), ("claim", found.claim.name), ("level", level),
+private def written (module : Name) (found : Found) (level : Nat) (index : Option Nat) (rows : Array String) : Json := Json.mkObj [
+  ("rule", found.rule), ("module", module.toString false), ("theorem", found.theorem_.toString false), ("claim", found.claim.name), ("level", level),
   ("evaluator", (index.map toJson).getD Json.null),
   ("premises", toJson (found.premises.map fun (rule, places) => (rule, places))),
   ("rows", "\n".intercalate rows.toList ++ "\n")]
@@ -471,6 +471,8 @@ def proofs (source : Model.Source) (path out : String) : IO Unit := do
       problems := problems.push <| if ← same codes (mkApp2 (mkConst `Eq.refl [.succ .zero]) (mkConst ``ByteArray) contract) then
           s!"{found.theorem_} does not prove the rule {rule.name} as it is published"
         else s!"{found.theorem_} is about other bytes than the file of this contract"
+  let moduleOf := fun (found : Found) =>
+    ((env.getModuleIdxFor? found.theorem_).bind (env.header.moduleNames[·]?)).getD .anonymous
   let mut lib := below.top
   let mut library := false
   let missing := fun (found : Found) (known : Kernel.Environment) =>
@@ -513,7 +515,7 @@ def proofs (source : Model.Source) (path out : String) : IO Unit := do
         ((List.range below.levels.size).find? fun i => own.all fun n => (below.levels[i]?.bind (·.find? n)).isSome).getD below.levels.size
       -- The model is no library.
       let models := if source.model.isSome then 1 else 0
-      tables := tables.push (written found (level - models) index state.rows)
+      tables := tables.push (written (moduleOf found) found (level - models) index state.rows)
   IO.FS.writeFile out <| (Json.mkObj [("library", library), ("proofs", Json.arr tables), ("problems", toJson problems)]).compress
 
 /- Steps -/

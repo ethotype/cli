@@ -87,7 +87,7 @@ fn skip(text: &str, mut at: usize) -> usize {
 
 /// Whether every Lean has this module.
 pub fn shipped(module: &str) -> bool {
-    ["Init", "Std", "Lean"].contains(&module.split('.').next().unwrap_or_default())
+    ["Init", "Std", "Lean"].contains(&first(module))
 }
 
 /// The file of a module below the folder of the project.
@@ -101,30 +101,75 @@ fn text(here: &Path, file: &str) -> Result<String> {
     String::from_utf8(data).map_err(|_| invalid!("{file} is no valid UTF-8"))
 }
 
-/// The files of the project that these modules consist of, each with the SHA-256 of its text, and every module that
-/// they import from elsewhere.
-pub fn closure(here: &Path, modules: &[String]) -> Result<(BTreeMap<String, String>, BTreeSet<String>)> {
-    let (mut files, mut others, mut todo) = (BTreeMap::new(), BTreeSet::new(), modules.to_vec());
+/// The first part of the name of a module.
+fn first(module: &str) -> &str {
+    module.split('.').next().unwrap_or_default()
+}
+
+/// Whether Ethotype writes this module into the project.
+pub fn generated(module: &str) -> bool {
+    first(module) == GENERATED
+}
+
+/// The files that these modules consist of, each with the SHA-256 of its text, and every module that they import from
+/// elsewhere. `roots` are more folders with modules of the project, see [`Lean::roots`]. What Ethotype writes counts as
+/// from elsewhere, because it comes from ethotype.toml and not from its file.
+pub fn closure(
+    here: &Path,
+    roots: &[PathBuf],
+    modules: &[String],
+) -> Result<(BTreeMap<String, String>, BTreeSet<String>)> {
+    let (mut files, mut others) = (BTreeMap::new(), BTreeSet::new());
+    let (mut todo, mut seen) = (modules.to_vec(), BTreeSet::new());
     while let Some(module) = todo.pop() {
-        let name = file(&module);
-        if files.contains_key(&name) || others.contains(&module) {
+        if !seen.insert(module.clone()) {
             continue;
         }
-        if shipped(&module) || !form::named(&module) || !sys::regular(&here.join(&name)) {
+        let name = file(&module);
+        let mut found = vec![];
+        if !shipped(&module) && !generated(&module) && form::named(&module) {
+            if sys::regular(&here.join(&name)) {
+                found.push((here, name.clone()));
+            }
+            let far = roots.iter().filter(|root| root.join(&name).is_file());
+            found.extend(far.map(|root| (root.as_path(), root.join(&name).display().to_string())));
+        }
+        if found.is_empty() {
             others.insert(module);
             continue;
         }
-        let text = text(here, &name)?;
-        files.insert(name, hex(&sha256(text.as_bytes())));
-        todo.extend(header(&text).0);
+        // Lake knows which of several files it takes. A digest has all of them.
+        for (folder, path) in found {
+            let text = text(folder, &name)?;
+            files.insert(path, hex(&sha256(text.as_bytes())));
+            todo.extend(header(&text).0);
+        }
     }
     Ok((files, others))
 }
 
 /// The files that say how Lake builds a project.
-pub const LAKE: [&str; 3] = ["lakefile.toml", "lakefile.lean", "lean-toolchain"];
+const LAKE: [&str; 3] = ["lakefile.toml", "lakefile.lean", "lean-toolchain"];
 /// The packages that it has found for the project.
-pub const PACKAGES: &str = "lake-manifest.json";
+const PACKAGES: &str = "lake-manifest.json";
+
+/// What Lake has written about the packages of this project.
+fn packages(here: &Path) -> serde_json::Value {
+    let text = fs::read(here.join(PACKAGES)).unwrap_or_default();
+    serde_json::from_slice(&text).unwrap_or_default()
+}
+
+/// All files that say how Lake builds this project. The list of packages has the revision of each one from Git, and
+/// for one in another folder only where that is.
+pub fn plan(here: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = LAKE.into_iter().chain([PACKAGES]).map(PathBuf::from).collect();
+    for package in packages(here)["packages"].as_array().into_iter().flatten() {
+        if let (Some("path"), Some(folder)) = (package["type"].as_str(), package["dir"].as_str()) {
+            found.push(Path::new(folder).join(package["configFile"].as_str().unwrap_or(LAKE[0])));
+        }
+    }
+    found
+}
 
 fn has_lake(here: &Path) -> bool {
     LAKE[..2].iter().any(|name| here.join(name).is_file())
@@ -138,6 +183,9 @@ pub struct Lean {
     out: PathBuf,
     /// Where a tool finds all of them.
     pub folders: Vec<PathBuf>,
+    /// More folders with sources that Lake builds and that anybody can change: those of libraries with a folder of their
+    /// own, and of packages that the lakefile names by a path. What Lake has fetched from Git is not among them.
+    pub roots: Vec<PathBuf>,
     /// The modules that Ethotype supplies, each with a word for what it has.
     given: BTreeMap<String, String>,
     /// What is compiled, with a digest of everything that it comes from.
@@ -169,12 +217,14 @@ impl Lean {
             None => work.insert(TempDir::new()?).path().to_path_buf(),
         };
         let lake = has_lake(&here);
-        let folders = vec![out.clone()];
+        // What Ethotype has compiled before there was a lakefile is not what Lake builds.
+        let folders = if lake { vec![] } else { vec![out.clone()] };
         Ok(Self {
             here,
             lake,
             out,
             folders,
+            roots: vec![],
             given: BTreeMap::new(),
             stamps: BTreeMap::new(),
             built: BTreeSet::new(),
@@ -249,7 +299,7 @@ impl Lean {
             "{user} {module}, which is neither a file of this project nor a part of Lean. A project that uses packages, \
              such as Mathlib, needs a lakefile.toml, and then Ethotype builds it with Lake"
         );
-        let first = module.split('.').next().unwrap_or_default();
+        let first = first(module);
         need!(
             !first.starts_with("Pcc") && !first.starts_with("Layer_") && !["Predicate", "Verify"].contains(&first),
             "Rename {name}. Ethotype uses that name itself"
@@ -295,7 +345,11 @@ impl Lean {
         )
     }
 
-    fn build(&mut self, modules: &[String], log: &mut Log, limit: Limit) -> Result {
+    /// Ask Lake where the modules of the project are. It fetches its packages first if they are not there yet.
+    pub fn prepare(&mut self, log: &mut Log, limit: Limit) -> Result {
+        if !self.lake || !self.folders.is_empty() {
+            return Ok(());
+        }
         let pinned = String::from_utf8_lossy(lean_source!("lean-toolchain")).trim().to_string();
         let named = fs::read_to_string(self.here.join("lean-toolchain")).unwrap_or_default().trim().to_string();
         need!(
@@ -303,6 +357,24 @@ impl Lean {
             "Ethotype checks proofs with {pinned}, and the file lean-toolchain of this project {}. Write {pinned} into it",
             if named.is_empty() { "names no Lean".into() } else { format!("names {named}") }
         );
+        if !self.here.join(PACKAGES).is_file() {
+            log.say("Reading the packages with Lake…");
+        }
+        let (done, words) = lean::lake(&self.here, &["env"], true, log, limit)?;
+        need!(done, "Lake cannot read this project");
+        let place = |name: &str| words.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('='));
+        let folders = |name: &str| place(name).into_iter().flat_map(std::env::split_paths).collect::<Vec<_>>();
+        self.folders = folders("LEAN_PATH");
+        need!(!self.folders.is_empty(), "Lake does not say where the compiled modules are");
+        let fetched = self.here.join(packages(&self.here)["packagesDir"].as_str().unwrap_or(".lake/packages"));
+        let fixed = [Some(fetched), place("LEAN_SYSROOT").map(PathBuf::from)];
+        self.roots = folders("LEAN_SRC_PATH");
+        self.roots.retain(|root| *root != self.here && !fixed.iter().flatten().any(|fixed| root.starts_with(fixed)));
+        Ok(())
+    }
+
+    fn build(&mut self, modules: &[String], log: &mut Log, limit: Limit) -> Result {
+        self.prepare(log, limit)?;
         let new: Vec<&String> = modules.iter().filter(|module| !self.built.contains(*module)).collect();
         if new.is_empty() {
             return Ok(());
@@ -320,13 +392,6 @@ impl Lean {
             return Err(invalid!("Lake could not build {names}{above}{}", self.hint()));
         }
         self.built.extend(new.into_iter().cloned());
-        if self.folders.len() == 1 {
-            let (done, words) = lean::lake(&self.here, &["env"], true, log, limit)?;
-            let path = words.lines().find_map(|line| line.strip_prefix("LEAN_PATH="));
-            let path = path.filter(|_| done);
-            let path = path.ok_or_else(|| invalid!("Lake does not say where the compiled modules are"))?;
-            self.folders.extend(std::env::split_paths(path));
-        }
         Ok(())
     }
 }
@@ -358,9 +423,35 @@ mod tests {
         fs::create_dir(here.join("rules")).unwrap();
         fs::write(here.join("rules/A.lean"), "import Std\nimport B\nimport Far.Away").unwrap();
         fs::write(here.join("B.lean"), "import rules.A").unwrap();
-        let (files, others) = closure(here, &["rules.A".into()]).unwrap();
+        let (files, others) = closure(here, &[], &["rules.A".into()]).unwrap();
         assert_eq!(files.keys().collect::<Vec<_>>(), ["B.lean", "rules/A.lean"]);
         assert_eq!(others.into_iter().collect::<Vec<_>>(), ["Far.Away", "Std"]);
         assert_eq!(files["B.lean"], hex(&sha256(b"import rules.A")));
+        // The same with a folder that Lake has named. Its file can import more.
+        let far = TempDir::new().unwrap();
+        let away = far.path().join("Far/Away.lean");
+        fs::create_dir(far.path().join("Far")).unwrap();
+        fs::write(&away, "import Ethotype.Token").unwrap();
+        let (files, others) = closure(here, &[far.path().into()], &["rules.A".into()]).unwrap();
+        assert_eq!(files[away.to_str().unwrap()], hex(&sha256(b"import Ethotype.Token")));
+        assert_eq!(others.into_iter().collect::<Vec<_>>(), ["Ethotype.Token", "Std"]);
+        // What Ethotype writes is never read as a file of the author.
+        fs::create_dir(here.join("Ethotype")).unwrap();
+        fs::write(here.join("Ethotype/Token.lean"), "import B").unwrap();
+        let (files, others) = closure(here, &[], &["Ethotype.Token".into()]).unwrap();
+        assert!(files.is_empty() && others.into_iter().eq(["Ethotype.Token"]));
+    }
+
+    #[test]
+    fn the_files_of_lake() {
+        let folder = TempDir::new().unwrap();
+        let count = || plan(folder.path()).len();
+        assert_eq!(count(), 4);
+        let list = r#"{"packages": [{"type": "git", "name": "a", "configFile": "lakefile.lean", "dir": "x"},
+            {"type": "path", "name": "b", "dir": "../b", "configFile": "lakefile.lean"}]}"#;
+        fs::write(folder.path().join(PACKAGES), list).unwrap();
+        assert_eq!(plan(folder.path())[4..], [PathBuf::from("../b/lakefile.lean")]);
+        fs::write(folder.path().join(PACKAGES), "no list").unwrap();
+        assert_eq!(count(), 4);
     }
 }

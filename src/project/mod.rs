@@ -67,6 +67,7 @@ const PROJECTS: &str = "projects";
 const BUILDS: &str = "builds";
 /// What the checker says of a text that takes more steps than its limit, see lean/PccCodec.lean.
 const OUT_OF_STEPS: &str = "it takes more steps than a check has";
+const CHANGED: &str = "Project changed. Run ethotype build again";
 const UNBUILT: &str = "The rules in this directory are not compiled yet. Run ethotype build if you trust them";
 
 pub type Terms = BTreeMap<String, Rule>;
@@ -166,9 +167,29 @@ fn catalog_in(here: &Path, terms: &Terms, names: &BTreeMap<String, String>, inde
     Catalog::new(entries(terms)?, notes, names.clone(), indexes)
 }
 
-/// Everything that the rules of a project come from, as one digest. The first build of a project writes the list of
-/// its packages, so that one is only in the note.
-fn sources(here: &Path, form: &Form) -> Result<String> {
+fn key(parts: &[String]) -> String {
+    Memory::key(&parts.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// What these modules come from: files of the project, and for each module that Ethotype writes what ethotype.toml has
+/// for it. `roots` as in [`modules::closure`].
+fn origins(here: &Path, roots: &[PathBuf], form: &Form, modules: &[String]) -> Result<Vec<String>> {
+    let (files, others) = modules::closure(here, roots, modules)?;
+    let mut parts: Vec<String> = files.into_iter().map(|(name, digest)| format!("{name} {digest}")).collect();
+    for name in others {
+        // A build says what is wrong with a name that ethotype.toml does not have.
+        let from = match modules::generated(&name).then(|| generated::kind(form, &name)) {
+            Some(Ok(generated::Kind::Contract(contract))) => digest(&here.join(&form.contracts[contract].code))?,
+            Some(Ok(generated::Kind::Rule(label))) => format!("{:?}", form.rules[label]),
+            _ => String::new(),
+        };
+        parts.push(format!("{name} {from}"));
+    }
+    Ok(parts)
+}
+
+/// Everything that the rules of a project come from, as one digest.
+fn sources(here: &Path, roots: &[PathBuf], form: &Form) -> Result<String> {
     let mut modules = vec![];
     for entry in form.rules.values() {
         if let Entry::Lean { file, .. } = entry {
@@ -178,19 +199,30 @@ fn sources(here: &Path, form: &Form) -> Result<String> {
     if let Source::Lean(items) = &form.model {
         modules.extend(form::modules(here, items, "model")?);
     }
-    let (files, others) = modules::closure(here, &modules)?;
     let mut parts = vec![tools_key(), format!("{:?}", form.model), format!("{:?} {:?}", form.rules, form.names)];
-    parts.extend(files.into_iter().map(|(name, digest)| format!("{name} {digest}")));
-    parts.extend(others);
-    for name in modules::LAKE {
-        parts.push(format!("{name} {}", digest(&here.join(name))?));
+    parts.extend(origins(here, roots, form, &modules)?);
+    for name in modules::plan(here) {
+        parts.push(format!("{} {}", name.display(), digest(&here.join(&name))?));
     }
-    Ok(Memory::key(&parts.iter().map(String::as_str).collect::<Vec<_>>()))
+    if !roots.is_empty() {
+        // Lake has named them for this folder. A copy of the project has its own.
+        parts.push(format!("{:?} {roots:?}", real(here)?));
+    }
+    Ok(key(&parts))
 }
 
-/// The same with the list of packages.
-fn all_sources(here: &Path, sources: &str) -> Result<String> {
-    Ok(Memory::key(&[sources, &digest(&here.join(modules::PACKAGES))?]))
+/// What ethotype.toml says about proofs, and the bytes of all contracts, as one digest.
+fn contracts(here: &Path, form: &Form) -> Result<String> {
+    let mut parts = vec![format!("{:?} {:?}", form.contracts, form.library)];
+    for contract in form.contracts.values() {
+        parts.push(digest(&here.join(&contract.code))?);
+    }
+    Ok(key(&parts))
+}
+
+/// This folder, whatever the current directory is.
+fn real(here: &Path) -> std::io::Result<PathBuf> {
+    if here == Path::new(HERE) { Path::new(".") } else { here }.canonicalize()
 }
 
 /// The SHA-256 of a file, or nothing if there is none.
@@ -203,7 +235,7 @@ fn digest(path: &Path) -> Result<String> {
 
 /// A digest of this folder. Another project at the same path is another folder.
 fn place(here: &Path) -> Option<String> {
-    let folder = if here == Path::new(HERE) { Path::new(".") } else { here }.canonicalize().ok()?;
+    let folder = real(here).ok()?;
     let info = fs::metadata(&folder).ok()?;
     // Not every file system knows this time.
     let made = info.created().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).unwrap_or_default();
@@ -230,28 +262,21 @@ struct Step {
     /// The name of the contract, or None for the library.
     contract: Option<String>,
     file: String,
-    /// A digest of the project's files that it comes from.
+    /// A digest of everything that it comes from, apart from the rules and the model.
     digest: String,
 }
 
-fn steps(here: &Path, form: &Form) -> Result<Vec<Step>> {
-    let closure = |modules: &[String]| -> Result<Vec<String>> {
-        let (files, _) = modules::closure(here, modules)?;
-        // What Ethotype writes comes from the rest.
-        let own = files.into_iter().filter(|(name, _)| !name.starts_with(&format!("{}/", modules::GENERATED)));
-        Ok(own.map(|(name, digest)| format!("{name} {digest}")).collect())
-    };
-    let key = |parts: &[String]| Memory::key(&parts.iter().map(String::as_str).collect::<Vec<_>>());
+fn steps(here: &Path, roots: &[PathBuf], form: &Form) -> Result<Vec<Step>> {
     let (mut library, mut found) = (vec![format!("{:?}", form.library)], vec![]);
     if let Source::Lean(items) = &form.library {
-        library.extend(closure(&form::modules(here, items, "library")?)?);
+        library.extend(origins(here, roots, form, &form::modules(here, items, "library")?)?);
         found.push(Step { contract: None, file: String::new(), digest: key(&library) });
     }
     for (name, contract) in &form.contracts {
         let code = digest(&here.join(&contract.code))?;
         for (file, theorem) in &contract.proofs {
             let mut parts = vec![name.clone(), code.clone(), file.clone(), format!("{theorem:?}"), key(&library)];
-            parts.extend(closure(&Vec::from_iter(form::module(file)))?);
+            parts.extend(origins(here, roots, form, &Vec::from_iter(form::module(file)))?);
             found.push(Step { contract: Some(name.clone()), file: file.clone(), digest: key(&parts) });
         }
     }
@@ -293,8 +318,8 @@ fn last(here: &Path, root: Option<&Path>) -> Result<(Form, Note, Terms)> {
         ));
     }
     let note = Note::parse(&raw).ok_or_else(|| invalid!("Invalid project build. Run ethotype build again"))?;
-    let changed = || outdated("Project changed. Run ethotype build again");
-    if note.sources != all_sources(here, &sources(here, &form)?)? {
+    let changed = || outdated(CHANGED);
+    if note.sources != sources(here, &note.roots, &form)? {
         return Err(changed());
     }
     let mut terms = Terms::new();
@@ -316,10 +341,14 @@ pub fn parcel() -> Result<Parcel> {
 
 fn parcel_in(here: &Path, root: Option<&Path>) -> Result<Parcel> {
     let (form, note, _) = last(here, root)?;
-    for Step { contract, file, digest } in steps(here, &form)? {
+    for Step { contract, file, digest } in steps(here, &note.roots, &form)? {
         let what =
             contract.map_or("The library has".into(), |contract| format!("The proofs in {file} about {contract} have"));
         need!(note.passed.contains(&digest), "{what} not passed since the last change. Run ethotype build again");
+    }
+    // What ethotype.toml lists no more has no step, and the note still has its proof.
+    if note.contracts != contracts(here, &form)? {
+        return Err(outdated(CHANGED));
     }
     let store = Store::new(here);
     Parcel::new(here, &form, &note, &|key, limit| store.get(key, limit))
@@ -382,7 +411,7 @@ pub fn build() -> Result<String> {
                 modules.extend(form::module(file));
             }
         }
-        if generated::wanted(work.here, &modules)?.is_empty() {
+        if generated::wanted(work.here, &work.lean.roots, &modules)?.is_empty() {
             work.ahead(&modules)?;
         }
     }
@@ -479,7 +508,7 @@ fn prove_in(here: &Path, choice: &Choice, contract: &str) -> Result<String> {
     // Only a file that imports the rule can have a theorem about it. What else the author works on does not matter.
     let mut about = vec![];
     for (file, _) in &form.contracts[&name].proofs {
-        let (files, others) = modules::closure(here, &Vec::from_iter(form::module(file)))?;
+        let (files, others) = modules::closure(here, &work.lean.roots, &Vec::from_iter(form::module(file)))?;
         if (files.contains_key(&modules::file(&module)) || others.contains(&module)) && !about.contains(file) {
             about.push(file.clone());
         }
@@ -592,9 +621,9 @@ fn target(here: &Path, sheet: &mut Sheet, contract: &str) -> Result<String> {
         catalog::FILE
     );
     let code = read_runtime(&given)?;
-    let folder = if here == Path::new(HERE) { Path::new(".") } else { here }.canonicalize()?;
-    let real = given.canonicalize()?;
-    let inside = real.strip_prefix(&folder).ok().and_then(Path::to_str).filter(|file| file.ends_with(".hex"));
+    let folder = real(here)?;
+    let given_at = given.canonicalize()?;
+    let inside = given_at.strip_prefix(&folder).ok().and_then(Path::to_str).filter(|file| file.ends_with(".hex"));
     let file = match inside {
         Some(file) => file.to_string(),
         None => {
@@ -654,7 +683,9 @@ struct Work<'a> {
     kept: Vec<TempDir>,
     below: Below,
     model: String,
+    /// Digests from before anything is compiled, see [`sources`] and [`contracts`].
     sources: String,
+    contracts: String,
     terms: Terms,
     /// The CIDs of the names for the definitions of these rules.
     names: BTreeMap<String, String>,
@@ -695,16 +726,19 @@ impl<'a> Work<'a> {
         let form = Form::read(here)?;
         let store = Store::new(here);
         store.create()?;
+        let mut lean = Lean::new(here, Limit::seconds(WAIT))?;
+        heard(quiet, |log| lean.prepare(log, if quiet { Limit::seconds(WAIT) } else { Limit::none() }))?;
         Ok(Self {
             here,
             quiet,
-            sources: sources(here, &form)?,
+            sources: sources(here, &lean.roots, &form)?,
+            contracts: contracts(here, &form)?,
             // From before anything is compiled. So a step with a file that changes meanwhile does not count.
-            steps: steps(here, &form)?,
+            steps: steps(here, &lean.roots, &form)?,
             form,
             store,
             memory: Memory::new(),
-            lean: Lean::new(here, Limit::seconds(WAIT))?,
+            lean,
             bench: None,
             kept: vec![],
             below: Below::default(),
@@ -751,24 +785,32 @@ impl<'a> Work<'a> {
     /// an earlier build for everything that this one has not proved.
     fn save(&self, whole: bool) -> Result<String> {
         need!(
-            sources(self.here, &Form::read(self.here)?)? == self.sources,
+            sources(self.here, &self.lean.roots, &Form::read(self.here)?)? == self.sources,
             "Project changed while building. Run ethotype build again"
         );
         let (root, rules) = (cache::notes(BUILDS), entries(&self.terms)?);
-        let sources = all_sources(self.here, &self.sources)?;
         let old = self.store.note().filter(|note| !whole && made_here(root.as_deref(), note));
         let old = old.and_then(|note| Note::parse(&note)).unwrap_or_default();
         let new = |old: &Proved| !self.proved.iter().any(|new| old.contract == new.contract && old.label == new.label);
         let there = |old: &Proved| {
             rules.get(&old.label) == Some(&old.property)
-                && self.form.contracts.contains_key(&old.contract)
                 && self.code(&old.contract).is_ok_and(|code| hex(&sha256(&code)) == old.digest)
         };
+        // A file that this build has read says all that it has to say, and ethotype.toml which theorems count.
+        let read = |old: &Proved| {
+            let same = |step: &&Step| step.contract.as_ref() == Some(&old.contract) && step.file == old.file;
+            self.steps.iter().filter(same).any(|step| self.passed.contains(&step.digest))
+        };
+        let wanted = |old: &Proved| {
+            let proofs = self.form.contracts.get(&old.contract).map(|contract| &contract.proofs);
+            let named = |theorem: &Option<String>| theorem.as_ref().is_none_or(|name| *name == old.theorem);
+            proofs.into_iter().flatten().any(|(file, theorem)| *file == old.file && named(theorem))
+        };
         let mut proofs = self.proved.clone();
-        proofs.extend(old.proofs.into_iter().filter(|old| new(old) && there(old)));
+        proofs.extend(old.proofs.into_iter().filter(|old| new(old) && there(old) && wanted(old) && !read(old)));
         proofs.sort_by(|a, b| (&a.contract, &a.label).cmp(&(&b.contract, &b.label)));
         // What passed with other rules, another model or other packages has to pass again.
-        let same = old.sources == sources;
+        let same = old.sources == self.sources;
         let mut passed = if same { old.passed } else { BTreeSet::new() };
         passed.extend(self.passed.clone());
         passed.retain(|digest| self.steps.iter().any(|step| step.digest == *digest));
@@ -783,12 +825,18 @@ impl<'a> Work<'a> {
             catalog: catalog.clone(),
             index,
             model: (self.form.model != Source::None).then(|| self.model.clone()),
-            library: library.or(old.library.filter(|_| same)),
+            library: library.or(old.library.filter(|key| match &self.form.library {
+                Source::None => false,
+                Source::Cid(named) => named == key,
+                Source::Lean(_) => same,
+            })),
             names: self.names.clone(),
             passed,
             proofs,
             rules,
-            sources,
+            sources: self.sources.clone(),
+            contracts: self.contracts.clone(),
+            roots: self.lean.roots.clone(),
         };
         self.store.save(&note.json())?;
         remember(root.as_deref(), &note.json());
@@ -798,8 +846,9 @@ impl<'a> Work<'a> {
     /// Read ethotype.toml again after an edit that changes no rule.
     fn reload(&mut self) -> Result {
         self.form = Form::read(self.here)?;
-        self.sources = sources(self.here, &self.form)?;
-        self.steps = steps(self.here, &self.form)?;
+        self.sources = sources(self.here, &self.lean.roots, &self.form)?;
+        self.contracts = contracts(self.here, &self.form)?;
+        self.steps = steps(self.here, &self.lean.roots, &self.form)?;
         Ok(())
     }
 
@@ -854,8 +903,8 @@ impl<'a> Work<'a> {
 
     /// What these modules import and no file of the author has: a published model or library, rules and contracts.
     fn supply(&mut self, modules: &[String]) -> Result {
-        let (_, others) = modules::closure(self.here, modules)?;
-        let ours = others.iter().any(|name| name.split('.').next() == Some(modules::GENERATED));
+        let (_, others) = modules::closure(self.here, &self.lean.roots, modules)?;
+        let ours = others.iter().any(|name| modules::generated(name));
         if ours || others.contains(MODEL) || others.contains(LIBRARY) {
             self.define()?;
         }
@@ -1023,7 +1072,7 @@ impl<'a> Work<'a> {
 
     /// Write the files below `Ethotype` that these modules import.
     fn generate(&mut self, modules: &[String]) -> Result {
-        let wanted = generated::wanted(self.here, modules)?;
+        let wanted = generated::wanted(self.here, &self.lean.roots, modules)?;
         if !wanted.is_empty() {
             generated::table(self.here)?;
         }
@@ -1404,6 +1453,7 @@ impl<'a> Work<'a> {
             let block = self.write(&stated, code, &known, &chain)?;
             for (_, label) in known.iter().filter(same) {
                 built.proofs.push(BuiltProof {
+                    file: modules::file(&stated.module),
                     label: label.clone(),
                     theorem: stated.theorem.clone(),
                     block: block.clone(),
@@ -1434,7 +1484,7 @@ impl<'a> Work<'a> {
 
     /// Check a proof from its blocks, as a wallet does, and show what it costs. Returns what is wrong.
     fn check(&mut self, contract: &str, code: &[u8], proof: &BuiltProof, below: &Below) -> Result<Option<String>> {
-        let BuiltProof { label, theorem, block } = proof;
+        let BuiltProof { file, label, theorem, block } = proof;
         let property = identity::property_id(&self.terms[label])?;
         let note = Memory::key(&["check", &checker_key(), &property, block]);
         let known = self.memory.get(&note).and_then(|text| parse_checked(&text));
@@ -1472,6 +1522,7 @@ impl<'a> Work<'a> {
         ));
         self.proved.push(Proved {
             contract: contract.into(),
+            file: file.clone(),
             label: label.clone(),
             property,
             claim,
@@ -1604,6 +1655,8 @@ struct Built {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct BuiltProof {
+    /// The file with the theorem.
+    file: String,
     label: String,
     theorem: String,
     /// The CID of the proof.
@@ -1612,7 +1665,8 @@ struct BuiltProof {
 
 impl Built {
     fn json(&self) -> String {
-        let proofs = self.proofs.iter().map(|BuiltProof { label, theorem, block }| json!([label, theorem, block]));
+        let proofs =
+            self.proofs.iter().map(|BuiltProof { file, label, theorem, block }| json!([label, theorem, block, file]));
         let proofs: Vec<Value> = proofs.collect();
         json::canonical(&json!({"library": self.library, "proofs": proofs, "problems": self.problems}))
     }
@@ -1621,7 +1675,8 @@ impl Built {
         let value = json::parse(text.as_bytes()).ok()?;
         let word = |value: &Value| value.as_str().map(String::from);
         let proof = |value: &Value| {
-            Some(BuiltProof { label: word(&value[0])?, theorem: word(&value[1])?, block: word(&value[2])? })
+            let [label, theorem, block, file] = [0, 1, 2, 3].map(|at| word(&value[at]));
+            Some(BuiltProof { file: file?, label: label?, theorem: theorem?, block: block? })
         };
         Some(Self {
             library: word(&value["library"]),
@@ -1712,6 +1767,7 @@ mod tests {
         let block = models::deflate(format!("{}\n", header.line(&[0, 1])).as_bytes(), 6);
         let proof = Proved {
             contract: "token".into(),
+            file: "Token.lean".into(),
             label: "plain".into(),
             property: identity::property_id(&terms["plain"]).unwrap(),
             claim: Claim::Fail,
@@ -1735,10 +1791,11 @@ mod tests {
                 catalog: Store::new(here).put(&catalog, Codec::Raw).unwrap(),
                 index: Some(index),
                 model: Some(identity::model_cid(terms["own"].model())),
-                passed: steps(here, &form).unwrap().into_iter().map(|step| step.digest).collect(),
+                passed: steps(here, &[], &form).unwrap().into_iter().map(|step| step.digest).collect(),
                 proofs: proofs.clone(),
                 rules: entries(&terms).unwrap(),
-                sources: all_sources(here, &sources(here, &form).unwrap()).unwrap(),
+                sources: sources(here, &[], &form).unwrap(),
+                contracts: contracts(here, &form).unwrap(),
                 ..Note::default()
             };
             Store::new(here).save(&note.json()).unwrap();
@@ -1821,10 +1878,11 @@ mod tests {
             index: Some(index.clone()),
             model: Some(identity::model_cid(terms["own"].model())),
             names: names.clone(),
-            passed: steps(here, &form).unwrap().into_iter().map(|step| step.digest).collect(),
+            passed: steps(here, &[], &form).unwrap().into_iter().map(|step| step.digest).collect(),
             proofs: proofs.clone(),
             rules: entries(&terms).unwrap(),
-            sources: all_sources(here, &sources(here, &form).unwrap()).unwrap(),
+            sources: sources(here, &[], &form).unwrap(),
+            contracts: contracts(here, &form).unwrap(),
             ..Note::default()
         };
         let save = |note: &Note| {
@@ -1985,7 +2043,8 @@ mod tests {
         for bad in ["", "PASS", "PASS 1 2 3", "PASS 1 2 3 x", "UNKNOWN 1 2 3 -"] {
             assert_eq!(parse_checked(bad), None);
         }
-        let proof = BuiltProof { label: "a".into(), theorem: "T.a".into(), block: "bafk".into() };
+        let proof =
+            BuiltProof { file: "T.lean".into(), label: "a".into(), theorem: "T.a".into(), block: "bafk".into() };
         for library in [None, Some("bafy".to_string())] {
             let built = Built { library, proofs: vec![proof.clone()], problems: vec!["no \"sorry\"".into()] };
             assert_eq!(Built::parse(&built.json()), Some(built));

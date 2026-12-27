@@ -404,6 +404,51 @@ def lake(work, home, note):
     assert (project.folder / ".lake/build/lib/lean/rules/Short.olean").is_file()
 
 
+def packages(work, home):
+    """A change counts wherever Lake finds a module: in the folder of a library, and in a package beside the project."""
+    if not LAKE:
+        return
+    pin = (ROOT / "lean/lean-toolchain").read_text()
+    kit = Project(work / "kit", {"lean-toolchain": pin, "deep/Kit.lean": "theorem Kit.few (n : Nat) (h : n < 3) : n < 5 := Nat.lt_trans h (by decide)\n",
+                                 "lakefile.toml": 'name = "kit"\nsrcDir = "deep"\n[[lean_lib]]\nname = "Kit"\n'}, home)
+    project = Project(work / "packages", {
+        "ethotype.toml": 'model = ["Low"]\n[properties]\nshort = "Short.lean"\n[contracts.token]\ncode = "token.hex"\nproofs = ["Token.lean"]\n',
+        "token.hex": "00", "Low.lean": "def Low.limit : Nat := 7\n",
+        "Short.lean": "import Low\ndef Short (code : ByteArray) : Prop := code.size < Low.limit\n",
+        "Token.lean": "import Short\nimport Ethotype.Token\ntheorem Token.short : Short Token.code := by unfold Short; decide +kernel\n"}, home)
+    project.run("build")
+    old = project.note()
+    # With a lakefile, nothing counts that Ethotype has compiled itself. The model is another one in the folder of Lake.
+    (project.folder / "Low.lean").unlink()
+    project.write({"src/Low.lean": "def Low.limit : Nat := 5\n", "lean-toolchain": pin,
+                   "Token.lean": "import Short\nimport Kit\nimport Ethotype.Token\n"
+                                 "theorem Token.short : Short Token.code := Kit.few _ (by decide +kernel)\n",
+                   "lakefile.toml": 'name = "author"\n[[require]]\nname = "kit"\npath = "../kit"\n[[lean_lib]]\nname = "Author"\n'
+                                    'globs = ["Short", "Token", "Ethotype.+"]\n[[lean_lib]]\nname = "Low"\nsrcDir = "src"\n'})
+    project.run("build")
+    note, node = project.note(), work / "packages-node"
+    assert note["model"] != old["model"] and [proof["claim"] for proof in note["proofs"]] == ["PASS"]
+    before = project.publish(node)[1]
+    project.run("show", "short")
+    # A proof imports the one, and the model of the rules is in the other.
+    for place, name, reason in ((kit, "deep/Kit.lean", "The proofs in Token.lean about token have not passed"),
+                                (project, "src/Low.lean", "Project changed. Run ethotype build again"),
+                                (kit, "lakefile.toml", "Project changed. Run ethotype build again")):
+        text = (place.folder / name).read_text()
+        place.write({name: text + "\n"})
+        said, sent = project.publish(node, status=2)
+        assert reason in said.stderr and not sent, said
+        project.run("build")
+        assert project.publish(node)[1] == before
+        place.write({name: text})
+        project.run("build")
+    # A copy of the folder has its own files.
+    shutil.copytree(project.folder, work / "moved", symlinks=True)
+    copy = Project.__new__(Project)
+    copy.folder, copy.env = work / "moved", project.env
+    assert "Project changed" in copy.publish(node, status=2)[0].stderr
+
+
 def unasked(work, home):
     """Compiling a project runs its code. In a project from somewhere else only `build` and `prove` do that."""
     ran = work / "RAN"
@@ -532,6 +577,76 @@ def meaning(work, home):
         "Token.rule is no proof of rule for a wallet", "A premise is a rule on the same model")
 
 
+def listed(work, home):
+    """A build counts for publishing while ethotype.toml and all contracts are what it has read."""
+    head = ('model = ["Words"]\nlibrary = ["Facts"]\n[properties]\nshort = "Short.lean"\nsmall = "Small.lean"\n'
+            '[contracts.one]\ncode = "one.hex"\nproofs = ["One.lean"]\n')
+    two = '[contracts.two]\ncode = "two.hex"\nproofs = ["Two.lean"]\n'
+    three = '[contracts.three]\ncode = "three.hex"\nproofs = ["Three.lean"]\n'
+    small = "theorem Two.small : Small Two.code := by unfold Small; decide +kernel\n"
+    project = Project(work / "listed", {
+        "ethotype.toml": head + two + three, "one.hex": "00", "two.hex": "0000", "three.hex": "000000",
+        "Three.lean": "import Small\nimport Ethotype.Three\n" + small.replace("Two", "Three"),
+        # A model can be about a contract too, and the first build writes the file of that contract.
+        "Words.lean": "import Ethotype.One\nnoncomputable def Words.limit : Nat := One.code.size + 4\n",
+        "Short.lean": "import Words\ndef Short (code : ByteArray) : Prop := code.size < Words.limit\n",
+        "Small.lean": "import Words\ndef Small (code : ByteArray) : Prop := code.size < Words.limit + 4\n",
+        "Facts.lean": "theorem Nat.few (n : Nat) (h : n < 3) : n < 9 := Nat.lt_trans h (by decide)\n",
+        "One.lean": "import Short\nimport Small\nimport Facts\nimport Ethotype.One\nimport Ethotype.Two\n"
+                    "theorem One.small : Small One.code := Nat.few _ (by decide +kernel)\n"
+                    "theorem One.short (_ : Small One.code) : Short One.code := by unfold Short; decide +kernel\n",
+        "Two.lean": "import Short\nimport Small\nimport Facts\nimport Ethotype.Two\n" + small
+                    + "theorem Two.short : Short Two.code := by unfold Short; decide +kernel\n"}, home, **NOWHERE)
+    project.run("build")
+    # One proof here rests on another one here.
+    assert project.run("check", "short", "one.hex").stdout.startswith("PASS")
+    node = work / "listed-node"
+    before = project.publish(node)[1]
+
+    def stale(files, reason, *commands):
+        """After this edit and these commands `publish` sends nothing, until there is a build."""
+        old = {name: (project.folder / name).read_text() for name in files}
+        project.write(files)
+        for command in commands:
+            project.run(*command)
+        said, sent = project.publish(node, status=2)
+        assert reason in said.stderr and not sent, said
+        project.run("build")
+        sent = project.publish(node)[1]
+        project.write(old)
+        project.run("build")
+        assert project.publish(node)[1] == before
+        return sent
+
+    changed = "Project changed. Run ethotype build again"
+    # What ethotype.toml lists no more, and the rules are the same.
+    for rest in (two + three.replace('proofs = ["Three.lean"]\n', ""), two):
+        assert len(stale({"ethotype.toml": head + rest}, changed)) < len(before)
+    # The contract is still there, so only the proof of its other theorem goes.
+    assert len(stale({"ethotype.toml": head + three + two.replace('"Two.lean"', '{ file = "Two.lean", theorem = "Two.short" }')},
+                     "The proofs in Two.lean about two have not passed")) < len(before)
+    # The other contract that a proof imports has changed, and only its own proofs have passed since then.
+    stale({"two.hex": "000000"}, "The proofs in One.lean about one have not passed", ("prove", "small", "two"))
+    # What a file does not prove any more is gone with the next proof in it.
+    text = (project.folder / "Two.lean").read_text()
+    project.write({"Two.lean": text.replace(small, "")})
+    project.run("prove", "short", "two")
+    assert [proof["theorem"] for proof in project.note()["proofs"]] == ["One.short", "One.small", "Three.small", "Two.short"]
+    assert len(project.publish(node)[1]) < len(before)
+
+
+def direct(work, home):
+    """`env lean` with a file that imports what Ethotype writes and what ethotype.toml names by a CID."""
+    use = "import Ethotype.Token\nexample : Token.code.size = {} := by decide +kernel\n"
+    project = Project(work / "direct", {"ethotype.toml": '[properties]\nshort = "Short.lean"\n[contracts.token]\ncode = "token.hex"\n',
+                                       "Short.lean": AUTHOR["rules/Short.lean"], "token.hex": "00", "Use.lean": use.format(1)}, home)
+    project.run("build")
+    assert not (project.folder / "Ethotype").exists()
+    project.run("env", "lean", "Use.lean")
+    project.write({"token.hex": "0000", "Use.lean": use.format(2)})
+    project.run("env", "lean", "Use.lean")
+
+
 def sides(work, home):
     """The rule can stand on either side of ↔, also beside a function that returns a Bool."""
     bounded = "Bounded Token.code most"
@@ -603,7 +718,7 @@ def main():
                     pool.submit(prover, work, blocks, note), pool.submit(renamed, work, home),
                     pool.submit(mistakes, work, home), pool.submit(unasked, work, home),
                     pool.submit(meaning, work, home), pool.submit(limits, work, home), pool.submit(lake, work, home, note),
-                    pool.submit(sides, work, home)]
+                    *(pool.submit(part, work, home) for part in (sides, listed, direct, packages))]
             for job in jobs:
                 job.result()
     print("A project, what it publishes, a stranger's proofs of its rules, Lake, and what each of them can get wrong")

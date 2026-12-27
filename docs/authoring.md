@@ -135,7 +135,7 @@ Wallets need no update. They fetch the definitions with the rule and check them 
 
 ### Use Lake and other packages
 
-Definitions and proofs can come from Mathlib or any other package. If the folder has a `lakefile.toml` or a `lakefile.lean`, `build` lets Lake compile the modules that `ethotype.toml` names. Lake comes with a [full installation of Lean](https://lean-lang.org/install). The wallet of a reader needs neither Lake nor your packages: model, library and proofs have everything that they use in them. [The full EVM examples](../examples/full-model/) are such a project.
+Definitions and proofs can come from Mathlib or any other package. If the folder has a `lakefile.toml` or a `lakefile.lean`, `build` lets Lake compile the modules that `ethotype.toml` names. Lake comes with a [full installation of Lean](https://lean-lang.org/install). The wallet of a reader needs neither Lake nor your packages: model, library and proofs have everything that they use in them. `publish` also notices a change in a library with a folder of its own and in a package that the lakefile names by a path. For a package from Git, the revision in `lake-manifest.json` counts. [The full EVM examples](../examples/full-model/) are such a project.
 
 ### Use a model that somebody has published
 

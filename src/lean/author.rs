@@ -46,6 +46,8 @@ pub struct Wanted {
 pub struct Stated {
     /// Its rule, by the place among those that were given.
     pub rule: usize,
+    /// The module that has it.
+    pub module: String,
     pub theorem: String,
     pub claim: Claim,
     /// How many libraries it needs, counted from the lowest one.
@@ -295,6 +297,7 @@ fn stated(value: &Value) -> Option<Stated> {
     };
     Some(Stated {
         rule: number(&value["rule"])?,
+        module: value["module"].as_str()?.into(),
         theorem: value["theorem"].as_str()?.into(),
         claim: Claim::ALL.into_iter().find(|known| known.name() == name)?,
         level: number(&value["level"])?,

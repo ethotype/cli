@@ -1,12 +1,17 @@
 //! The note about the last build, `.ethotype/build.json`.
 use crate::{composition::Claim, ipfs::Listed, json};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 /// A proof that has passed the check of a wallet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proved {
     pub contract: String,
+    /// The file with the theorem.
+    pub file: String,
     pub label: String,
     pub property: String,
     pub claim: Claim,
@@ -35,6 +40,10 @@ pub struct Note {
     pub rules: BTreeMap<String, String>,
     /// A digest of everything that the rules come from.
     pub sources: String,
+    /// A digest of the contracts and of what ethotype.toml says about their proofs.
+    pub contracts: String,
+    /// More folders with modules that Lake builds for the project, see `Lean::roots`.
+    pub roots: Vec<PathBuf>,
 }
 
 fn word(value: &Value) -> Option<String> {
@@ -48,8 +57,8 @@ fn maybe(value: &Value) -> Option<Option<String>> {
 
 impl Proved {
     fn json(&self) -> Value {
-        let Self { contract, label, property, claim, proof, digest, theorem } = self;
-        json!({"contract": contract, "rule": label, "property": property, "claim": claim.name(), "proof": proof,
+        let Self { contract, file, label, property, claim, proof, digest, theorem } = self;
+        json!({"contract": contract, "file": file, "rule": label, "property": property, "claim": claim.name(), "proof": proof,
             "sha256": digest, "theorem": theorem})
     }
 
@@ -57,6 +66,7 @@ impl Proved {
         let claim = value["claim"].as_str()?;
         Some(Self {
             contract: word(&value["contract"])?,
+            file: word(&value["file"])?,
             label: word(&value["rule"])?,
             property: word(&value["property"])?,
             claim: Claim::ALL.into_iter().find(|known| known.name() == claim)?,
@@ -69,10 +79,11 @@ impl Proved {
 
 impl Note {
     pub fn json(&self) -> String {
-        let Self { catalog, index, model, library, names, passed, proofs, rules, sources } = self;
+        let Self { catalog, index, model, library, names, passed, proofs, rules, sources, contracts, roots } = self;
         let proofs: Vec<Value> = proofs.iter().map(Proved::json).collect();
         json::canonical(&json!({"catalog": catalog, "index": index, "model": model, "library": library,
-            "names": names, "passed": passed, "proofs": proofs, "properties": rules, "sources": sources}))
+            "names": names, "passed": passed, "proofs": proofs, "properties": rules, "sources": sources,
+            "contracts": contracts, "roots": roots}))
     }
 
     pub fn parse(text: &str) -> Option<Self> {
@@ -90,6 +101,12 @@ impl Note {
             proofs: value["proofs"].as_array()?.iter().map(Proved::parse).collect::<Option<_>>()?,
             rules: words("properties")?,
             sources: word(&value["sources"])?,
+            contracts: word(&value["contracts"])?,
+            roots: value["roots"]
+                .as_array()?
+                .iter()
+                .map(|root| root.as_str().map(PathBuf::from))
+                .collect::<Option<_>>()?,
         })
     }
 }
@@ -120,6 +137,7 @@ mod tests {
         let word = |text: &str| text.to_string();
         Proved {
             contract: word("token"),
+            file: word("Token.lean"),
             label: word(label),
             property: word("rule"),
             claim,
@@ -139,6 +157,8 @@ mod tests {
             proofs: vec![proved("x", Claim::Iff, "p")],
             rules: [("x".into(), "rule".into())].into(),
             sources: "s".into(),
+            contracts: "t".into(),
+            roots: vec!["/kit".into()],
             ..Note::default()
         };
         assert_eq!(Note::parse(&note.json()), Some(note.clone()));
