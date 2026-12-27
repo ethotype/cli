@@ -7,7 +7,7 @@
 The wallet chooses the rule, reads the deployed runtime from its Ethereum node and checks a proof it discovers over IPFS. It finds the proof index of a publisher in the [root](catalogs.md) that their domain names. A property CID alone leads to no publisher, and none comes with Ethotype. So read the rules of the publisher once with `ethotype list`, or name the index in [`ETHOTYPE_INDEXES`](#proof-indexes).
 
 ```sh
-ethotype list winterlock.app    # once, to learn where its proofs are
+ethotype list wallet.winterlock.app    # once, to learn where its proofs are
 property=bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe
 ethotype check "$property" "$address"
 ```

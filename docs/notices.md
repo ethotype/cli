@@ -12,24 +12,24 @@ So a publisher can say this in a list of notices. A check reads the lists and an
 `ethotype show` prints the CID of a rule's model as `Definitions`, and after it what publishers say against this model.
 
 ```console
-$ ethotype show right-to-exit
+$ ethotype show sole-exit-permission-48h
 …
 Property     bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe
 Definitions  bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba
-Notice       winterlock.app: The model is known to be wrong. SSTORE refunds are wrong.
+Notice       wallet.winterlock.app: The model is known to be wrong. SSTORE refunds are wrong.
 ```
 
 A check first works as always: it finds a proof and Lean checks it. Only if Lean says PASS or FAIL does the check look for notices about the model. If one speaks against this check, the answer is UNKNOWN with exit code 2, and the reason names the source and the notice.
 
 ```console
-$ ethotype check right-to-exit runtime.hex
-UNKNOWN source=runtime Lean accepted a proof, but its verdict does not count, because a notice speaks against the model of this rule. winterlock.app: The model is known to be wrong. SSTORE refunds are wrong. To let the verdict count anyway, add --accept-model bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba
+$ ethotype check sole-exit-permission-48h runtime.hex
+UNKNOWN source=runtime Lean accepted a proof, but its verdict does not count, because a notice speaks against the model of this rule. wallet.winterlock.app: The model is known to be wrong. SSTORE refunds are wrong. To let the verdict count anyway, add --accept-model bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba
 ```
 
 The answer does not say whether Lean found PASS or FAIL. With `--json` the result has the same reason and these fields:
 
 ```json
-{"model":"bafyreihdtu…","notices":[{"applies":true,"kind":"wrong","reason":"SSTORE refunds are wrong.","source":"winterlock.app"}],"reason":"Lean accepted a proof, but …","verdict":"UNKNOWN"}
+{"model":"bafyreihdtu…","notices":[{"applies":true,"kind":"wrong","reason":"SSTORE refunds are wrong.","source":"wallet.winterlock.app"}],"reason":"Lean accepted a proof, but …","verdict":"UNKNOWN"}
 ```
 
 | Field | Meaning |
@@ -44,8 +44,8 @@ A result without notices and with every list read has none of these fields.
 A notice that does not speak against this check changes nothing in the answer. It is still shown: on stderr for a line, in `notices` for JSON, and as a row of the answer on a terminal. A check of all rules of a domain says it once, not for each rule.
 
 ```console
-$ ethotype check right-to-exit runtime.hex
-Notice from winterlock.app: The model describes chain 1 only before 2027-01-26T14:40:23Z. Amsterdam changes the EVM. It does not speak against this check.
+$ ethotype check sole-exit-permission-48h runtime.hex
+Notice from wallet.winterlock.app: The model describes chain 1 only before 2027-01-26T14:40:23Z. Amsterdam changes the EVM. It does not speak against this check.
 PASS source=runtime proof=bafkreiaczgmuwdbw5jqqpbkpy7qtub7u2x2rjdojgqvrhxe752nbwjlpkm runtime_sha256=eabc7a70…
 ```
 
@@ -69,8 +69,8 @@ A notice of a kind that this version does not know, or with fields that it canno
 Read the notice. If you still want the verdict, name the model with its exact CID:
 
 ```console
-$ ethotype check right-to-exit runtime.hex --accept-model bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba
-Notice from winterlock.app: The model is known to be wrong. SSTORE refunds are wrong. You accept the model with --accept-model, so the verdict stands.
+$ ethotype check sole-exit-permission-48h runtime.hex --accept-model bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba
+Notice from wallet.winterlock.app: The model is known to be wrong. SSTORE refunds are wrong. You accept the model with --accept-model, so the verdict stands.
 PASS source=runtime proof=bafkreiaczgmuw… runtime_sha256=eabc7a70… accepted_model=bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba
 ```
 
@@ -80,7 +80,7 @@ The line of a verdict that stands against a notice ends with `accepted_model=`, 
 
 | The rule is named as | Lists that count |
 |---|---|
-| `DOMAIN/NAME`, or `DOMAIN` for all of its rules | The list of that domain and the list of `ethotype.eth`. For a rule from `winterlock.app` these are the lists of `winterlock.app` and `ethotype.eth`. |
+| `DOMAIN/NAME`, or `DOMAIN` for all of its rules | The list of that domain and the list of `ethotype.eth`. For a rule from `wallet.winterlock.app` these are the lists of `wallet.winterlock.app` and `ethotype.eth`. |
 | `ROOT_CID/NAME`, or `ROOT_CID` for all of its rules | The list in that root and the list of `ethotype.eth`. |
 | A name in `ethotype.toml` that `ethotype add`, `init` or `prove` saved from a domain or a root, so its entry has a `source` | The list of that domain or root and the list of `ethotype.eth`, also in a project with contracts and rules of its own. |
 | A property CID, a fetched copy, or a rule of your own project | The list of `ethotype.eth`. |

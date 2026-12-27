@@ -1,0 +1,8 @@
+# dex.winterlock.app · bafkreiggcbgxgo7ib4syejh4eri4iuplll6ywn4tzav76xvgrpltivyg5i
+indexes = ["bafyreifsy6ib3p5pjio7gyuhf5omssrem3xohe5shfvzcbrbyifffdhnu4"]
+
+[properties.manager-only-entry]
+cid = "bafyreicydwcoieddc65xd53gels4eqdrmoumpdy7owdehl473j2zdhephu"
+details = "Asked of a Uniswap v4 hook, for example by a router before it trades through a pool with that hook. Name the pool manager of the chain with --input manager=ADDRESS. For every message whose calldata begins with the selector of one of the ten callbacks of IHooks, and for every execution of it that succeeds, that is, neither reverts nor stops with an error: the caller is this address. Value, gas, state and block are arbitrary. The rule does not say that a callback can succeed at all, and nothing about what a callback does. Model: the EVM of Jaune for the forks Prague, Osaka, BPO1 and BPO2. It says nothing about later forks such as Amsterdam."
+fail = "Some message from another account than this pool manager makes a callback of the hook succeed."
+summary = "Can only the pool manager that you name make a callback of this Uniswap v4 hook succeed?"

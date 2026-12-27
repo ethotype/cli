@@ -278,7 +278,8 @@ pub fn library_overview(data: &Overview) -> String {
     if data.catalogs.is_empty() {
         // No catalog comes with the program. The domain is only an example.
         lines.push(
-            "No known catalogs. Read one with ethotype list DOMAIN, for example ethotype list winterlock.app.".into(),
+            "No known catalogs. Read one with ethotype list DOMAIN, for example ethotype list wallet.winterlock.app."
+                .into(),
         );
         return lines.join("\n");
     }
@@ -339,11 +340,11 @@ mod tests {
     #[test]
     fn a_rule_is_shown_with_its_check() {
         let rule = |inputs: &str| Rule::plain(format!("pcc-rule-v1{inputs}\nc True\n"));
-        let text = overview(&rule(""), "winterlock.app/right-to-exit", None).unwrap();
+        let text = overview(&rule(""), "wallet.winterlock.app/sole-exit-permission-48h", None).unwrap();
         // The words of a catalog need a catalog. A name alone promises nothing.
         assert_eq!(
             text,
-            "Check        ethotype check winterlock.app/right-to-exit TARGET\n             \
+            "Check        ethotype check wallet.winterlock.app/sole-exit-permission-48h TARGET\n             \
              TARGET is a contract address or a file with runtime bytecode."
         );
         let about = note(&[("summary", "Can the owner leave?"), ("details", "FAIL is no verdict here.")]);

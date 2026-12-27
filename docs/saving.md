@@ -5,19 +5,19 @@ Use `ethotype fetch` to take a copy of one rule with you. To remember just its n
 Run these commands in a writable directory with internet access.
 
 ```sh
-ethotype list winterlock.app
-ethotype fetch winterlock.app/right-to-exit
-cd right-to-exit
+ethotype list wallet.winterlock.app
+ethotype fetch wallet.winterlock.app/sole-exit-permission-48h
+cd sole-exit-permission-48h
 cat statement.txt
 ```
 
-To choose a different directory, use `ethotype fetch winterlock.app/right-to-exit --out review`. The destination must be new, and its parent must exist. The short name stays `right-to-exit` even if you rename the directory.
+To choose a different directory, use `ethotype fetch wallet.winterlock.app/sole-exit-permission-48h --out review`. The destination must be new, and its parent must exist. The short name stays `sole-exit-permission-48h` even if you rename the directory.
 
 ## Find saved copies and domains
 
 Run `ethotype list` outside a project, or `ethotype list --all` anywhere. The overview includes a command to reopen each fetched directory. If you move a directory or have a copy from an earlier release, run `ethotype list` inside it once to remember its location. Missing copies disappear from the overview. Ethotype only looks at recorded paths.
 
-No list of rules comes with the CLI. Until you read one, the overview only says how: `ethotype list DOMAIN`, for example `ethotype list winterlock.app`. After a successful lookup, Ethotype remembers the latest list of names and CIDs it saw for that domain, and the [proof indexes](ipfs.md#proof-indexes) that its root names. Use `ethotype list DOMAIN` to refresh it. The offline overview is for discovery. A full reference such as `winterlock.app/right-to-exit` still resolves online and checks never fall back to a cached selection. Use `ethotype add` to pin a choice or `ethotype fetch` to keep the rule itself.
+No list of rules comes with the CLI. Until you read one, the overview only says how: `ethotype list DOMAIN`, for example `ethotype list wallet.winterlock.app`. After a successful lookup, Ethotype remembers the latest list of names and CIDs it saw for that domain, and the [proof indexes](ipfs.md#proof-indexes) that its root names. Use `ethotype list DOMAIN` to refresh it. The offline overview is for discovery. A full reference such as `wallet.winterlock.app/sole-exit-permission-48h` still resolves online and checks never fall back to a cached selection. Use `ethotype add` to pin a choice or `ethotype fetch` to keep the rule itself.
 
 For scripts, `ethotype list --all --json` returns `catalogs` and `fetched`. A listing of one domain or project with `--json` returns its name-to-CID map.
 
@@ -29,11 +29,11 @@ Move the whole directory to a machine with the same reviewed Ethotype installati
 
 ```sh
 ethotype list
-ethotype id right-to-exit
-ethotype show right-to-exit
+ethotype id sole-exit-permission-48h
+ethotype show sole-exit-permission-48h
 ```
 
-Use the short name here. The full name `winterlock.app/right-to-exit` asks the domain for its current choice. Compare the ID with the property CID you recorded during review. Someone who replaces an entire directory can replace its recorded ID too.
+Use the short name here. The full name `wallet.winterlock.app/sole-exit-permission-48h` asks the domain for its current choice. Compare the ID with the property CID you recorded during review. Someone who replaces an entire directory can replace its recorded ID too.
 
 ## What's in the directory?
 
@@ -48,16 +48,16 @@ Use the short name here. The full name `winterlock.app/right-to-exit` asks the d
 
 Ethotype checks that the expression and model produce the recorded CID, compares the descriptor byte for byte and validates the export. It never runs code from the saved directory or trusts the text preview as evidence.
 
-The copy contains the rule. Checking a specific contract also requires its bytecode and proof data, plus access to any required chain observations. See the [right-to-exit walkthrough](https://github.com/johba37/proof-carrying-contracts/blob/35af92bce5e5a226d4bce829ecc0ef620926923a/docs/exit.md) for what the rule covers and the [offline quickstart](../examples/quickstart/) for an example with supplied proofs.
+The copy contains the rule. Checking a specific contract also requires its bytecode and proof data, plus access to any required chain observations. See the [sole-exit-permission-48h walkthrough](https://github.com/johba37/proof-carrying-contracts/blob/35af92bce5e5a226d4bce829ecc0ef620926923a/docs/exit.md) for what the rule covers and the [offline quickstart](../examples/quickstart/) for an example with supplied proofs.
 
 ## Export a single file
 
 For scripts, select a format explicitly and redirect the output to a new file. These examples use the local copy above. The shell can overwrite an existing file when you use `>`.
 
 ```sh
-ethotype fetch --raw right-to-exit > ../exit.cbor
-ethotype fetch --predicate right-to-exit > ../exit.expr
-ethotype fetch --definitions right-to-exit > ../exit.ndjson
+ethotype fetch --raw sole-exit-permission-48h > ../exit.cbor
+ethotype fetch --predicate sole-exit-permission-48h > ../exit.expr
+ethotype fetch --definitions sole-exit-permission-48h > ../exit.ndjson
 ```
 
 The 99-byte `exit.cbor` descriptor contains two links. Keep the whole directory to reopen the property offline.

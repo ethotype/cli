@@ -187,7 +187,7 @@ pub static COMMANDS: [Command; 16] = [
             flag("--all", "Show the offline overview anywhere").exclusive(),
             flag("--json", "Print the selected view as JSON"),
         ],
-        examples: "ethotype list\nethotype list --all --json\nethotype list winterlock.app",
+        examples: "ethotype list\nethotype list --all --json\nethotype list wallet.winterlock.app",
         ..EMPTY
     },
     Command {
@@ -203,8 +203,8 @@ pub static COMMANDS: [Command; 16] = [
             PROPERTY,
             option("--print", "NAME", "Show this definition or type too, of the model or of Init and Std"),
         ],
-        examples: "ethotype show winterlock.app/right-to-exit\n\
-                   ethotype show winterlock.app/right-to-exit --print Exit.ExitWithin",
+        examples: "rule=wallet.winterlock.app/sole-exit-permission-48h\nethotype show \"$rule\"\n\
+                   ethotype show \"$rule\" --print Exit.ExitWithin",
         ..EMPTY
     },
     Command {
@@ -214,7 +214,7 @@ pub static COMMANDS: [Command; 16] = [
         about: "Print the property CID on stdout. A domain lookup reads the current rules. \
                 Inside a project, use a short name to identify the local version.",
         args: &[PROPERTY],
-        examples: "ethotype id winterlock.app/right-to-exit\nethotype id right-to-exit",
+        examples: "ethotype id wallet.winterlock.app/sole-exit-permission-48h\nethotype id sole-exit-permission-48h",
         ..EMPTY
     },
     Command {
@@ -233,8 +233,8 @@ pub static COMMANDS: [Command; 16] = [
             flag("--definitions", "Model definitions as NDJSON").exclusive(),
             flag("--predicate", "Portable expression table").exclusive(),
         ],
-        examples: "ethotype fetch winterlock.app/right-to-exit\ncd right-to-exit\n\
-                   ethotype show right-to-exit\nethotype fetch --raw right-to-exit > rule.cbor",
+        examples: "ethotype fetch wallet.winterlock.app/sole-exit-permission-48h\ncd sole-exit-permission-48h\n\
+                   ethotype show sole-exit-permission-48h\nethotype fetch --raw sole-exit-permission-48h > rule.cbor",
         ..EMPTY
     },
     Command {
@@ -275,8 +275,8 @@ pub static COMMANDS: [Command; 16] = [
                 .takes(Takes::Each),
         ],
         examples: "ethotype check size-limit runtime.hex\n\
-                   ethotype check winterlock.app/right-to-exit wallet.hex --json\n\
-                   rule=winterlock.app/safe-implementation\n\
+                   exit_rule=wallet.winterlock.app/sole-exit-permission-48h\nethotype check \"$exit_rule\" wallet.hex --json\n\
+                   rule=wallet.winterlock.app/expected-safe-implementation\n\
                    ethotype check \"$rule\" \"$address\" --input implementation=\"$expected\"",
         ..EMPTY
     },
@@ -294,7 +294,7 @@ pub static COMMANDS: [Command; 16] = [
             place("RULE", "Published rule as DOMAIN/NAME, ROOT_CID/NAME or property CID").optional().exclusive(),
             flag("--index", "Create a new IPNS proof index").exclusive(),
         ],
-        examples: "ethotype init\nethotype init winterlock.app/right-to-exit\nindex=$(ethotype init --index)\nexport ETHOTYPE_PUBLISH_INDEX=\"$index\"\n\
+        examples: "ethotype init\nethotype init wallet.winterlock.app/sole-exit-permission-48h\nindex=$(ethotype init --index)\nexport ETHOTYPE_PUBLISH_INDEX=\"$index\"\n\
                    export ETHOTYPE_INDEXES=\"$index\"",
         ..EMPTY
     },
@@ -331,7 +331,7 @@ pub static COMMANDS: [Command; 16] = [
         args: &[PROPERTY, place("RUNTIME", "File with deployed runtime hex, or a contract of ethotype.toml")],
         examples: "ethotype prove size-limit runtime.hex\n\
                    ethotype check size-limit runtime.hex\n\
-                   ethotype prove winterlock.app/quiet-transfer token.hex",
+                   ethotype prove lending.winterlock.app/quiet-transfer token.hex",
         ..EMPTY
     },
     Command {
@@ -353,7 +353,7 @@ pub static COMMANDS: [Command; 16] = [
                 Only the reference is saved. Use ethotype fetch for an offline copy. ROOT_CID/NAME works too, but \
                 then neither updates nor later notices of the publisher reach you.",
         args: &[TRACKED, REVIEWED],
-        examples: "ethotype add winterlock.app/right-to-exit\nethotype show right-to-exit",
+        examples: "ethotype add wallet.winterlock.app/sole-exit-permission-48h\nethotype show sole-exit-permission-48h",
         ..EMPTY
     },
     Command {
@@ -372,9 +372,9 @@ pub static COMMANDS: [Command; 16] = [
         about: "Review the new rule and its CID first. Replace a tracked choice in ethotype.toml \
                 only if the domain still publishes that CID. Removed rules stay pinned.",
         args: &[TRACKED, REVIEWED.required()],
-        examples: "ethotype outdated\nethotype show winterlock.app/right-to-exit\n\
+        examples: "ethotype outdated\nrule=wallet.winterlock.app/sole-exit-permission-48h\nethotype show \"$rule\"\n\
                    # Set reviewed_cid to the property CID you just reviewed.\n\
-                   ethotype update winterlock.app/right-to-exit --expect \"$reviewed_cid\"",
+                   ethotype update \"$rule\" --expect \"$reviewed_cid\"",
         ..EMPTY
     },
     Command {
@@ -706,7 +706,7 @@ pub fn introduction() -> String {
         ROOT.children().map(|(name, command)| format!("  {name:<10} {}\n", command.summary)).collect();
     format!(
         "Ethotype  ·  Proof-carrying contracts\n{PURPOSE}\n\nUsage  ethotype COMMAND [OPTIONS]\n\
-         New here? Try ethotype list winterlock.app or ethotype help tutorial.\n\n{commands}\n\
+         New here? Try ethotype list wallet.winterlock.app or ethotype help tutorial.\n\n{commands}\n\
          Try ethotype help COMMAND for examples or man ethotype for details."
     )
 }

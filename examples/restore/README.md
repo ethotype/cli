@@ -16,7 +16,7 @@ For a separate rule covering a single recovered signer, [try the CREATE2 exercis
 Run from the repository root. Ethotype retrieves the [published property and proofs](../../docs/ipfs.md) over HTTPS by default. The wallet needs the property CID and its own copy of the runtime bytes. The catalog of the publisher says where the proofs are, so read it once.
 
 ```sh
-ethotype list winterlock.app
+ethotype list wallet.winterlock.app
 rule=bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a
 ethotype check "$rule" tests/contracts/runtime/PhoneFirst.hex
 ethotype check "$rule" tests/contracts/runtime/Backdoor.hex

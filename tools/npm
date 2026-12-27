@@ -292,16 +292,18 @@ def trial(image=None):
             # The page that npm shows is the README of the package. Its links must not need files beside it.
             run(0, f"/blob/v{version()}/docs/install.md", "sh", "-c",
                 'page="$(npm root -g)/ethotype/README.md"; ! grep "](docs/" "$page" && grep "docs/install.md" "$page"')
-            run(0, "winterlock.app/right-to-exit", "ethotype", "list", "winterlock.app")
+            run(0, "wallet.winterlock.app/sole-exit-permission-48h", "ethotype", "list", "wallet.winterlock.app")
+            run(0, "lending.winterlock.app/exact-transfer", "ethotype", "list", "lending.winterlock.app")
+            run(0, "dex.winterlock.app/manager-only-entry", "ethotype", "list", "dex.winterlock.app")
             run(0, "johba37.eth/sole-exit-permission-48h", "ethotype", "list", "johba37.eth")
             example = str(ROOT / "tests/contracts/runtime/ImmediateExit.hex")
             if image and "alpine" in image:
                 # Lean needs glibc. Say so instead of downloading it.
-                run(2, "glibc", "ethotype", "check", "winterlock.app/right-to-exit", example)
+                run(2, "glibc", "ethotype", "check", "wallet.winterlock.app/sole-exit-permission-48h", example)
                 return
             # The first check installs Lean by itself.
             for name, status, verdict in (("ImmediateExit", 0, "PASS"), ("VendorVeto", 1, "FAIL"), ("Backdoor", 2, "UNKNOWN")):
-                run(status, f"\n{verdict} ", "ethotype", "check", "winterlock.app/right-to-exit",
+                run(status, f"\n{verdict} ", "ethotype", "check", "wallet.winterlock.app/sole-exit-permission-48h",
                     str(ROOT / f"tests/contracts/runtime/{name}.hex"))
             run(0, "Ethotype is ready", "ethotype", "setup")
             run(0, "Created ethotype.toml", "ethotype", "init")

@@ -16,7 +16,7 @@ flowchart LR
 
 ## Read what a domain publishes
 
-Run `ethotype list winterlock.app` to see the rules of this project. [Their source](../catalogs/winterlock.app.toml) is in this repository. The CID of the root stands for the same at a fixed time, so use it in place of the domain to read what never changes.
+Run `ethotype list wallet.winterlock.app` to see the rules of this project. [Their source](../catalogs/wallet.winterlock.app.toml) is in this repository. The CID of the root stands for the same at a fixed time, so use it in place of the domain to read what never changes.
 
 ```sh
 ethotype list "$root"
@@ -130,14 +130,14 @@ The list goes into the root of the domain, beside the rules and proofs that are 
 
 ## Use a short name
 
-Use the full name printed by `ethotype list winterlock.app` from any directory. To [save the property](saving.md) for offline inspection, run `ethotype fetch winterlock.app/right-to-exit`. This creates a new directory. Inside it, use `ethotype show right-to-exit`.
+Use the full name printed by `ethotype list wallet.winterlock.app` from any directory. To [save the property](saving.md) for offline inspection, run `ethotype fetch wallet.winterlock.app/sole-exit-permission-48h`. This creates a new directory. Inside it, use `ethotype show sole-exit-permission-48h`.
 
 To use a short name, save the property CID in the current directory’s `ethotype.toml`. This keeps the same rule even if the publisher changes the catalog. A check that finds no proof with the proof indexes it knows reads the root of the domain once more, only to learn where the proofs are. This works in a project of your own too: `add`, `update` and `outdated` treat every entry with a `cid` as a saved choice and leave your own rules alone.
 
 ```sh
-ethotype add winterlock.app/right-to-exit
-ethotype show right-to-exit
-ethotype fetch right-to-exit --out saved-exit
+ethotype add wallet.winterlock.app/sole-exit-permission-48h
+ethotype show sole-exit-permission-48h
+ethotype fetch sole-exit-permission-48h --out saved-exit
 ```
 
 ## Inspect and adopt

@@ -17,9 +17,9 @@ The first check also installs the pinned version of Lean, once. That is a downlo
 ## Check a contract
 
 ```sh
-ethotype list winterlock.app
-ethotype show winterlock.app/safe-implementation
-ethotype check winterlock.app/safe-implementation 0x4f29aA4c299e17176b48c41D67ee97aE673d29bC \
+ethotype list wallet.winterlock.app
+ethotype show wallet.winterlock.app/expected-safe-implementation
+ethotype check wallet.winterlock.app/expected-safe-implementation 0x4f29aA4c299e17176b48c41D67ee97aE673d29bC \
   --input implementation=0x41675C099F32341bf84BFc5382aF534df5C7461a
 ```
 

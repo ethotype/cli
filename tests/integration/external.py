@@ -29,7 +29,7 @@ def develop(developer, rule, runtime):
     project.contract("strict-exit", runtime.read_text(), "Proof")
     # What the example has, apart from the comment, the name of the file and the publisher.
     wanted = (example / "ethotype.toml").read_text().split("\n", 1)[1].replace("runtime.hex", "strict-exit.hex")
-    wanted = wanted.replace("winterlock.app", rule.split("/")[0])
+    wanted = wanted.replace("wallet.winterlock.app", rule.split("/")[0])
     if (project.folder / "ethotype.toml").read_text() != wanted:
         raise RuntimeError("examples/strict-exit has another ethotype.toml than init writes")
     return project
@@ -43,10 +43,10 @@ def negative_tests(developer, project):
 
     original = state()
     for label, declaration in [
-        ("unrelated theorem", "theorem StrictExit.right_to_exit : True := trivial"),
-        ("sorry", "theorem StrictExit.right_to_exit : RightToExit StrictExit.code := by sorry"),
+        ("unrelated theorem", "theorem StrictExit.sole_exit_permission_48h : True := trivial"),
+        ("sorry", "theorem StrictExit.sole_exit_permission_48h : SoleExitPermission_48h StrictExit.code := by sorry"),
     ]:
-        project.write(Proof=f"import Ethotype.RightToExit\nimport Ethotype.StrictExit\n{declaration}\n")
+        project.write(Proof=f"import Ethotype.SoleExitPermission_48h\nimport Ethotype.StrictExit\n{declaration}\n")
         out = project.run("build", status=2) + project.run("publish", status=2)
         if out or state() != original:
             raise RuntimeError(f"Rejected {label} produced a CID, pin or publication")
@@ -60,9 +60,9 @@ def exercise(reader, project, negatives):
         first = rpc(url, "eth_accounts")[1]
         address = deploy(url, project, "StrictExit", first, source="StrictExit.sol")
         runtime = project / "StrictExit.hex"
-        prop, snapshot = publish_rule(community, label="right-to-exit")
+        prop, snapshot = publish_rule(community, label="sole-exit-permission-48h")
         print(f"Root {snapshot}")
-        work = develop(developer, f"{snapshot}/right-to-exit", runtime)
+        work = develop(developer, f"{snapshot}/sole-exit-permission-48h", runtime)
         if negatives:
             negative_tests(developer, work)
 
@@ -76,7 +76,7 @@ def exercise(reader, project, negatives):
         print("$ ethotype build && ethotype publish")
         work.write(Proof=(ROOT / "examples/strict-exit/Proof.lean").read_text())
         work.publish()
-        proof = work.proof("right-to-exit", "strict-exit")
+        proof = work.proof("sole-exit-permission-48h", "strict-exit")
         before = received(client)
         print(f"$ ethotype check {prop} {address}")
         result = cli(client, reader, "check", prop, address)

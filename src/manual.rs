@@ -284,11 +284,11 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
     page.literal(TUTORIAL.split_once("\n\n").map_or("", |(_, text)| text));
     page.raw(".SS Online inspection\nTry");
     page.literal(
-        "ethotype list winterlock.app
-ethotype show winterlock.app/right-to-exit
-ethotype fetch winterlock.app/right-to-exit
-cd right-to-exit
-ethotype show right-to-exit",
+        "ethotype list wallet.winterlock.app
+ethotype show wallet.winterlock.app/sole-exit-permission-48h
+ethotype fetch wallet.winterlock.app/sole-exit-permission-48h
+cd sole-exit-permission-48h
+ethotype show sole-exit-permission-48h",
     );
     page.raw(
         ".SS Publish the tutorial project

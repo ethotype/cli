@@ -1,0 +1,26 @@
+# wallet.winterlock.app · bafkreid3l7ilq2n3vxhpvpmsrfqcuqu4b3fknz7hyabwlnp5ckin3qlzo4
+indexes = ["bafyreifdv4x633afmnjyg5foka5l7pszlul2u23qz7ctxlw34ph7u7pho4"]
+
+[properties.sole-spending-permission]
+cid = "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
+details = "The administrator can neither pay without your phone and your laptop nor refuse a payment that both approve. The rule reads the answer of canWithdraw(bool,bool,bool). Each flag stands for an approval that was authenticated elsewhere. It knows two compiled example contracts. Other bytecode can't pass, even if its policy is the same."
+fail = "Somebody can pay without both of your keys, or be refused with both, or the rule doesn't know this bytecode."
+summary = "Are both of your keys required for every payment, and always enough?"
+
+[properties.sole-exit-permission-48h]
+cid = "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
+details = "You are the owner. You pick a new implementation, and the contract points to it after one call, or after a second call at most 48 hours later. Calls by anyone else change nothing. The limit covers the delay in the contract. It assumes that chain time advances and that your calls are included with enough gas. The implementation pointer is storage slot 1. What the implementation itself does is not covered. In the rule, 172800#256 is 48 hours in seconds."
+fail = "You can't always switch within 48 hours, or somebody else can switch too, or the rule doesn't know this bytecode."
+summary = "Can you, and nobody else, switch the implementation within 48 hours, even if the vendor disappears?"
+
+[properties.expected-safe-implementation]
+cid = "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue"
+details = "Checks for the exact SafeProxy 1.4.1 bytecode on chain 1 and compares the implementation in storage slot 0 with the address that you supply. Get that address from a source other than the Safe itself. Owners, modules and the behavior of the implementation are not covered."
+fail = "This is no unmodified Safe 1.4.1 proxy on mainnet, or it runs another implementation than you expect."
+summary = "Does this Safe on Ethereum mainnet run the implementation that you expect?"
+
+[properties.signer-only-payment]
+cid = "bafyreifcgdxacndgz6pujwrsrlreggumjwyfeqy3mkwn2j5bceysoo7pxe"
+details = "Asked by a wallet of a single-signer account before it shows the account as the user's own. Name your signer with --input signer=ADDRESS. The rule holds when storage slot 0 of the account holds that address, the address is not zero, and this is true of every message that runs the code for the account and of every execution of it that succeeds: With empty calldata, no account of the world has changed. With calldata, the calldata has 160 bytes: recipient, amount, v, r, s, and ECRECOVER resolves the signature to your signer, over 0x19 0x00, the account, the chain id, the nonce in slot 2, the recipient and the amount. About what such a call then does the rule says little: the accounts at the end are those that a successful message of that amount to the recipient leaves, from some state in which slot 2 holds the next nonce. It does not say that the call was in that state, or that nothing else changed. It assumes that address 1 holds no EIP-7702 delegation. Model: the EVM of Jaune for the forks Prague, Osaka, BPO1 and BPO2. It says nothing about later forks such as Amsterdam."
+fail = "Storage slot 0 of the account does not hold your signer, or some call with calldata succeeds without such a signature."
+summary = "Does every successful call with calldata to this account need a signature of your signer over the recipient and the amount?"

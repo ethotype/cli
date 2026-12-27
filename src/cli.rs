@@ -1695,7 +1695,7 @@ mod tests {
                 (status, &out[..]),
                 (
                     0,
-                    "No known catalogs. Read one with ethotype list DOMAIN, for example ethotype list winterlock.app.\n"
+                    "No known catalogs. Read one with ethotype list DOMAIN, for example ethotype list wallet.winterlock.app.\n"
                 )
             );
         }

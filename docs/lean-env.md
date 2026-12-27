@@ -3,7 +3,7 @@
 To read a definition behind a published rule, ask for it by its fully qualified name.
 
 ```sh
-ethotype show winterlock.app/right-to-exit --print Exit.ExitWithin
+ethotype show wallet.winterlock.app/sole-exit-permission-48h --print Exit.ExitWithin
 ```
 
 The first expression applies `Exit.Policy` with a 172,800-second budget. Its unfolding shows three obligations. The requested definition then shows the quantifiers over states, destinations, calls and times. To review the remaining obligations against the **same property**, copy the property CID from the output and use it in both commands.

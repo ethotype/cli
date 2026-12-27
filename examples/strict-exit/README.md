@@ -11,10 +11,10 @@ cd examples/strict-exit
 forge test --offline
 forge inspect --offline StrictExit deployedBytecode > runtime.hex
 ethotype build
-ethotype check right-to-exit runtime.hex
+ethotype check sole-exit-permission-48h runtime.hex
 ```
 
-[ethotype.toml](ethotype.toml) names the [published rule](../wallet-rules/RightToExit.lean) and [its model](../wallet-rules/Exit.lean) by their CIDs, as `ethotype init winterlock.app/right-to-exit` writes them. So `build` reads both through IPFS the first time. It writes them and the 51-byte runtime as Lean files that [Proof.lean](Proof.lean) can import, and checks the proof as every wallet does. `check` should print `PASS`. Compile only trusted local Lean source.
+[ethotype.toml](ethotype.toml) names the [published rule](../wallet-rules/RightToExit.lean) and [its model](../wallet-rules/Exit.lean) by their CIDs, as `ethotype init wallet.winterlock.app/sole-exit-permission-48h` writes them. So `build` reads both through IPFS the first time. It writes them and the 51-byte runtime as Lean files that [Proof.lean](Proof.lean) can import, and checks the proof as every wallet does. `check` should print `PASS`. Compile only trusted local Lean source.
 
 The proof reduces the instructions for arbitrary calls and starting states. It shows the owner can switch in one call, outsiders cannot change storage, and the timestamp invariant holds. The wallet verifies the same [exit policy](../wallet-rules/Exit.lean#L119-L141) used by other implementations. The [tests](test/StrictExit.t.sol) also check the getter and input lengths. This controller only stores a pointer. It does not forward transactions.
 

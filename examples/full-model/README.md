@@ -9,11 +9,11 @@ This folder has four rules about what deployed bytecode does when it runs, and s
 | [`manager-only-entry`](#manager-only-entry) | Only the pool manager can make a callback of a Uniswap v4 hook succeed. | WETHHook, for the pool manager of Ethereum mainnet |
 | [`signer-only-payment`](#signer-only-payment) | Every successful call with calldata to an account carries a signature of its signer over the recipient and the amount. | The single-signer account of [`examples/recovery`](../recovery/), for every signer |
 
-The rules and proofs are published at `winterlock.app`, so you can check a contract without building anything here:
+The rules and proofs are published in the [lending](../../catalogs/lending.winterlock.app.toml), [DEX](../../catalogs/dex.winterlock.app.toml) and [wallet](../../catalogs/wallet.winterlock.app.toml) catalogs, so you can check a contract without building anything here:
 
 ```sh
-ethotype check winterlock.app/quiet-transfer 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2
-ethotype check winterlock.app/exact-transfer 0x6B175474E89094C44Da98b954EedeAC495271d0F
+ethotype check lending.winterlock.app/quiet-transfer 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2
+ethotype check lending.winterlock.app/exact-transfer 0x6B175474E89094C44Da98b954EedeAC495271d0F
 ```
 
 The first is WETH9 and the second is DAI, both on Ethereum mainnet.
@@ -242,7 +242,7 @@ and `NAME.+` to the `globs` in `lakefile.toml`. `ethotype build` compiles and ch
 
 ## The blocks
 
-These CIDs come from the files here, and `tests/full-model` compares the first one. All blocks are on IPFS. [`catalogs/winterlock.app.toml`](../../catalogs/winterlock.app.toml) lists the four rules and the index of the proofs under the name `winterlock.app`.
+These CIDs come from the files here, and `tests/full-model` compares the first one. All blocks are on IPFS. The [catalogs](../../catalogs/) list each rule with its proof index.
 
 | What | CID | Text | Compressed | Steps of the kernel |
 | --- | --- | --- | --- | --- |
