@@ -750,7 +750,7 @@ An indexer is a service with a document that lists the proofs of everybody. It h
 | `GET ADDRESS/ipfs/CID` | The bytes of a block that the document or one of its pages links, as `application/vnd.ipld.raw` |
 | `POST ADDRESS/document` | Takes a document with `proofs`, and with the proofs themselves in `blocks`. The answer is JSON, `{"document": CID, "proofs": [CID]}` with the proofs that it lists now, or `{"error": TEXT}`. |
 
-All answers have at most 1,048,576 bytes, and a reader follows no redirect. It checks each block against its CID, and the form of the document, because it knows no CID for that one.
+Both answers to `GET` have the header `Access-Control-Allow-Origin: *`, so that a page in a browser can read them. All answers have at most 1,048,576 bytes, and a reader follows no redirect. It checks each block against its CID, and the form of the document, because it knows no CID for that one.
 
 ### Blocks that come along
 
@@ -773,7 +773,7 @@ So one query for each of the two events finds the candidates, and the names have
 
 ### Roots of version 0.3
 
-A record of version 0.3 names a raw block, a root, which leads to a catalog, a list of notices and indexes of proofs. Ethotype still reads these and writes none. [The description of version 0.3](https://github.com/winterlock-eth/ethotype/blob/v0.3.0/docs/format.md#proof-indexes) has their form. A notice that a model covers a chain until some time is read as two places, this model from 0 on and none from that time on. Every other notice is read as a row in `replaced` with the kind `wrong`.
+A record of version 0.3 names a raw block, a root, which leads to a catalog, a list of notices and indexes of proofs. Ethotype still reads these and writes none. [The description of version 0.3](https://github.com/winterlock-eth/ethotype/blob/v0.3.0/docs/format.md#proof-indexes) has their form. A notice that a model covers a chain until some time is read as a list of its own with two places, this model from 0 on and none from that time on. If that time is 0, the list withholds the verdict at any time. Every other notice is read as a row in `replaced` with the kind `wrong`.
 
 ## Names
 
