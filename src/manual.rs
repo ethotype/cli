@@ -226,7 +226,7 @@ For catalog or batch checks, FAIL takes precedence over UNKNOWN, then PASS. etho
     page.paragraph(
         "ETHOTYPE_NO_CACHE",
         "Set to 1 to skip browsing history, downloaded blocks, the copies of lists of notices and the \
-         compiled Lean module cache.",
+         compiled Lean module cache. Ethotype still notes which projects you have built.",
     );
     page.raw(".SH FILES");
     page.paragraph(

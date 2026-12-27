@@ -22,6 +22,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
+LAKE = shutil.which("lake", path=os.pathsep.join([os.environ["PATH"], str(Path.home() / ".elan/bin")]))
 # A stranger has no network. Whoever asks for a block that is not there fails at once.
 NOWHERE = dict(HTTPS_PROXY="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9", ALL_PROXY="http://127.0.0.1:9")
 
@@ -176,6 +177,9 @@ def author(work, home):
     assert again.stdout == first.stdout and project.note() == note
     assert not any(word in again.stderr for word in ("Compiling", "Reading", "Checking", "Writing")), again.stderr
     assert "counted: PASS, by Token.counted" in again.stderr
+    # A rule is printed once. Another one with its name is printed again.
+    assert "T1.c0" not in again.stderr and "fun (" not in again.stderr and f"short {note['rules']['properties']['short']}" in again.stderr
+    assert (project.folder / "Ethotype/.gitignore").read_text() == "*\n"
     # What a wallet says with these blocks.
     for args, answer, status in [
             (("counted", "token.hex"), "PASS", 0), (("fits", "token.hex"), "PASS", 0), (("short", "token.hex"), "FAIL", 1),
@@ -310,7 +314,7 @@ def tampered(project, found, library):
 
 def lake(work, home, note):
     """The same sources with a lakefile. Lake builds the modules, and the blocks are the same ones."""
-    if not shutil.which("lake", path=os.pathsep.join([os.environ["PATH"], str(Path.home() / ".elan/bin")])):
+    if not LAKE:
         print("SKIPPED the project that Lake builds. Install elan to run it.", flush=True)
         return
     pin = (ROOT / "lean/lean-toolchain").read_text()
@@ -323,6 +327,50 @@ def lake(work, home, note):
     project.run("build")
     assert project.note() == dict(note, rules=dict(note["rules"], sources=project.note()["rules"]["sources"]))
     assert (project.folder / ".lake/build/lib/lean/rules/Short.olean").is_file()
+
+
+def unasked(work, home):
+    """Compiling a project runs its code. In a project from somewhere else only `build` and `prove` do that."""
+    ran = work / "RAN"
+    write = f'IO.FS.writeFile "{ran}" ""\n'
+    rule = "def SizeLimit (code : ByteArray) : Prop := code.size < 512\n#eval " + write
+    files = {"ethotype.toml": '[properties]\nsize-limit = "SizeLimit.lean"\n', "SizeLimit.lean": rule, "one.hex": "00",
+             "Use.lean": "import SizeLimit\n"}
+    lake = {"lakefile.lean": f"import Lake\nopen Lake DSL\n#eval show IO Unit from {write}package cloned\nlean_lib Rules where\n"
+                             "  globs := #[`SizeLimit]\n", "lean-toolchain": (ROOT / "lean/lean-toolchain").read_text()}
+    Project(work / "origin", files, home).run("build")
+    ran.unlink()
+    asked = (("show", "size-limit"), ("id", "size-limit"), ("check", "size-limit", "one.hex"), ("check", "--local", "one.hex"),
+             ("list",), ("fetch", "--raw", "size-limit"), ("fetch", "size-limit", "--out", "copy"), ("publish",),
+             ("prepare", "size-limit", "one.hex", "--out", "guard.json"), ("env", "lean", "Use.lean"))
+    for name, more in (("cloned-built", {}), ("cloned", {}), ("cloned-lake", lake)):
+        # The first one brings the build of its author.
+        if name == "cloned-built":
+            shutil.copytree(work / "origin", work / "copied")
+        project = Project(work / name, dict(files, **more), work / "clean-home", **NOWHERE)
+        if name == "cloned-built":
+            shutil.copytree(work / "copied/.ethotype", project.folder / ".ethotype")
+        for command in asked:
+            done = subprocess.run([ETHOTYPE, *command], cwd=project.folder, env=project.env, capture_output=True, text=True, timeout=600)
+            assert not ran.exists(), f"{name}: ethotype {' '.join(command)} ran the code of the project"
+            assert done.returncode == 2, (name, command, done)
+            # Without a node, nothing is published in any case.
+            words = "IPFS" if command[0] == "publish" else "Run ethotype build if you trust them"
+            assert words in done.stdout + done.stderr, (name, command, done)
+        if name == "cloned-lake" and not LAKE:
+            continue
+        project.run("build")
+        assert ran.exists()
+        # From now on it is a project of this user, and a change is compiled when somebody asks for the rule.
+        ran.unlink()
+        project.write({"SizeLimit.lean": rule.replace("512", "511")})
+        assert "511" in project.run("show", "size-limit").stdout and ran.exists()
+        ran.unlink()
+    # So is a new one.
+    project = Project(work / "own", {}, home)
+    project.run("init")
+    project.write({"SizeLimit.lean": rule})
+    assert "512" in project.run("show", "size-limit").stdout and ran.exists()
 
 
 def mistakes(work, home):
@@ -402,7 +450,7 @@ def main():
         shutil.copytree(work / "author/.ethotype/blocks", blocks)
         with ThreadPoolExecutor(2) as pool:
             jobs = [pool.submit(stranger, work, blocks, note), pool.submit(newcomer, work, blocks, note),
-                    pool.submit(mistakes, work, home),
+                    pool.submit(mistakes, work, home), pool.submit(unasked, work, home),
                     pool.submit(meaning, work, home), pool.submit(lake, work, home, note)]
             for job in jobs:
                 job.result()

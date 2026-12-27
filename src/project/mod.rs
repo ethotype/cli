@@ -31,8 +31,10 @@ use start::{Sheet, Starter};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
+    time::UNIX_EPOCH,
 };
 use store::{Memory, Store};
 
@@ -47,11 +49,17 @@ const STARTER: &str = "-- Example only. Replace this with the condition your app
 -- rename SizeLimit.lean as well and update the path in ethotype.toml.
 def SizeLimit (code : ByteArray) : Prop := code.size < 512
 ";
+/// So many lines of a rule are printed by a build.
+const SHOWN: usize = 40;
 /// Seconds for one step of a build that Lean does alone. The author watches it and can end it.
 const WAIT: u64 = 900;
 /// The modules with the texts of a model and of a library. The names are ours, so that no file has them.
 const MODEL_TEXT: &str = "EthotypeModelText";
 const LIBRARY_TEXT: &str = "EthotypeLibraryText";
+
+/// The private notes about the projects of this user.
+const PROJECTS: &str = "projects";
+const UNBUILT: &str = "The rules in this directory are not compiled yet. Run ethotype build if you trust them";
 
 pub type Terms = BTreeMap<String, Rule>;
 
@@ -64,6 +72,7 @@ const HERE: &str = "";
 /// ethotype init
 pub fn init() -> Result {
     create(Path::new(HERE))?;
+    mark(Path::new(HERE), cache::notes(PROJECTS).as_deref());
     say!(
         "Created ethotype.toml and SizeLimit.lean, a first rule called size-limit. Edit it as you like.\n\
          Then prove it for a contract with ethotype prove size-limit RUNTIME.hex"
@@ -159,6 +168,29 @@ fn digest(path: &Path) -> Result<String> {
     Ok(hex(&sha256(&fs::read(path).map_err(|err| Error::file(path, err))?)))
 }
 
+/// A digest of this folder. Another project at the same path is another folder.
+fn place(here: &Path) -> Option<String> {
+    let folder = if here == Path::new(HERE) { Path::new(".") } else { here }.canonicalize().ok()?;
+    let info = fs::metadata(&folder).ok()?;
+    // Not every file system knows this time.
+    let made = info.created().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).unwrap_or_default();
+    let words = [info.dev(), info.ino()].map(|number| number.to_string());
+    Some(hex(&sha256(&[folder.as_os_str().as_encoded_bytes(), format!("\0{words:?} {made:?}").as_bytes()].concat())))
+}
+
+/// Note privately that this user has created this project or asked for its code to be run.
+fn mark(here: &Path, root: Option<&Path>) {
+    if let (Some(root), Some(place)) = (root, place(here)) {
+        // Without this note, the user has to ask again.
+        let _ = cache::write(root, &place, b"");
+    }
+}
+
+/// Compiling a project runs its code. So only what the user asked for does that in a project from somewhere else.
+fn known(here: &Path, root: Option<&Path>) -> bool {
+    root.zip(place(here)).is_some_and(|(root, place)| root.join(place).is_file())
+}
+
 /// Note privately that this user compiled these rules here. A project from somewhere else could bring a build that
 /// does not match its own sources.
 fn remember(root: Option<&Path>, note: &str) {
@@ -190,14 +222,14 @@ fn earlier(store: &Store) -> Vec<Value> {
 
 /// The rules of the last build, if this user made it here and it matches the sources.
 pub fn read() -> Result<Terms> {
-    read_in(Path::new(HERE), cache::directory("builds").as_deref())
+    read_in(Path::new(HERE), cache::notes("builds").as_deref())
 }
 
 fn read_in(here: &Path, root: Option<&Path>) -> Result<Terms> {
     let store = Store::new(here);
     let form = Form::read(here)?;
     let Some(raw) = store.note() else {
-        return Err(outdated("The rules in this directory are not compiled yet. Run ethotype build if you trust them"));
+        return Err(outdated(UNBUILT));
     };
     let wrong = || invalid!("Invalid project build. Run ethotype build again");
     let note = json::parse(raw.as_bytes()).map_err(|_| wrong())?;
@@ -228,10 +260,10 @@ fn outdated(text: &str) -> Error {
     Error::new(Kind::Outdated, text)
 }
 
-/// The rules as they are now. Compiles them if they changed, like any build tool does.
+/// The rules as they are now. In a project of this user, compiles them if they changed, like any build tool does.
 pub fn current() -> Result<Terms> {
     match read() {
-        Err(err) if err.kind == Kind::Outdated => {
+        Err(err) if err.kind == Kind::Outdated && known(Path::new(HERE), cache::notes(PROJECTS).as_deref()) => {
             toolchain::require()?;
             progress("Building the rules in ethotype.toml…");
             let mut work = Work::new(Path::new(HERE), true)?;
@@ -265,6 +297,7 @@ fn names_files(entries: &toml::Table) -> bool {
 /// Build all rules and proofs. Returns the catalog CID. An error names every proof that is not done, and the rest is
 /// there nevertheless.
 pub fn build() -> Result<String> {
+    mark(Path::new(HERE), cache::notes(PROJECTS).as_deref());
     let mut work = Work::new(Path::new(HERE), false)?;
     let contracts: Vec<Contract> = work.form.contracts.values().cloned().collect();
     let proofs: Vec<&(String, Option<String>)> = contracts.iter().flat_map(|contract| &contract.proofs).collect();
@@ -318,10 +351,16 @@ pub fn env(source: &Path) -> Result<i32> {
         // The checker's own modules are there for every file.
         let own = |name: &String| !modules::shipped(name) && !lean::modules::ours(name);
         let imports: Vec<String> = modules::header(&text).0.into_iter().filter(own).collect();
-        let mut work = Work::new(here, true)?;
-        work.supply(&imports)?;
-        work.compile(&imports)?;
-        project = Some(work);
+        if !imports.is_empty() {
+            // The user named one file to run, and not what it imports.
+            if !known(here, cache::notes(PROJECTS).as_deref()) {
+                return Err(outdated(UNBUILT));
+            }
+            let mut work = Work::new(here, true)?;
+            work.supply(&imports)?;
+            work.compile(&imports)?;
+            project = Some(work);
+        }
     }
     // The project keeps its folders until Lean is done.
     lean::env(source, project.as_ref().map_or(&[], |work| &work.lean.folders))
@@ -355,6 +394,7 @@ fn prove_in(here: &Path, choice: &Choice, contract: &str, out: Option<&Path>) ->
     let label = choose(here, &mut sheet, choice)?;
     let name = target(here, &mut sheet, contract)?;
     sheet.save(&path, old.as_deref())?;
+    mark(here, cache::notes(PROJECTS).as_deref());
     let mut work = Work::new(here, true)?;
     work.rules()?;
     work.library()?;
@@ -665,7 +705,7 @@ impl<'a> Work<'a> {
         }
         let (rules, whole) = note(&key, &all_sources(self.here, &self.sources)?, &self.terms, proofs)?;
         self.store.save(&whole)?;
-        remember(cache::directory("builds").as_deref(), &rules);
+        remember(cache::notes("builds").as_deref(), &rules);
         Ok(key)
     }
 
@@ -1034,11 +1074,20 @@ impl<'a> Work<'a> {
         Ok(rule)
     }
 
-    /// What the table of a rule says. Authors compare it with what they meant.
+    /// What the table of a rule says, if no build of this project has said it yet. Authors compare it with what they
+    /// meant.
     fn show(&self, label: &str, rule: &Rule, text: &str) -> Result {
+        if self.quiet {
+            return Ok(());
+        }
         let raw = identity::predicate(rule)?;
-        self.say(&display::quoted(text.trim_end()));
-        self.say(&format!("{label} {} ({} + {} bytes)", cid(&raw, Codec::Dag), raw.len(), rule.len()));
+        let key = cid(&raw, Codec::Dag);
+        let note = Memory::key(&["shown", &place(self.here).unwrap_or_default(), label]);
+        if self.memory.get(&note).as_ref() != Some(&key) {
+            self.say(&display::quoted(&beginning(text.trim_end(), label)));
+            self.memory.put(&note, &key);
+        }
+        self.say(&format!("{label} {key} ({} + {} bytes)", raw.len(), rule.len()));
         Ok(())
     }
 
@@ -1277,6 +1326,16 @@ impl<'a> Work<'a> {
     }
 }
 
+/// So much of a rule that the rest of a build stays on the screen.
+fn beginning(text: &str, label: &str) -> String {
+    let count = text.lines().count();
+    if count <= SHOWN {
+        return text.into();
+    }
+    let first = text.lines().take(SHOWN).collect::<Vec<_>>().join("\n");
+    format!("{first}\n… and {} more lines. Read all of it with ethotype show {label}", figure((count - SHOWN) as u64))
+}
+
 /// A module that is nothing but another one.
 fn alias(folder: &Path, module: &str, of: &str, folders: &[PathBuf]) -> Result {
     let name = modules::file(module);
@@ -1416,6 +1475,32 @@ mod tests {
         symlink("nowhere", other.path().join("SizeLimit.lean")).unwrap();
         assert_eq!(create(other.path()).unwrap_err().text, "Refusing to overwrite SizeLimit.lean");
         assert_eq!(fs::read_dir(other.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn only_a_project_of_this_user_is_known() {
+        let (work, notes) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let root = Some(notes.path());
+        let here = work.path().join("project");
+        fs::create_dir(&here).unwrap();
+        assert!(!known(&here, root));
+        mark(&here, root);
+        assert!(known(&here, root) && !known(work.path(), root) && !known(&here, None));
+        fs::write(here.join("new"), "").unwrap();
+        assert!(known(&here, root));
+        // Another project that came to the same place.
+        fs::rename(&here, work.path().join("aside")).unwrap();
+        fs::create_dir(&here).unwrap();
+        assert!(!known(&here, root) && !known(&work.path().join("aside"), root));
+    }
+
+    #[test]
+    fn a_long_rule_is_cut() {
+        let text = |count: usize| (0..count).map(|line| line.to_string()).collect::<Vec<_>>().join("\n");
+        assert_eq!(beginning(&text(SHOWN), "x"), text(SHOWN));
+        let cut = beginning(&text(SHOWN + 1234), "size-limit");
+        let last = "… and 1,234 more lines. Read all of it with ethotype show size-limit";
+        assert_eq!(cut, format!("{}\n{last}", text(SHOWN)));
     }
 
     /// A project with two rules, one of them on a model, and the notes of a build of it.

@@ -113,6 +113,11 @@ pub fn write(here: &Path, module: &str, text: &str) -> Result {
     let folder = here.join(GENERATED);
     need!(!folder.is_symlink(), "Refusing to write into {GENERATED}, which is a link");
     fs::create_dir_all(&folder).map_err(|err| Error::file(&folder, err))?;
+    // Every build can write these files again, so no version control needs them.
+    let ignore = folder.join(".gitignore");
+    if !sys::present(&ignore) {
+        sys::create_new(&ignore, b"*\n")?;
+    }
     let name = file(module);
     let path = here.join(&name);
     if sys::present(&path) {
@@ -209,7 +214,8 @@ mod tests {
         assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), time);
         write(here, "Ethotype.Token", &second).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), second);
-        assert_eq!(fs::read_dir(here.join("Ethotype")).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(here.join("Ethotype")).unwrap().count(), 2);
+        assert_eq!(fs::read_to_string(here.join("Ethotype/.gitignore")).unwrap(), "*\n");
         fs::write(&path, "-- mine").unwrap();
         assert!(
             write(here, "Ethotype.Token", &first)

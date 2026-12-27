@@ -16,9 +16,11 @@ const MAX_BLOCKS: u64 = 64 << 20;
 
 /// None if caching is off or someone else could change the folder.
 pub fn directory(name: &str) -> Option<PathBuf> {
-    if sys::setting("NO_CACHE").as_deref() == Some("1") {
-        return None;
-    }
+    if sys::setting("NO_CACHE").as_deref() == Some("1") { None } else { notes(name) }
+}
+
+/// A folder for what this user has done, which is no copy of anything. None if someone else could change it.
+pub fn notes(name: &str) -> Option<PathBuf> {
     private(sys::base("XDG_CACHE_HOME", ".cache").ok()?.join("ethotype").join(name))
 }
 

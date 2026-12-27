@@ -1,7 +1,6 @@
 /dist/
 .ethotype/
 .lake/
-/examples/*/Ethotype/
 /examples/strict-exit/cache/
 /examples/strict-exit/out/
 *.ilean
