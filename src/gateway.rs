@@ -2,9 +2,9 @@
 //! every read checks the CID.
 use crate::{
     cache,
-    content::{Codec, cid, link_target, valid},
+    content::{Codec, cid, valid},
     error::{Error, Result},
-    http, invalid, limits, need, sys,
+    http, invalid, need, sys,
 };
 use std::{
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
@@ -241,60 +241,9 @@ fn cached(
     Ok(data)
 }
 
-/// The direct proof links in the canonical map of an index: names and binary CIDs.
-fn records(data: &[u8]) -> Result<Vec<(&[u8], &[u8])>> {
-    const PREFIX: &[u8] = b"\x66format\x6cpcc-index-v1";
-    const SIZE: usize = 102;
-    // The format is an entry of the map too.
-    let count = data.len().checked_sub(PREFIX.len() + 1).map_or(0, |rest| rest / SIZE + 1);
-    need!((1..=limits::ENTRIES + 1).contains(&count), "Invalid proof index size");
-    let head = match count {
-        ..24 => vec![0xa0 + count as u8],
-        24..256 => vec![0xb8, count as u8],
-        _ => vec![0xb9, (count >> 8) as u8, count as u8],
-    };
-    let entries = data
-        .strip_prefix(&head[..])
-        .and_then(|rest| rest.strip_prefix(PREFIX))
-        .filter(|rest| rest.len() == (count - 1) * SIZE)
-        .ok_or_else(|| invalid!("Invalid Ethotype proof index"))?;
-    entries.chunks(SIZE).map(|entry| map_entry(entry).ok_or_else(|| invalid!("Invalid proof link"))).collect()
-}
-
-/// Every key is a 59-byte CID string. Every value is a tag-42 link.
-fn map_entry(entry: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (name, link) = entry.strip_prefix(b"\x78\x3b")?.split_at_checked(59)?;
-    Some((name, link.strip_prefix(b"\xd8\x2a\x58\x25\x00")?))
-}
-
-/// Find the proof for key in a proof index, which is a CID or a name.
-pub fn lookup(source: &str, name: bool, key: &str) -> Result<Option<String>> {
-    search(&read(source, (!name).then_some(Codec::Dag), limits::BLOCK)?, key)
-}
-
-/// Check the whole index, also after a match.
-fn search(data: &[u8], key: &str) -> Result<Option<String>> {
-    Ok(entries(data)?.into_iter().find(|(name, _)| name == key).map(|(_, proof)| proof))
-}
-
-/// Every key of an index with the CID of its proof.
-pub fn entries(data: &[u8]) -> Result<Vec<(String, String)>> {
-    let mut found: Vec<(String, String)> = vec![];
-    for (name, binary) in records(data)? {
-        let name = std::str::from_utf8(name).ok().filter(|name| valid(name, Codec::Raw));
-        let name = name.filter(|name| found.last().is_none_or(|(last, _)| *name > last.as_str()));
-        let name = name.ok_or_else(|| invalid!("Invalid proof index key"))?;
-        let proof = link_target(binary)?;
-        need!(valid(&proof, Codec::Raw), "Expected a raw proof CID");
-        found.push((name.into(), proof));
-    }
-    Ok(found)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::identity::link;
     use std::{cell::Cell, sync::mpsc::Sender, time::Instant};
 
     const BLOCK: &[u8] = b"block";
@@ -506,75 +455,5 @@ mod tests {
         // The header never replaces an expected CID.
         let key = cid(b"other", Codec::Raw);
         assert!(verified(BLOCK.to_vec(), &cid(BLOCK, Codec::Raw), &key, Some(Codec::Raw)).is_err());
-    }
-
-    /// Sorted keys with the links that they point to.
-    fn index(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
-        let count = entries.len() + 1;
-        let mut out = match count {
-            ..24 => vec![0xa0 + count as u8],
-            24..256 => vec![0xb8, count as u8],
-            _ => vec![0xb9, (count >> 8) as u8, count as u8],
-        };
-        out.extend(b"\x66format\x6cpcc-index-v1");
-        for (key, link) in entries {
-            out.extend([&b"\x78\x3b"[..], key.as_bytes(), link].concat());
-        }
-        out
-    }
-
-    #[test]
-    fn indexes() {
-        let proof = cid(b"proof", Codec::Raw);
-        let mut entries: Vec<_> = (0..8193).map(|n: u32| (cid(&n.to_be_bytes(), Codec::Raw), link(&proof))).collect();
-        entries.sort();
-        for count in [1, 22, 23, 254, 255, 256, 8192] {
-            let data = index(&entries[..count]);
-            assert_eq!(search(&data, &entries[count - 1].0).unwrap(), Some(proof.clone()), "{count}");
-            assert_eq!(search(&data, &entries[count].0).unwrap(), None);
-        }
-        assert_eq!(search(&index(&[]), &proof).unwrap(), None);
-        assert_eq!(search(&index(&entries), &proof).unwrap_err().text, "Invalid proof index size");
-    }
-
-    #[test]
-    fn malformed_indexes() {
-        let (key, proof) = (cid(b"key", Codec::Raw), cid(b"proof", Codec::Raw));
-        let entry = |key: &str, target: &str| (key.to_string(), link(target));
-        let good = index(&[entry(&key, &proof)]);
-        assert!(search(&good, &key).is_ok());
-        let mut wrong_count = good.clone();
-        wrong_count[0] = 0xa3;
-        let mut wrong_tag = good.clone();
-        let tag = good.len() - 41;
-        wrong_tag[tag] = 0xd9;
-        for bad in [
-            good[..good.len() - 1].to_vec(),
-            [&good[..], b"x"].concat(),
-            [b"x", &good[..]].concat(),
-            replaced(&good, b"v1", b"v2"),
-            wrong_count,
-            wrong_tag,
-            index(&[entry(&key, &proof), entry(&key, &proof)]),
-            index(&[entry(&key, &cid(b"rule", Codec::Dag))]),
-            index(&[entry(&cid(b"key", Codec::Dag), &proof)]),
-            index(&[entry(&"x".repeat(59), &proof)]),
-            vec![],
-            vec![0xa1],
-        ] {
-            assert!(search(&bad, &key).is_err());
-        }
-        for cut in 0..good.len() {
-            assert!(search(&good[..cut], &key).is_err());
-        }
-        // A UnixFS directory with one file, which another tool would write for such an index.
-        let entry = [b"\x0a\x24", &link(&proof)[5..], b"\x12\x3b", key.as_bytes(), b"\x18\x05"].concat();
-        let directory = [&[0x12, entry.len() as u8], &entry[..], b"\x0a\x02\x08\x01"].concat();
-        assert!(search(&directory, &key).is_err());
-    }
-
-    fn replaced(data: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
-        let at = data.windows(from.len()).position(|part| part == from).unwrap();
-        [&data[..at], to, &data[at + from.len()..]].concat()
     }
 }

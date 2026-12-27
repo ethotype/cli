@@ -1789,8 +1789,8 @@ mod tests {
             Rule::plain(TERM)
         }
 
-        fn made(code: &[u8]) -> Vec<u8> {
-            deflate((Header::new(Claim::Pass).line(code) + "\n").as_bytes(), 9)
+        fn made(prop: &str, code: &[u8]) -> Vec<u8> {
+            deflate((Header::new(Claim::Pass).line(prop, code) + "\n").as_bytes(), 9)
         }
 
         fn word(verdict: Verdict) -> &'static str {
@@ -1836,7 +1836,7 @@ mod tests {
         /// rule and the file.
         fn proved(world: &mut Fake) -> (String, String) {
             let prop = world.publish(&term());
-            world.offer(&prop, b"\x01", &made(b"\x01"));
+            world.offer(&prop, b"\x01", &made(&prop, b"\x01"));
             on_chain(world, Some(1), Some(1000));
             (prop, world.file("code.hex", "0x01"))
         }
@@ -2261,7 +2261,7 @@ mod tests {
             let exits = Rule::new("pcc-rule-v1\nc Exit.NoOutsiderWrites\n", small());
             let (a, b) = (world.publish(&term()), world.publish(&exits));
             for prop in [&a, &b] {
-                world.offer(prop, b"\x01", &made(b"\x01"));
+                world.offer(prop, b"\x01", &made(prop, b"\x01"));
             }
             world
                 .domains
@@ -2299,7 +2299,7 @@ mod tests {
             }
             // Two rules on one model. What the first line says about the notice is not said again.
             let other = world.publish(&Rule::plain("pcc-rule-v1\nc ByteArray\nc False\nl 0 1\n"));
-            world.offer(&other, b"\x01", &made(b"\x01"));
+            world.offer(&other, b"\x01", &made(&other, b"\x01"));
             world.domains.insert(DOMAIN.into(), world.block(&catalog(&[("a", &a), ("d", &other)]).raw(), Codec::Raw));
             world.verdicts.borrow_mut().extend([Pass, Fail]);
             let (exit, out, err) = run(&world, &["check", DOMAIN, FIRST, "--accept-model", &model()]);
@@ -2345,7 +2345,7 @@ mod tests {
             let own = Rule::plain("pcc-rule-v1\nc ByteArray\nc False\nl 0 1\n");
             let (prop, _) = proved(&mut world);
             let mine = world.publish(&own);
-            world.offer(&mine, b"\x01", &made(b"\x01"));
+            world.offer(&mine, b"\x01", &made(&mine, b"\x01"));
             let choice = format!("quiet = {{ cid = \"{prop}\", source = \"{DOMAIN}\", summary = \"?\" }}\n");
             let more = "mine = \"Mine.lean\"\nbounded = { file = \"Bounded.lean\", inputs = [\"wallet:a\"] }\n\
                         [contracts.token]\ncode = \"code.hex\"\nproofs = [\"Token.lean\"]\n";

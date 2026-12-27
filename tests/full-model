@@ -135,7 +135,7 @@ def other_library(blocks, folder, proof):
     for path in blocks.iterdir():
         (folder / path.name).symlink_to(path)
     table = unpack((blocks / proof).read_bytes())
-    key = table.split(b" ")[4].decode()
+    key = table.split(b" ")[5].decode()
     listed = undag((blocks / key).read_bytes())
     text = b"".join(unpack((blocks / part).read_bytes()) for part in listed["parts"])
     number = re.search(rb'"natVal":"([0-9]+)"', text)
@@ -196,7 +196,7 @@ def main(work, project, built):
     (work / "damaged").mkdir()
     for path in blocks.iterdir():
         (work / "damaged" / path.name).symlink_to(path)
-    part = undag((blocks / unpack((blocks / proofs[key]["proof"]).read_bytes()).split(b" ")[4].decode()).read_bytes())["parts"][0]
+    part = undag((blocks / unpack((blocks / proofs[key]["proof"]).read_bytes()).split(b" ")[5].decode()).read_bytes())["parts"][0]
     (work / "damaged" / part).unlink()
     (work / "damaged" / part).write_bytes(changed((blocks / part).read_bytes()))
     ask(Wallet(work / "third", work / "damaged"), key, "UNKNOWN", codes["weth9"])

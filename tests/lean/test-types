@@ -24,7 +24,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
-from formats import save_copy  # noqa: E402
+from formats import property_cid, save_copy  # noqa: E402
 import sources  # noqa: E402
 import typed  # noqa: E402
 from typed import (CODES, ETHOTYPE, PROJECTS, PROOFS, RULES, Layer, Text, World, alone, build, check, run,  # noqa: E402
@@ -217,7 +217,7 @@ def by_hand(work):
     none = sha256(b"type-v1 0 1\ns 0\n0 0\n0\n").hexdigest()
     tables = {"hand": f"pcc-rule-v1\ns 0\nc Rule.t{one}\nt 0 {one} 0 1\nc ByteArray\nl 3 1\n",
               "void": f"pcc-rule-v1\ns 0\nt 0 {none} 0\nc ByteArray\nc Rule.t{none}\nl 2 3\n"}
-    proofs = {name: f"pcc-proof-v1 PASS {len(code)} {sha256(code).hexdigest()} - -\nc Rule.t{digits}.c0\n".encode()
+    proofs = {name: f"pcc-proof-v1 PASS {property_cid(tables[name].encode())} {len(code)} {sha256(code).hexdigest()} - -\nc Rule.t{digits}.c0\n".encode()
               for name, digits in (("hand", one), ("void", none))}
     (work / "three.hex").write_text(code.hex())
     for name in tables:

@@ -406,10 +406,10 @@ A library can name the axiom `sorryAx`, which Lean uses for an unfinished proof.
 
 ## Proofs
 
-A proof is a raw block, a compressed table. The table `bafkreiht563brac3mfdivsa3vzzgswlawtrollobv2xn6a4ox5ae2zo5wi` proves the rule about three bytes for the contract `60f400`:
+A proof is a raw block, a compressed table. The table `bafkreigcyrrs3ygshsoh4tmu3h6a5hdnial7jdtyj2r7g744sts5ekne5a` proves the rule about three bytes for the contract `60f400`:
 
 ```
-pcc-proof-v1 PASS 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 - -
+pcc-proof-v1 PASS bafyreiet5jrv2wpy7mr32n6sy74xhxp6jptlil5qai5x4na2vmrwbflsny 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 - -
 c Eq.refl 1
 c Nat
 a 0 1
@@ -420,16 +420,19 @@ a 2 3
 ### The head of a proof
 
 ```
-pcc-proof-v1 CLAIM SIZE SHA256 LIBRARY EVALUATOR PREMISE…
+pcc-proof-v1 CLAIM RULE SIZE SHA256 LIBRARY EVALUATOR PREMISE…
 ```
 
 - `CLAIM` is `PASS`, `FAIL`, `IFF` or `IF`. The first two are for rules without values, the last two for rules with values. A rule with values has no proof with the first two, and the other way round.
+- `RULE` is the CID of the rule that the proof is about.
 - `SIZE` and `SHA256` are the number of bytes of the contract and their SHA-256 in lowercase hex.
 - `LIBRARY` is the CID of the library that the proof uses, or `-`. If that library rests on others, the proof uses those too.
 - `EVALUATOR` is the number of a row for `IFF` and `IF`, and `-` for `PASS` and `FAIL`.
 - Then come 0 to 8 premises. Each one is `CONTRACTS:RULE`, the CID of a rule and the contracts that it is about, with commas between them. `0` is the contract of this proof, and `i` the i-th `code:` input of its rule. There is one contract for the premise's own contract and one for each of its `code:` inputs, and none is named twice.
 
-The head has at most 778 bytes. The rows are those of a rule, without `t` and with `r`. All numbers and names are read as in a rule. The last row is the proof.
+The head says what a proof is about, so that a proof from an unknown source needs nothing else to be found or to be put into an index. **It decides nothing.** Whoever checks a proof compares the head with the rule and the contract that he asks about, and refuses another one before Lean starts. The [statement](#statements) comes from that rule and those bytes alone.
+
+The head has at most 838 bytes. The rows are those of a rule, without `t` and with `r`. All numbers and names are read as in a rule. The last row is the proof.
 
 Each `c` and `j` of a proof names something of `Init` and `Std`, of the model, of the library that the proof names with those below it, or of a type that its rule or the rule of a premise brings. That holds for every row, also for one that nothing uses.
 
@@ -472,7 +475,7 @@ The evaluator `T` is a row of the proof, a closed term of the type `Nat → … 
 This proof has the claim `IFF`. It is about the rule with the two values, and its evaluator is row 11, `fun reserve limit => Nat.ble (3 + reserve) limit`:
 
 ```
-pcc-proof-v1 IFF 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 - 11
+pcc-proof-v1 IFF bafyreicqgfjf2oic4i7q3wjyullqv7uoyq42hnjpeue7jcblkald5vtbyi 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 - 11
 c Nat
 c Nat.ble
 c Nat.add
@@ -500,7 +503,7 @@ l 0 20
 This one has the claim `IF` and covers only a limit that fits exactly, `3 + reserve = limit`:
 
 ```
-pcc-proof-v1 IF 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 - 11
+pcc-proof-v1 IF bafyreicqgfjf2oic4i7q3wjyullqv7uoyq42hnjpeue7jcblkald5vtbyi 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 - 11
 c Nat
 c Nat.beq
 c Nat.add
@@ -541,7 +544,7 @@ l 0 33
 This one uses the library above:
 
 ```
-pcc-proof-v1 PASS 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 bafyreibecb7rzooxy636oeuk3byzq24peqsvldr4i63fdgc6pmtx53ik7q -
+pcc-proof-v1 PASS bafyreihy5pykzd53p5v2zbrb5jhlstmkzbal7a44yron4u6hnf4ca7hlqa 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 bafyreibecb7rzooxy636oeuk3byzq24peqsvldr4i63fdgc6pmtx53ik7q -
 c Top.sized
 r
 a 0 1
@@ -558,7 +561,7 @@ a 2 7
 A premise is a rule that the proof takes as a fact. So somebody has to prove it: a check has a proof for each premise as well, and that one can have premises again. This proof uses the rule about three bytes and proves another one about the same contract, `bafyreic53qb4jualkhg43ap44oupp4y5x4ftm6fxsozho7vz2jroikcjne`:
 
 ```
-pcc-proof-v1 PASS 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 - - 0:bafyreihy5pykzd53p5v2zbrb5jhlstmkzbal7a44yron4u6hnf4ca7hlqa
+pcc-proof-v1 PASS bafyreic53qb4jualkhg43ap44oupp4y5x4ftm6fxsozho7vz2jroikcjne 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 - - 0:bafyreihy5pykzd53p5v2zbrb5jhlstmkzbal7a44yron4u6hnf4ca7hlqa
 c ByteArray
 c Eq 1
 c Nat
@@ -589,7 +592,7 @@ Its proof is a function. It takes the code inputs, here none, and then a proof o
 
 All proofs of one check form a graph without cycles, with the proof of the question at its end. For each proof the checker knows which contracts its rule is about. They are all among the contract of the question and its `code:` inputs.
 
-- A proof about the contracts `s₀ … sₖ` has a premise `j₀,…:RULE`. Then there is a proof of `RULE` about the contracts `s_{j₀}, …`, in this order. Its own head has the size and the SHA-256 of `s_{j₀}`.
+- A proof about the contracts `s₀ … sₖ` has a premise `j₀,…:RULE`. Then there is a proof of `RULE` about the contracts `s_{j₀}, …`, in this order. Its own head has the CID `RULE` and the size and the SHA-256 of `s_{j₀}`.
 - That proof has the claim `PASS`. So its rule has no values. A proof with any claim can have premises.
 - All rules of the graph have the same model.
 - Each proof is needed by the question. No two are about the same rule and the same contracts.
@@ -600,7 +603,7 @@ All proofs of one check form a graph without cycles, with the proof of the quest
 
 The order matters. The meaning of the question is fixed before anything is read that a stranger wrote for the proof.
 
-1. Compare every block with its CID, and read the blocks of links and the heads. The rule comes from the CID that the question names, and the model from the rule.
+1. Compare every block with its CID, and read the blocks of links and the heads. The rule comes from the CID that the question names, and the model from the rule. Compare the head of each proof with the rule and the contract that it is needed for.
 2. Load `Init` and `Std` of the Lean of the model from the installed Lean, and the text of the model on them.
 3. Read every rule of the graph on the model alone. The kernel adds the types that a rule brings and checks the rule against its type. Compare the table with [the one table](#one-table-for-each-rule) of this rule. What a rule and its types use is held to the same three axioms as a proof.
 4. Write the statement of every proof, and let the kernel check on the model, with the types of the rules, that it is a proposition for every evaluator.
@@ -628,33 +631,45 @@ A verdict is about the model. Somebody can publish a [notice](#notices-about-mod
 
 ## Proof indexes
 
-An index says where proofs are. It is a DAG-CBOR block with up to 8,192 entries and nobody has to trust it, because every proof is checked:
+An index says where proofs are. It is a DAG-CBOR block, and nobody has to trust it, because every proof is checked:
 
 ```
 map
   "format"  "pcc-index-v1"
-  KEY       link to a raw block, a proof
-  …
+  "proofs"  map
+    RULE      map
+      CONTRACT  link to a raw block, a proof
+      …
+    …
 ```
 
-`KEY` is the CID of a raw block that nobody publishes: the bytes `70 63 63 00`, the CID of the rule in its 59 characters and the 32 bytes of the SHA-256 of the contract. The map has the canonical form of DAG-CBOR. Its head, `a1` to `b7`, `b8` and a byte, or `b9` and two bytes, has the number of entries and one more. `format` is the shortest key and comes first. The other keys follow in the order of their characters. A key is `78 3b` and its 59 characters.
+`RULE` is the CID of a rule in its 59 characters, and `CONTRACT` is the SHA-256 of a contract in lowercase hex. An index has one proof for each pair of them. Every tool that reads DAG-CBOR can show what is in an index, and the first line of each proof says the same again. So anybody can write an index from proofs alone, and can put two indexes together.
 
-`bafyreigkeypzfzfearxe6egdves6rkjufopveaquj4qi5zw53qaiq56jeu` has two entries. The first one is for the rule about three bytes and the contract `60f400`:
+The block has the canonical form of DAG-CBOR. A map with up to 23 entries has the head `a0` to `b7`, one with up to 255 has `b8` and a byte, and a larger one `b9` and two bytes. The keys of a map are in the order of their characters. A `RULE` is `78 3b` and its characters, and a `CONTRACT` `78 40` and its characters. The map of a rule has at least one contract. `proofs` can be empty, as in the first index of a new IPNS name.
+
+An index has at most 8,192 proofs, which also fit into one block if they are all about one rule. If they are about many rules, the size of a block is reached first: with one proof for each, 6,204 rules fit.
+
+`bafyreihkdevl4qn3qz3hilzz5wj4kha46rctnbgc2uyhsot7tx7we7oeui` has three proofs. Two are for the contract `60f400` and one is for `60f4`:
 
 ```
-a366666f726d61746c7063632d696e6465782d7631783b6261666b72656963706e617a6a617265627a6b63736969746f
-65677469753773357176787973716a3578767233796e667a7a3333637a763570726dd82a58250001551220f3efb61880
-5b61468ac81bae72695960b4e2e5adc1aeaedf038ebf404d65ddb2783b6261666b72656967716332787a796c6c6e356a
-64796b626e6772757262637132786a337773776171347a6a6e6e6f746d716f676964366c6b657879d82a582500015512
-2046b2cbd83da89984f23e4f5d40adecab20eb5c6a59992aba80076a492e94b47e
+a266666f726d61746c7063632d696e6465782d76316670726f6f6673a2783b626166797265696335337162346a75616c
+6b68673433617034346f757070347935783466746d366678736f7a686f37767a326a726f696b636a6e65a17840343830
+633138646435613931363339613736363033656361343836346639373365323565326161303331353638643962633463
+31383138616464633935616639d82a5825000155122033f14ae3d4dbd819091d452d20c8e33a3c6b498dadb883f9ad5c
+f3871a870476783b6261667972656968793570796b7a643533703576327a627262356a686c73746d6b7a62616c376134
+3479726f6e347536686e6634636137686c7161a278403438306331386464356139313633396137363630336563613438
+3634663937336532356532616130333135363864396263346331383138616464633935616639d82a582500015512208f
+9d5ceb9ff953953cff6f6297e2364bf3570b5f7c94ab88a02164cb62833fa07840616530393132323136633038316330
+303962666633313964326236383737616234613337656361386561646438393734663561386164383339373639633132
+38d82a58250001551220ea4f060ff3b68848c3d1fec7f35824bb3856145fc875f0ac06e9d9d83beac332
 ```
 
 ## Catalogs
 
-A catalog is a list of rules with names. It is a raw block of canonical JSON of at most 32,768 bytes. `bafkreihsl3djylib6aflkpkebo4xyg5tueq6et24bjwa2d2cstyrbbhu6u` is one:
+A catalog is a list of rules with names. It is a raw block of canonical JSON of at most 32,768 bytes. `bafkreictaq5652dvfg3okgtgnax7msozyp5b3glt2xval445lsrs7n2pym` is one:
 
 ```
-{"format":"pcc-catalog-v1","indexes":["bafyreigkeypzfzfearxe6egdves6rkjufopveaquj4qi5zw53qaiq56jeu"],"properties":{"room":{"cid":"bafyreicqgfjf2oic4i7q3wjyullqv7uoyq42hnjpeue7jcblkald5vtbyi","names":"bafkreiejf3axil2bblovsw2cf5iecamyiqx6ixeda66wdgh6otytajsmpi"},"three-bytes":{"cid":"bafyreihy5pykzd53p5v2zbrb5jhlstmkzbal7a44yron4u6hnf4ca7hlqa","summary":"Has the contract three bytes?"}}}
+{"format":"pcc-catalog-v1","indexes":["bafyreihkdevl4qn3qz3hilzz5wj4kha46rctnbgc2uyhsot7tx7we7oeui"],"properties":{"room":{"cid":"bafyreicqgfjf2oic4i7q3wjyullqv7uoyq42hnjpeue7jcblkald5vtbyi","names":"bafkreiejf3axil2bblovsw2cf5iecamyiqx6ixeda66wdgh6otytajsmpi"},"three-bytes":{"cid":"bafyreihy5pykzd53p5v2zbrb5jhlstmkzbal7a44yron4u6hnf4ca7hlqa","summary":"Has the contract three bytes?"}}}
 ```
 
 **Canonical JSON** has the keys of every object in the order of their characters, no spaces between the parts and no line end. Every character outside of ASCII and every control character is written as `\n`, `\r`, `\t`, `\b`, `\f` or `\u` and four lowercase hex digits, as two of these if it is above U+FFFF. A quotation mark and a backslash have a backslash before them, and nothing else has one.
@@ -770,13 +785,13 @@ These are all limits, for the program and for its checker in Lean. They are in o
 | `text` | 67,108,864 | Bytes of the text of a model, or of the library on it |
 | `upperText` | 16,777,216 | Bytes of the text of a library that rests on another library |
 | `libraries` | 4 | Libraries in one check, each on the one before |
-| `entries` | 8,192 | Entries of an index |
+| `entries` | 8,192 | Proofs in an index |
 | `ruleBytes` | 262,144 | Bytes of the table of a rule |
 | `ruleRows` | 2,048 | Rows of a rule |
 | `proofBytes` | 1,048,576 | Bytes of the table of a proof |
 | `proofRows` | 65,536 | Rows of a proof |
 | `rowBytes` | 1,300 | Bytes of a row |
-| `proofHeader` | 778 | Bytes of the head of a proof |
+| `proofHeader` | 838 | Bytes of the head of a proof |
 | `families` | 64 | Rows `t` of a rule |
 | `level` | 8 | A universe level in a row, and how many a constant has |
 | `field` | 255 | The number of a field, and the parameters of a type that a rule brings |

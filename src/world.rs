@@ -5,8 +5,8 @@ use crate::{
     domains,
     error::Result,
     ethereum::{self, Snapshot, Target},
-    ipfs::{self, Listed},
-    lean, library,
+    index::{Index, Listed},
+    ipfs, lean, library,
     models::Rule,
     notices::{self, Answer, Source},
     project::{self, Parcel, Terms},
@@ -85,8 +85,8 @@ pub trait World {
         ipfs::sources(&named, &known)
     }
 
-    /// All that one of these indexes lists.
-    fn index(&self, source: &str) -> Result<Vec<(String, String)>> {
+    /// The whole of one of these indexes.
+    fn index(&self, source: &str) -> Result<Index> {
         ipfs::listing(source)
     }
 
@@ -439,8 +439,8 @@ pub mod fake {
             ipfs::indexes(self.chosen.clone(), &named, &remembered)
         }
 
-        fn index(&self, source: &str) -> Result<Vec<(String, String)>> {
-            crate::gateway::entries(&self.get(source, crate::limits::BLOCK)?)
+        fn index(&self, source: &str) -> Result<Index> {
+            Index::decode(&self.get(source, crate::limits::BLOCK)?)
         }
 
         fn indexed(&self) -> Result<bool> {

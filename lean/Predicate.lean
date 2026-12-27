@@ -321,7 +321,9 @@ def readProof (path : String) (inputs : Inputs) (code : ByteArray) (digest : Str
   let (header, rows) ← readTable path Limits.proofBytes
   let wrong := IO.userError "invalid proof header"
   unless header.utf8ByteSize ≤ Limits.proofHeader do throw wrong
-  let "pcc-proof-v1" :: claim :: size :: hash :: library :: index :: refs := header.splitOn " " | throw wrong
+  let "pcc-proof-v1" :: claim :: named :: size :: hash :: library :: index :: refs := header.splitOn " " | throw wrong
+  -- As for a premise, the program compares this CID with the rule that it hands on.
+  unless named.utf8ByteSize == 59 do throw wrong
   let some claim := Claim.all.lookup claim | throw wrong
   unless size == toString code.size && hash == digest do throw wrong
   unless library == "-" || library.utf8ByteSize == 59 do throw wrong

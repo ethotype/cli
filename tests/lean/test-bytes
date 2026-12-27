@@ -17,7 +17,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
 from checker import BOOL, c, eq, fun, proof, refl, size  # noqa: E402
-from formats import proof_head, save_copy, text_blocks  # noqa: E402
+from formats import proof_for, proof_head, save_copy, text_blocks  # noqa: E402
 from sources import build  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
@@ -83,7 +83,8 @@ def run(*args, cwd, status=(0,)):
 def check(folder, rule, code, proof, verdict, *more, reason=""):
     """The answer of ethotype check, which must be this verdict with its status."""
     status = ("PASS", "FAIL", "UNKNOWN").index(verdict)
-    given = ("--proof", proof) if proof else ()
+    # A saved copy can have another rule than the one that the proof was made for.
+    given = ("--proof", proof_for(folder, proof) if rule == "rule" else proof) if proof else ()
     done = run("check", rule, code, *given, *more, cwd=folder, status=(status,))
     assert done.stdout.startswith(verdict) and reason in done.stdout + done.stderr, (verdict, reason, done)
 
@@ -184,7 +185,7 @@ def wallet(work, code, built):
     text = (work / "full.pcc").read_text()
     assert text.split("\n").count("r") == 1 and len(text) < 4096, len(text)
     lines = (work / "pass.pcc").read_text().split("\n")
-    assert lines[0] == proof_head(bytes.fromhex(CODES["four"]), "PASS") and "r" in lines
+    assert lines[0] == proof_head(bytes.fromhex(CODES["four"]), "PASS", rule=built.note["properties"]["four"]) and "r" in lines
     for name, rule, runtime, rows in (("forged", "Four", "other", lines[1:]), ("last", "Full", "changed", text.split("\n")[1:])):
         data = bytes.fromhex(CODES[runtime])
         (work / f"{name}.pcc").write_text("\n".join([proof_head(data, "PASS"), *rows]))

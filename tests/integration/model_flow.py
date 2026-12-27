@@ -104,7 +104,7 @@ def with_library(lab, ref, prop, runtime):
     project.publish()
     note, key = project.note(), project.proof("own-code-only", "simple")
     # The proof names a library with its theorem, and that one rests on the library of the project.
-    upper = unpack(get(lab.developer, key)).split(b"\n")[0].split(b" ")[4].decode()
+    upper = unpack(get(lab.developer, key)).split(b"\n")[0].split(b" ")[5].decode()
     blocks = [upper, note["library"]]
     lists = [undag(get(lab.developer, name)) for name in blocks]
     assert [listed["base"] for listed in lists] == [note["library"], note["model"]], lists

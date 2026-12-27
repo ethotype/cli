@@ -31,7 +31,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
 from checker import BYTES, NAT, PROP, c, eq, fun, proof, refl, size  # noqa: E402
-from formats import DAG, Text, cid, library_block, model_block, rule_table, save_copy, text_blocks  # noqa: E402
+from formats import DAG, Text, cid, library_block, model_block, proof_for, proof_head, rule_table, save_copy, text_blocks  # noqa: E402
 from sources import build  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
@@ -93,7 +93,7 @@ PROOFS = {
     "alone": (refl(("n", 3)), "three", None),
 }
 # A proof of three rows: a theorem of the library about every contract, applied to the bytes.
-CHEAT = b"pcc-proof-v1 PASS 0 - - -\nc Lib.cheat\nr\na 0 1\n"
+CHEAT = proof_head(b"", "PASS").encode() + b"\nc Lib.cheat\nr\na 0 1\n"
 MODULE, RECORD = "module.olean", "record"
 
 
@@ -122,7 +122,7 @@ def together(*jobs):
 def check(home, folder, code, proof, verdict, said=None):
     """The answer of ethotype check for a copy, which must be this verdict with its status."""
     status = ("PASS", "FAIL", "UNKNOWN").index(verdict)
-    done = run(home, "check", "rule", code, "--proof", proof, cwd=folder, status=(status,))
+    done = run(home, "check", "rule", code, "--proof", proof_for(folder, proof), cwd=folder, status=(status,))
     assert done.stdout.startswith(verdict), (verdict, done.stdout, done.stderr[-800:])
     # The user reads why every check is slow, if a folder of the cache is the reason, and only then.
     if said is not None:
@@ -133,7 +133,7 @@ def check(home, folder, code, proof, verdict, said=None):
 def limits(home, folder, code, proof):
     """What a check on kept layers gives its Lean: seconds of processor time, and Lean's own limit in MB. Linux
     shows the limits of a process while it runs."""
-    command = [ETHOTYPE, "check", "rule", str(code), "--proof", str(proof)]
+    command = [ETHOTYPE, "check", "rule", str(code), "--proof", str(proof_for(folder, proof))]
     with subprocess.Popen(command, cwd=folder, env=settings(home, folder), stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True) as running:
         found = None
@@ -189,10 +189,10 @@ class Copies:
 def named(work, name, proof, library, code=None):
     """The rows of a proof for another library or contract. Returns the block as a file."""
     head, *rows = proof.decode().split("\n")
-    version, claim, size, digest, _, *rest = head.split(" ")
+    version, claim, rule, size, digest, _, *rest = head.split(" ")
     if code is not None:
         size, digest = len(code), sha256(code).hexdigest()
-    text = "\n".join([" ".join([version, claim, str(size), digest, library.cid, *rest]), *rows])
+    text = "\n".join([" ".join([version, claim, rule, str(size), digest, library.cid, *rest]), *rows])
     (work / f"{name}.pcc").write_text(text)
     path = work / f"{name}.zlib"
     path.write_bytes(zlib.compress(text.encode(), 9))
@@ -375,7 +375,7 @@ def failures(work, home, world, low, top, table, copy, code, files, two_layers, 
 
     # Kill a check with its Lean as soon as it has a folder to write each module in. Those folders are left.
     stack = (world, low, top)
-    killed = subprocess.Popen([ETHOTYPE, "check", "rule", code, "--proof", files["pass"]], cwd=two_layers,
+    killed = subprocess.Popen([ETHOTYPE, "check", "rule", code, "--proof", proof_for(two_layers, files["pass"])], cwd=two_layers,
                               env=settings(home, two_layers), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               start_new_session=True)
     end = time.monotonic() + 120

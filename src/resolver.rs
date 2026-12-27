@@ -131,8 +131,15 @@ impl Search<'_> {
         }
         self.steps += 1;
         let top = *fact == self.target;
-        let raw = composition::unpack(block);
-        let Ok(header) = raw.and_then(|raw| Header::read(&raw, &self.codes[fact.1[0]])) else { return Ok(true) };
+        let Ok(raw) = composition::unpack(block) else { return Ok(true) };
+        let header = match Header::read(&raw, &fact.0, &self.codes[fact.1[0]]) {
+            Ok(header) => header,
+            // Whoever has chosen a proof of another rule learns that.
+            Err(err) if self.chosen && top && composition::about(&raw).is_some_and(|about| about.rule != fact.0) => {
+                return Err(err);
+            }
+            Err(_) => return Ok(true),
+        };
         // A premise is a fact, so its own proof says without conditions that its rule holds.
         if !top && header.claim != Claim::Pass {
             return Ok(true);
@@ -282,12 +289,14 @@ mod tests {
         cid(name.as_bytes(), Codec::Dag)
     }
 
-    fn line(code: &[u8], header: &Header) -> Vec<u8> {
-        (header.line(code) + "\n").into_bytes()
+    /// A proof of the rule with this CID about this contract.
+    fn proof_of(prop: &str, code: &[u8], header: &Header, extra: &str) -> Vec<u8> {
+        deflate(format!("{}\n{extra}", header.line(prop, code)).as_bytes(), 9)
     }
 
-    fn proof(code: &[u8], header: &Header) -> Vec<u8> {
-        deflate(&line(code, header), 9)
+    /// The same for the rule with this name.
+    fn proof(name: &str, code: &[u8], header: &Header) -> Vec<u8> {
+        proof_of(&key(name), code, header, "")
     }
 
     /// Rules without inputs, called target, root and leaf.
@@ -306,7 +315,7 @@ mod tests {
             (at.split(',').map(|place| place.parse().unwrap()).collect(), key(name))
         };
         let header = Header { premises: refs.iter().map(premise).collect(), ..Header::new(Claim::Pass) };
-        world.offer(&key(name), code, &deflate(&[&line(code, &header), extra.as_bytes()].concat(), 9))
+        world.offer(&key(name), code, &proof_of(&key(name), code, &header, extra))
     }
 
     /// The proofs and positions of the candidates, at most limit.
@@ -385,7 +394,7 @@ mod tests {
         let mut world = world();
         let top = offer(&mut world, "target", PROXY, &["0:root"], "");
         offer(&mut world, "root", PROXY, &["0:target"], "");
-        let wrong = proof(IMPL, &Header::new(Claim::Pass));
+        let wrong = proof("root", IMPL, &Header::new(Claim::Pass));
         world.offer(&key("root"), PROXY, &wrong);
         let bad = offer(&mut world, "root", PROXY, &[], "invalid");
         let good = offer(&mut world, "root", PROXY, &[], "");
@@ -429,10 +438,8 @@ mod tests {
         assert_eq!(world.called("get"), 1 + MAX_OFFERS);
         // A provider of many proofs without an end.
         for index in 0..MAX_STEPS + 50 {
-            offer(&mut world, "leaf", IMPL, &[], &index.to_string());
+            offer(&mut world, "target", IMPL, &[], &index.to_string());
         }
-        let proofs = world.proofs[&(key("leaf"), hex(&sha256(IMPL)))].clone();
-        world.proofs.insert((key("target"), hex(&sha256(IMPL))), proofs);
         assert_eq!(candidates(&world, &[IMPL], usize::MAX).len(), MAX_STEPS);
     }
 
@@ -450,12 +457,15 @@ mod tests {
             });
             result.map(|()| found)
         };
-        let mine = proof(PROXY, &Header::new(Claim::Fail));
+        let mine = proof("target", PROXY, &Header::new(Claim::Fail));
         assert_eq!(ask(&Proof::Block(mine.clone())).unwrap(), [Evidence::new(vec![0], rule.clone(), mine)]);
         // Something that is no proof, or one about another contract.
-        for bad in [b"any".to_vec(), proof(IMPL, &Header::new(Claim::Pass))] {
+        for bad in [b"any".to_vec(), proof("target", IMPL, &Header::new(Claim::Pass))] {
             assert_eq!(ask(&Proof::Block(bad)), Ok(vec![]));
         }
+        // One of another rule says so.
+        let other = ask(&Proof::Block(proof("leaf", PROXY, &Header::new(Claim::Pass)))).unwrap_err().text;
+        assert_eq!(other, format!("This proof is about the rule {} and not about {}", key("leaf"), key("target")));
         assert!(world.calls.take().is_empty());
         let absent = cid(b"absent", Codec::Raw);
         let err = ask(&Proof::Cid(absent.clone())).unwrap_err();
@@ -468,7 +478,8 @@ mod tests {
         let mut world = world();
         let leaf = offer(&mut world, "leaf", IMPL, &[], "");
         let rule = Rule::plain("pcc-rule-v1 code:1\n");
-        let block = proof(PROXY, &Header { premises: vec![(vec![1], key("leaf"))], ..Header::new(Claim::Pass) });
+        let block =
+            proof("target", PROXY, &Header { premises: vec![(vec![1], key("leaf"))], ..Header::new(Claim::Pass) });
         let (mut found, chosen) = (vec![], Proof::Block(block.clone()));
         world.calls.take();
         resolve(&world, &key("target"), &rule, &[PROXY.into(), IMPL.into()], Some(&chosen), &mut |evidence| {
@@ -488,7 +499,7 @@ mod tests {
         let known = offer(&mut world, "leaf", PROXY, &[], "one");
         let other = offer(&mut world, "leaf", PROXY, &[], "two");
         let block = |key: &String| world.blocks.borrow()[key].clone();
-        let mine = deflate(&[&line(PROXY, &Header::new(Claim::Pass)), &b"mine"[..]].concat(), 9);
+        let mine = proof_of(&key("leaf"), PROXY, &Header::new(Claim::Pass), "mine");
         let saved = [mine.clone(), block(&known)].map(|proof| (format!("a.{}.pcc", key("leaf")).into(), proof));
         world.saved = saved.to_vec();
         world.calls.take();
@@ -505,14 +516,14 @@ mod tests {
         let mut world = world();
         // The proof that answers can have every claim, also for a rule with another contract among its inputs.
         world.rules.insert(key("target"), Rule::plain("pcc-rule-v1 code:1 storage:0\n"));
-        let one_way = proof(PROXY, &Header::new(Claim::If));
+        let one_way = proof("target", PROXY, &Header::new(Claim::If));
         let first = world.offer(&key("target"), PROXY, &one_way);
         assert_eq!(candidates(&world, &[PROXY, IMPL], 9), [[(first.clone(), vec![0, 1])]]);
         // As a premise any other claim is left out, and the next proof of the premise is tried.
         let linked = Header { premises: vec![(vec![1], key("leaf"))], ..Header::new(Claim::Iff) };
-        let top = world.offer(&key("target"), PROXY, &proof(PROXY, &linked));
+        let top = world.offer(&key("target"), PROXY, &proof("target", PROXY, &linked));
         for claim in [Claim::Fail, Claim::Iff, Claim::If] {
-            world.offer(&key("leaf"), IMPL, &proof(IMPL, &Header::new(claim)));
+            world.offer(&key("leaf"), IMPL, &proof("leaf", IMPL, &Header::new(claim)));
         }
         assert_eq!(candidates(&world, &[PROXY, IMPL], 9).len(), 1);
         let leaf = offer(&mut world, "leaf", IMPL, &[], "");
@@ -544,7 +555,9 @@ mod tests {
         let rule = Rule::new("pcc-rule-v1\n", Arc::new(Text::cut(b"model\n").unwrap()));
         let (named, library) = shelve(&world, &identity::model_cid(rule.model()), "library\n");
         let prop = world.publish(&rule);
-        let block = proof(PROXY, &Header { library: Some(named.clone()), ..Header::new(Claim::Pass) });
+        let about = |prop: &str, header: &Header| proof_of(prop, PROXY, header, "");
+        let header = Header { library: Some(named.clone()), ..Header::new(Claim::Pass) };
+        let block = about(&prop, &header);
         let codes = [PROXY.to_vec()];
         let ask = |world: &Fake, rule: &Rule, proof: Option<&Proof>| {
             let mut found = vec![];
@@ -565,7 +578,7 @@ mod tests {
         assert_eq!(world.calls.take(), [format!("get {key}"), format!("get {named}"), format!("get {part}")]);
         assert_eq!(ask(&world, &rule, None).unwrap(), [[expected]]);
         // For a proof that names no library nothing is fetched.
-        let plain = proof(PROXY, &Header::new(Claim::Pass));
+        let plain = about(&prop, &Header::new(Claim::Pass));
         world.calls.take();
         let found = ask(&world, &rule, Some(&Proof::Block(plain.clone()))).unwrap();
         assert_eq!(found, [[Evidence::new(vec![0], rule.clone(), plain)]]);
@@ -577,7 +590,7 @@ mod tests {
             assert_eq!(ask(&world, &rule, Some(&mine)).unwrap_err().text, format!("No block {part}"));
         }
         assert!(ask(&world, &rule, None).unwrap().is_empty());
-        // The same proof for a rule on another model.
+        // A proof with this library for a rule on another model.
         let error = ask(&world, &Rule::plain(&rule[..]), Some(&Proof::Block(block))).unwrap_err().text;
         assert!(error.contains("No block") || error.contains("not the model of this rule"), "{error}");
     }
@@ -589,10 +602,11 @@ mod tests {
         let (low, lower) = shelve(&world, &base, "lower\n");
         let (high, upper) = shelve(&world, &low, "upper\n");
         let (side, _) = shelve(&world, &low, "beside\n");
-        let named = |key: &str, header: Header| proof(PROXY, &Header { library: Some(key.into()), ..header });
+        let named =
+            |name: &str, key: &str, header: Header| proof(name, PROXY, &Header { library: Some(key.into()), ..header });
         let linked = Header { premises: vec![(vec![0], key("leaf"))], ..Header::new(Claim::Pass) };
-        let top = world.offer(&key("target"), PROXY, &named(&high, linked));
-        world.offer(&key("leaf"), PROXY, &named(&side, Header::new(Claim::Pass)));
+        let top = world.offer(&key("target"), PROXY, &named("target", &high, linked));
+        world.offer(&key("leaf"), PROXY, &named("leaf", &side, Header::new(Claim::Pass)));
         let mut found = vec![];
         let mut ask = |world: &Fake| {
             found.clear();
@@ -609,7 +623,7 @@ mod tests {
         let said = world.err.take();
         assert!(said.contains("Leaving out a proof.") && said.contains(&side) && said.contains(&high), "{said}");
         // Another one of the same premise fits.
-        let leaf = world.offer(&key("leaf"), PROXY, &named(&low, Header::new(Claim::Pass)));
+        let leaf = world.offer(&key("leaf"), PROXY, &named("leaf", &low, Header::new(Claim::Pass)));
         let [evidence] = &ask(&world)[..] else { panic!("expected one candidate") };
         let cids: Vec<_> = evidence.iter().map(|part| cid(&part.proof, Codec::Raw)).collect();
         assert_eq!(cids, [leaf, top]);
@@ -621,17 +635,18 @@ mod tests {
     fn proofs_that_do_not_fit_together_use_up_no_replay() {
         let mut world = world();
         let (low, _) = shelve(&world, &identity::model_cid(&Text::default()), "lower\n");
-        let named = |key: &str, header: Header| proof(PROXY, &Header { library: Some(key.into()), ..header });
+        let named =
+            |name: &str, key: &str, header: Header| proof(name, PROXY, &Header { library: Some(key.into()), ..header });
         let linked = Header { premises: vec![(vec![0], key("leaf"))], ..Header::new(Claim::Pass) };
         // More proofs of the target than one check replays, on libraries beside the one of the premise. The last fits.
         let sides: Vec<_> = (1..MAX_OFFERS).map(|at| shelve(&world, &low, &format!("beside {at}\n")).0).collect();
         let (other, _) = shelve(&world, &low, "of the premise\n");
         for side in sides.iter().chain([&other]) {
-            world.offer(&key("target"), PROXY, &named(side, linked.clone()));
+            world.offer(&key("target"), PROXY, &named("target", side, linked.clone()));
         }
         let (more, _) = shelve(&world, &low, "of another proof of the premise\n");
         for library in [&more, &other] {
-            world.offer(&key("leaf"), PROXY, &named(library, Header::new(Claim::Pass)));
+            world.offer(&key("leaf"), PROXY, &named("leaf", library, Header::new(Claim::Pass)));
         }
         let (target, mut found) = (key("target"), 0);
         resolve(&world, &target, &world.rules[&target], &[PROXY.to_vec()], None, &mut |_| {

@@ -11,6 +11,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -250,9 +251,9 @@ class Table:
         """The inputs as a term sees them that is below this many further binders. The last input is the nearest."""
         return [self.add("b", i + above) for i in reversed(range(count))]
 
-    def proof(self, code, claim, last, test=None, library=None, premises=()):
-        """The table as a proof of this contract. The last row of a table is the proof, so another row is written again."""
-        head = proof_head(code, claim, test, library, premises)
+    def proof(self, code, claim, last, test=None, library=None, premises=(), rule=None):
+        """The table as a proof about this contract. The last row of a table is the proof, so another row is written again."""
+        head = proof_head(code, claim, test, library, premises, rule)
         again = [] if last == len(self.rows) - 1 else [self.rows[last]]
         return "\n".join([head, *self.rows, *again]).encode() + b"\n"
 
@@ -327,12 +328,39 @@ def names_block(term, types=()):
 
 # Proofs
 
-def proof_head(code, claim, test=None, library=None, premises=()):
+# In place of the rule of a proof that does not say which one it is about. A wallet refuses such a proof. The checker in
+# Lean never compares the two, because the statement comes from the rule that it is given and not from this line.
+NO_RULE = cid(b"no rule", DAG)
+
+
+def proof_head(code, claim, test=None, library=None, premises=(), rule=None):
     """The first line of a proof. The claim is PASS or FAIL without values, and IFF or IF with values. Then test is the
-    row of the evaluator. library is a CID. A premise is the contracts that it is about and the CID of its rule."""
-    return " ".join(["pcc-proof-v1", claim, str(len(code)), sha256(code).hexdigest(), library or "-",
+    row of the evaluator. library is a CID. A premise is the contracts that it is about and the CID of its rule. rule is
+    the CID of the rule that the proof is about."""
+    return " ".join(["pcc-proof-v1", claim, rule or NO_RULE, str(len(code)), sha256(code).hexdigest(), library or "-",
                      "-" if test is None else str(test),
                      *(f"{','.join(map(str, contracts))}:{key}" for contracts, key in premises)])
+
+
+def proof_about(rule, data):
+    """The same proof with the CID of this rule in its first line."""
+    head, rows = data.split(b"\n", 1)
+    words = head.split(b" ")
+    return b" ".join([*words[:2], rule.encode(), *words[3:]]) + b"\n" + rows
+
+
+def proof_for(folder, path, name="rule"):
+    """The block in this file as a proof about the rule of a saved copy, so that a wallet does not refuse it for its
+    first line alone. Returns another file."""
+    try:
+        data = unpack(Path(path).read_bytes())
+    except (ValueError, zlib.error):
+        return path
+    rule = re.search(f'^{name} = "(.+)"$', (Path(folder) / "ethotype.toml").read_text(), re.M)[1]
+    handle, other = tempfile.mkstemp(dir=Path(path).parent, suffix=".zlib")
+    with open(handle, "wb") as file:
+        file.write(zlib.compress(proof_about(rule, data), 9))
+    return other
 
 
 def contract_term(code):
@@ -375,15 +403,12 @@ def statement(claim, rule, code, codes=0, values=0, test=None, premises=()):
 
 # Indexes, catalogs and files
 
-def lookup_key(prop, digest):
-    """Where a proof index lists the proof of this property for the contract with this SHA-256."""
-    return cid(b"pcc\0" + prop.encode() + bytes.fromhex(digest))
-
-
 def index_block(entries):
-    """A proof index. entries are the CIDs of proofs by (CID of the rule, code of the contract)."""
-    links = {lookup_key(prop, sha256(code).hexdigest()): Link(proof) for (prop, code), proof in entries.items()}
-    return dag_cbor({"format": "pcc-index-v1", **links})
+    """An index of proofs. entries are the CIDs of proofs by (CID of the rule, code of the contract)."""
+    proofs = {}
+    for (rule, code), proof in entries.items():
+        proofs.setdefault(rule, {})[sha256(code).hexdigest()] = Link(proof)
+    return dag_cbor({"format": "pcc-index-v1", "proofs": proofs})
 
 
 def catalog_block(rules, indexes=()):

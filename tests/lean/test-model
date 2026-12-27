@@ -18,7 +18,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
-from formats import (DAG, LEAN, Link, cid, cut, dag_cbor, model_block, property_cid, rule_table,  # noqa: E402
+from formats import (DAG, LEAN, Link, cid, cut, dag_cbor, model_block, proof_for, property_cid, rule_table,  # noqa: E402
                      save_copy, text_blocks, unpack)
 from checker import BOOL, BYTES, NAT, c, eq, fun, proof, refl  # noqa: E402
 from sources import build  # noqa: E402
@@ -116,7 +116,7 @@ def together(*jobs):
 def check(folder, code, proof, verdict, reason=""):
     """The answer of ethotype check for a copy, which must be this verdict with its status."""
     status = ("PASS", "FAIL", "UNKNOWN").index(verdict)
-    done = run("check", "rule", code, "--proof", proof, cwd=folder, status=(status,))
+    done = run("check", "rule", code, "--proof", proof_for(folder, proof), cwd=folder, status=(status,))
     assert done.stdout.startswith(verdict) and reason in done.stdout, (verdict, reason, done.stdout, done.stderr[-500:])
 
 

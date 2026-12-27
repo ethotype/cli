@@ -8,7 +8,7 @@ use crate::{
     composition::{self, Header},
     content::{Codec, valid},
     error::Result,
-    ipfs::Listed,
+    index::Listed,
     limits,
     property_dag::{self, Get, MAX_INDEX},
 };
@@ -44,7 +44,7 @@ impl Parcel {
         }
         for proof in &note.proofs {
             let raw = composition::unpack(&get(&proof.proof, limits::BLOCK)?)?;
-            let header = Header::read(&raw, &code_in(here, form, &proof.contract)?)?;
+            let header = Header::read(&raw, &proof.property, &code_in(here, form, &proof.contract)?)?;
             for key in header.premises.iter().map(|(_, rule)| rule).chain(&header.library) {
                 property_dag::blocks(get, key, &mut blocks)?;
             }

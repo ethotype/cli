@@ -46,11 +46,12 @@ def sized(n):
     return fun(BYTES, body=eq(size(("b", 0)), ("n", n)))
 
 
-def proof(term, code, claim="PASS", test=None, library=None, premises=(), last=None):
-    """A proof that is this term, with an evaluator if test is one. last is a row number in place of the term."""
+def proof(term, code, claim="PASS", test=None, library=None, premises=(), last=None, rule=None):
+    """A proof that is this term, with an evaluator if test is one. last is a row number in place of the term. rule is
+    the CID of its rule, which only a wallet compares."""
     table = Table()
     row = None if test is None else table.term(test)
-    return table.proof(code, claim, table.term(term) if last is None else last, row, library, premises)
+    return table.proof(code, claim, table.term(term) if last is None else last, row, library, premises, rule)
 
 
 def headed(data, line):

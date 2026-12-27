@@ -28,7 +28,7 @@ def proofBytes := 1048576
 def proofRows := 65536
 def rowBytes := 1300
 /-- The first line of a proof with eight premises. -/
-def proofHeader := 778
+def proofHeader := 838
 /-- Rows `t` of a rule. -/
 def families := 64
 /-- A universe level in a row. -/

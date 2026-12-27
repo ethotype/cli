@@ -4,7 +4,7 @@ use crate::{
     composition,
     error::Result,
     identity,
-    ipfs::marker,
+    index::Listed,
     limits,
     models::{Library, Rule},
     property_dag::{self, MAX_INDEX},
@@ -20,29 +20,28 @@ const PROOFS: usize = 32;
 pub fn library(world: &dyn World, rule: &Rule) -> Result<Option<(String, Vec<Arc<Library>>)>> {
     let property = identity::property_id(rule)?;
     let model = identity::model_cid(rule.model());
-    let (mut seen, mut other) = (vec![], None);
-    'search: for source in world.sources()? {
-        // An index or a proof that cannot be read has no suggestion.
-        for (key, proof) in world.index(&source).unwrap_or_default() {
-            if seen.len() == PROOFS {
-                break 'search;
-            }
-            if seen.contains(&proof) {
-                continue;
-            }
-            seen.push(proof.clone());
-            let raw = world.get(&proof, limits::BLOCK).and_then(|block| composition::unpack(&block));
-            let Some((digest, named)) = raw.ok().and_then(|raw| composition::about(&raw)) else { continue };
-            let Some(lowest) = below(world, &named, &model) else { continue };
-            if marker(&property, &digest).is_ok_and(|marker| marker == key) {
-                other = Some(lowest);
-                break 'search;
-            }
-            // Rules on one model often have one author, who has one library for all of them.
-            other = other.or(Some(lowest));
+    let mut seen = vec![];
+    // An index or a proof that cannot be read has no suggestion.
+    let mut suggested = |listed: Listed| {
+        if seen.len() == PROOFS || seen.contains(&listed.proof) {
+            return None;
         }
+        seen.push(listed.proof.clone());
+        let raw = world.get(&listed.proof, limits::BLOCK).and_then(|block| composition::unpack(&block)).ok()?;
+        below(world, &composition::about(&raw)?.library?, &model)
+    };
+    let (mut found, mut others) = (None, vec![]);
+    for source in world.sources()? {
+        let (own, rest): (Vec<_>, Vec<_>) =
+            world.index(&source).unwrap_or_default().proofs().partition(|listed| listed.property == property);
+        found = own.into_iter().find_map(&mut suggested);
+        if found.is_some() {
+            break;
+        }
+        others.extend(rest);
     }
-    let Some(key) = other else { return Ok(None) };
+    // Rules on one model often have one author, who has one library for all of them.
+    let Some(key) = found.or_else(|| others.into_iter().find_map(suggested)) else { return Ok(None) };
     let libraries = property_dag::libraries(&|key, limit| world.get(key, limit), &key, rule)?;
     Ok(Some((key, libraries)))
 }
@@ -68,7 +67,7 @@ mod tests {
         catalog::Catalog,
         composition::{Claim, Header},
         content::{Codec, hex, sha256},
-        ipfs::{self, Listed},
+        index::Index,
         library as seen,
         models::{Text, deflate},
         world::fake::Fake,
@@ -86,13 +85,14 @@ mod tests {
     /// A published proof about this contract that names this library.
     fn prove(world: &Fake, property: &str, code: &[u8], library: Option<&str>) -> Listed {
         let header = Header { library: library.map(String::from), ..Header::new(Claim::Pass) };
-        let proof = world.block(&deflate(format!("{}\n", header.line(code)).as_bytes(), 6), Codec::Raw);
+        let proof = world.block(&deflate(format!("{}\n", header.line(property, code)).as_bytes(), 6), Codec::Raw);
         Listed { property: property.into(), digest: hex(&sha256(code)), proof }
     }
 
     /// A catalog that was read names these indexes.
     fn name(world: &Fake, indexes: &[&[Listed]]) {
-        let indexes = indexes.iter().map(|proofs| world.block(&ipfs::index(proofs).unwrap(), Codec::Dag)).collect();
+        let indexes =
+            indexes.iter().map(|proofs| world.block(&Index::new(proofs).unwrap().raw().unwrap(), Codec::Dag)).collect();
         seen::start(None);
         seen::saw("example.org", &Catalog { indexes, ..Catalog::default() });
     }

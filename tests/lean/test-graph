@@ -12,7 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from checker import BOOL, BYTES, NAT, c, eq, fun, headed, main, proof, refl, size, sized  # noqa: E402
-from formats import DAG, Text, cid, library_block, model_block, proof_head, property_cid, rule_table, statement, text_blocks  # noqa: E402
+from formats import DAG, Text, cid, library_block, model_block, proof_about, proof_head, property_cid, rule_table, statement, text_blocks  # noqa: E402
 
 # The contract of the proof and the two that its rule may read beside it, each with another size.
 CODES = bytes.fromhex("60f4"), bytes.fromhex("60f400"), bytes.fromhex("60f40000")
@@ -215,7 +215,7 @@ def suite(desk):
         data = written(claim, shape)
         words = data.split(b"\n")[0].decode().split(" ")
         for row in (60000, "x", "-1", "01", ""):
-            line = " ".join([*words[:5], str(row), *words[6:]])
+            line = " ".join([*words[:6], str(row), *words[7:]])
             cases.append((f"{claim} with the row {row!r} as its evaluator", "invalid evaluator" if row != "" else "",
                           partial(desk.graph, CODES[:codes + 1], [*nodes, (rule, headed(data, line), range(codes + 1), places)], [(0, 0)])))
 
@@ -308,8 +308,9 @@ def suite(desk):
     def alone(claim, shape, data=None, facts=None):
         codes, place, premises = shape
         rules = [table(fact(contracts), len(contracts) - 1) for contracts in premises] if facts is None else facts
-        done = desk.tool(["validate", *map(desk.file, [table(about(claim, place, codes), codes, claim), CODES[0].hex(),
-                                                       data or written(claim, shape), *rules])])
+        rule = table(about(claim, place, codes), codes, claim)
+        proof = proof_about(property_cid(rule), data or written(claim, shape))
+        done = desk.tool(["validate", *map(desk.file, [rule, CODES[0].hex(), proof, *rules])])
         assert (done.returncode == 0) == (done.stdout != ""), done
         return [done.stdout.strip()] if done.returncode == 0 else done.stderr
 

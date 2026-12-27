@@ -9,7 +9,9 @@ use crate::{
     content::{Codec, cid, hex, sha256},
     display::{self, figure},
     error::{Error, Kind, Result},
-    identity, inputs, invalid, ipfs, json,
+    identity,
+    index::Index,
+    inputs, invalid, ipfs, json,
     lean::{
         self, Limit, Log,
         author::{Below, Bench, Named, Stated, Steps, Wanted},
@@ -819,7 +821,7 @@ impl<'a> Work<'a> {
         let library = self.below.libraries.last().map(|library| identity::library_cid(library));
         let index = match &listed(&proofs)[..] {
             [] => None,
-            proofs => Some(self.store.put(&ipfs::index(proofs)?, Codec::Dag)?),
+            proofs => Some(self.store.put(&Index::new(proofs)?.raw()?, Codec::Dag)?),
         };
         let catalog =
             self.store.put(&catalog_in(self.here, &self.terms, &self.names, index.as_deref())?.raw(), Codec::Raw)?;
@@ -1459,8 +1461,9 @@ impl<'a> Work<'a> {
             // The same definition with other inputs is another rule, and the theorem says the same about it.
             let rows = |label: &String| terms[label].iter().skip_while(|c| **c != b'\n').copied().collect::<Vec<u8>>();
             let same = |other: &&(String, String)| other.0 == *name && rows(&other.1) == rows(label);
-            let block = self.write(&stated, code, &known, &chain)?;
             for (_, label) in known.iter().filter(same) {
+                // Its first line names the rule, so each rule has a block of its own.
+                let block = self.write(&stated, label, code, &known, &chain)?;
                 built.proofs.push(BuiltProof {
                     file: modules::file(&stated.module),
                     label: label.clone(),
@@ -1472,15 +1475,22 @@ impl<'a> Work<'a> {
         Ok(built)
     }
 
-    /// The block of a proof.
-    fn write(&self, stated: &Stated, code: &[u8], known: &[(String, String)], chain: &[String]) -> Result<String> {
+    /// The block of a proof of this rule.
+    fn write(
+        &self,
+        stated: &Stated,
+        label: &str,
+        code: &[u8],
+        known: &[(String, String)],
+        chain: &[String],
+    ) -> Result<String> {
         let mut premises = vec![];
         for (rule, contracts) in &stated.premises {
             premises.push((contracts.clone(), identity::property_id(&self.terms[&known[*rule].1])?));
         }
         let library = stated.level.checked_sub(1).and_then(|at| chain.get(at)).cloned();
         let header = Header { claim: stated.claim, library, evaluator: stated.evaluator, premises };
-        let raw = format!("{}\n{}", header.line(code), stated.rows);
+        let raw = format!("{}\n{}", header.line(&identity::property_id(&self.terms[label])?, code), stated.rows);
         need!(
             raw.len() <= limits::PROOF,
             "The proof {} is too long. {}. Give the project a library, with a line such as library = [\"Lemmas\"] \
@@ -1548,7 +1558,7 @@ impl<'a> Work<'a> {
         let get = |key: &str, limit: usize| store.get(key, limit);
         let rule = property_dag::read(&get, property)?;
         let raw = composition::unpack(&get(block, limits::BLOCK)?)?;
-        let header = Header::read(&raw, code)?;
+        let header = Header::read(&raw, property, code)?;
         let premises =
             header.premises.iter().map(|(_, key)| property_dag::read(&get, key)).collect::<Result<Vec<_>>>()?;
         let (_, scalars) = inputs::split(&inputs::names(&rule)?);
@@ -1603,7 +1613,7 @@ fn checked(get: property_dag::Get, property: &str, code: &[u8], proof: &str) -> 
     let rule = property_dag::read(get, property)?;
     let block = get(proof, limits::BLOCK)?;
     let raw = composition::unpack(&block)?;
-    let header = Header::read(&raw, code)?;
+    let header = Header::read(&raw, property, code)?;
     let libraries = match &header.library {
         Some(named) => property_dag::libraries(get, named, &rule)?,
         None => vec![],
@@ -1773,12 +1783,13 @@ mod tests {
         store.create().unwrap();
         terms.values().for_each(|rule| drop(store.rule(rule).unwrap()));
         let header = Header { claim: Claim::Fail, library: None, evaluator: None, premises: vec![] };
-        let block = models::deflate(format!("{}\n", header.line(&[0, 1])).as_bytes(), 6);
+        let property = identity::property_id(&terms["plain"]).unwrap();
+        let block = models::deflate(format!("{}\n", header.line(&property, &[0, 1])).as_bytes(), 6);
         let proof = Proved {
             contract: "token".into(),
             file: "Token.lean".into(),
             label: "plain".into(),
-            property: identity::property_id(&terms["plain"]).unwrap(),
+            property,
             claim: Claim::Fail,
             proof: store.put(&block, Codec::Raw).unwrap(),
             digest: hex(&sha256(&[0, 1])),
@@ -1794,7 +1805,8 @@ mod tests {
         let (terms, proofs) = example(here);
         let build = || {
             let form = Form::read(here).unwrap();
-            let index = Store::new(here).put(&ipfs::index(&listed(&proofs)).unwrap(), Codec::Dag).unwrap();
+            let index =
+                Store::new(here).put(&Index::new(&listed(&proofs)).unwrap().raw().unwrap(), Codec::Dag).unwrap();
             let catalog = catalog_in(here, &terms, &BTreeMap::new(), Some(&index)).unwrap().raw();
             let note = Note {
                 catalog: Store::new(here).put(&catalog, Codec::Raw).unwrap(),
@@ -1876,7 +1888,7 @@ mod tests {
         proofs[0].theorem = "Token.published".into();
         let form = Form::read(here).unwrap();
         let store = Store::new(here);
-        let index = store.put(&ipfs::index(&listed(&proofs)).unwrap(), Codec::Dag).unwrap();
+        let index = store.put(&Index::new(&listed(&proofs)).unwrap().raw().unwrap(), Codec::Dag).unwrap();
         // Two rules with the same names have one block of them.
         let words = store.put(b"names", Codec::Raw).unwrap();
         let names: BTreeMap<_, _> = terms.keys().map(|label| (label.clone(), words.clone())).collect();

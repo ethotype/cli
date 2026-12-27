@@ -13,6 +13,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
 from checker import c, proof, refl  # noqa: E402
+from formats import proof_head  # noqa: E402
 from typed import CODES, Layer, Text, World, alone, build, check, named, run, shapes, together  # noqa: E402
 
 # Honest projects, to make the others from: the library, its rules and its proofs. typed.py says what is in them.
@@ -77,7 +78,7 @@ def refuse(work, world, name, reason, library=None, lean=None, table="Three", mo
 
 
 # A proof of three rows: a theorem of the library about every contract, applied to the bytes.
-CHEAT = b"pcc-proof-v1 PASS 0 - - -\nc Rule.cheat\nr\na 0 1\n"
+CHEAT = proof_head(b"", "PASS").encode() + b"\nc Rule.cheat\nr\na 0 1\n"
 
 
 def libraries(work, world, tables, rows, layer, proofs, fits, others, pair, **_):

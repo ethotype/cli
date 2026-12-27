@@ -11,7 +11,7 @@ import tempfile
 import time
 from unittest import SkipTest
 
-from formats import DAG, Link, ROOT, cid, dag_cbor, lookup_key, valid
+from formats import DAG, Link, ROOT, cid, dag_cbor, undag, valid
 
 HOME = Path.home()
 PATH = os.pathsep.join([os.environ["PATH"], str(HOME / ".foundry/bin"), str(HOME / ".elan/bin")])
@@ -121,9 +121,9 @@ def index_of(env, name):
 def announce(env, prop, digest, proof):
     """List any proof in the index of this node, also one that does not belong there."""
     name = env["ETHOTYPE_PUBLISH_INDEX"]
-    entries = json.loads(run("ipfs", "dag", "get", index_of(env, name), env=env))
-    links = {key: Link(value["/"]) for key, value in entries.items() if key != "format"}
-    block = dag_cbor({**links, lookup_key(prop, digest): Link(proof), "format": "pcc-index-v1"})
+    index = undag(get(env, index_of(env, name)))
+    index["proofs"].setdefault(prop, {})[digest] = Link(proof)
+    block = dag_cbor(index)
     root = put(env, block, "dag-cbor")
     if root != cid(block, DAG):
         raise RuntimeError("Kubo returned an unexpected CID")
@@ -135,7 +135,7 @@ def discover(env, prop, digest):
     """All proofs that this node can find for the property and the runtime with this SHA-256."""
     found = []
     for name in env["ETHOTYPE_INDEXES"].split(","):
-        done = subprocess.run(["ipfs", "resolve", f"/ipfs/{index_of(env, name)}/{lookup_key(prop, digest)}"],
+        done = subprocess.run(["ipfs", "resolve", f"/ipfs/{index_of(env, name)}/proofs/{prop}/{digest}"],
                               env=env, capture_output=True, text=True, timeout=30)
         key = done.stdout.strip().removeprefix("/ipfs/")
         if done.returncode == 0 and valid(key):

@@ -101,8 +101,10 @@ fn answers() -> (TempDir, String) {
                   [ -d \"$last\" ] && if grep -q 8 \"$last/values\"; then echo FAIL; else echo PASS; fi\nexit 0\n";
     lean(folder.path(), script);
     let rule = Rule::plain("pcc-rule-v1 wallet:x\nc ByteArray\nc True\nl 0 1\n");
-    let proof = models::deflate(format!("{}\nc True\n", Header::new(Claim::Iff).line(b"\0")).as_bytes(), 9);
-    let (property, proof_cid) = (identity::property_id(&rule).unwrap(), cid(&proof, Codec::Raw));
+    let property = identity::property_id(&rule).unwrap();
+    let line = Header::new(Claim::Iff).line(&property, b"\0");
+    let proof = models::deflate(format!("{line}\nc True\n").as_bytes(), 9);
+    let proof_cid = cid(&proof, Codec::Raw);
     let blocks = [(&property, identity::predicate(&rule).unwrap()), (&cid(&rule, Codec::Raw), rule.to_vec())];
     for (name, data) in blocks.into_iter().chain([(&proof_cid, proof)]) {
         fs::write(folder.path().join(name), data).unwrap();

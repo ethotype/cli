@@ -10,9 +10,9 @@ import json
 import zlib
 
 from checker import BOOL, BYTES, NAT, PROP, c, eq, fun, headed, proof, refl, size, sized
-from formats import (DAG, RAW, REFERENCES, Link, Text, canonical, catalog_block, cid, dag_cbor, index_block, library_block, lookup_key,
-                     model_block, nameless, names_block, proof_head, property_block, property_cid, rule_table, shapes,
-                     text_blocks, written_out)
+from formats import (DAG, RAW, REFERENCES, Link, Text, canonical, catalog_block, cid, dag_cbor, index_block, library_block,
+                     model_block, nameless, names_block, proof_about, proof_head, property_block, property_cid, rule_table, shapes,
+                     text_blocks, undag, written_out)
 
 # PUSH1 f4 STOP, and the same without its last byte.
 THREE, TWO = bytes.fromhex("60f400"), bytes.fromhex("60f4")
@@ -68,12 +68,16 @@ class Vectors:
         self.block(model or model_block(), DAG)
         return self.block(root or property_block(table, model), DAG)
 
-    def ask(self, name, answers, rule, table, *premises, codes=(THREE,), places=(0,), rows=((),), because="", block=None):
+    def ask(self, name, answers, rule, table, *premises, codes=(THREE,), places=(0,), rows=((),), because="", block=None,
+            named=None):
         """One question about these contracts. The last proof is this table for this rule. A premise is a rule, a
-        table and the contracts that both are about."""
+        table and the contracts that both are about. The first line of a proof gets its rule here, or `named` in place of
+        it. `block` makes a block of the last table in another way than all others."""
         assert name not in self.checks, name
+        table = proof_about(named or rule, table)
+        premises = [(key, proof_about(key, data), at) for key, data, at in premises]
         nodes = [(*premise, []) for premise in premises] + [(rule, table, places, list(range(len(premises))))]
-        proofs = [{"rule": key, "proof": self.block(zlib.compress(data, 9) if block is None or data is not table else block),
+        proofs = [{"rule": key, "proof": self.block(block(data) if block and data is table else zlib.compress(data, 9)),
                    "contracts": list(at), "premises": used} for key, data, at, used in nodes]
         self.checks[name] = {"contracts": [code.hex() for code in codes], "values": [list(map(str, row)) for row in rows],
                              "proofs": proofs, "answers": answers, **({"because": because} if because else {})}
@@ -317,8 +321,8 @@ def build():
 
     # Proofs, each one for the rule about three bytes.
     digest = sha256(THREE).hexdigest()
-    head = proof_head(THREE, "PASS")
-    assert head == f"pcc-proof-v1 PASS 3 {digest} - -"
+    head = proof_head(THREE, "PASS", rule=rule)
+    assert head == f"pcc-proof-v1 PASS {rule} 3 {digest} - -"
     stream, wrong = "not valid for this contract and rule", "invalid proof header"
     for name, because, reason, line in (
             ("a proof of another format", "The first word is pcc-proof-v1", wrong, head.replace("-v1", "-v2")),
@@ -337,8 +341,13 @@ def build():
             ("a proof under the other claim", "The kernel compares the proof with the statement", "kernel rejected proof",
              proof_head(THREE, "FAIL"))):
         v.refuse(name, because, reason, rule, headed(good, line))
-    v.refuse("a proof that is not compressed", "A proof is one zlib stream", stream, rule, good, block=good)
-    v.refuse("a proof with something after it", "A proof is one zlib stream", stream, rule, good, block=zlib.compress(good, 9) + b"\0")
+    v.refuse("a proof that is not compressed", "A proof is one zlib stream", stream, rule, good, block=lambda data: data)
+    v.refuse("a proof with something after it", "A proof is one zlib stream", stream, rule, good, block=lambda data: zlib.compress(data, 9) + b"\0")
+    other = "This proof is about the rule "
+    v.refuse("a proof of another rule", "The first line names the rule of the question", other, rule, good, named=small)
+    # The theorem would hold for this rule too, because its own rule has the same table and more inputs.
+    v.refuse("a proof with something else in place of its rule", "The first line names the rule of the question", wrong, rule, good,
+             named="-")
     v.refuse("a proof by sorryAx", "The audit allows three axioms", "forbidden axiom sorryAx", rule,
              proof(("a", c("sorryAx", 0), eq(size(R), ("n", 3)), c("Bool.false")), THREE))
     v.refuse("a proof with a type", "A proof has no row t", "invalid proof table", v.rule(typed), headed(typed, head))
@@ -396,20 +405,41 @@ def build():
              proof(known, THREE, library=side, premises=from_three), (rule, higher, (0,)))
 
     # Lists of links. Only an index in its one spelling leads to a proof.
-    found = {(rule, THREE): cid(zlib.compress(good, 9)), (joined, THREE): cid(zlib.compress(linked, 9))}
+    found = {(proof["rule"], THREE): proof["proof"] for proof in v.checks["a premise"]["proofs"]}
+    found[rule, TWO] = v.checks["FAIL"]["proofs"][-1]["proof"]
     index = index_block(found)
     v.list("index", "an index", index, codec=DAG)
-    entry = lambda key, target: dag_cbor(key) + dag_cbor(Link(target))  # noqa: E731
-    keys = sorted(lookup_key(prop, sha256(code).hexdigest()) for prop, code in found)
-    entries = [entry(key, next(target for (prop, code), target in found.items() if lookup_key(prop, sha256(code).hexdigest()) == key)) for key in keys]
-    start = dag_cbor("format") + dag_cbor("pcc-index-v1")
-    assert index == b"\xa3" + start + b"".join(entries)
+
+    def mapped(*pairs, count=None):
+        """A map with these entries in this order. The values are encoded already."""
+        return bytes([0xa0 + (len(pairs) if count is None else count)]) + b"".join(dag_cbor(key) + value for key, value in pairs)
+
+    def indexed(*rules, format="pcc-index-v1", more=()):
+        return mapped(("format", dag_cbor(format)), ("proofs", mapped(*rules)), *more)
+
+    digests, (low, high) = sorted(sha256(code).hexdigest() for code in (THREE, TWO)), sorted((rule, joined))
+    entries = undag(index)["proofs"]
+    link = {key: [(digest, dag_cbor(target)) for digest, target in sorted(proofs.items())] for key, proofs in entries.items()}
+    good_rules = [(key, mapped(*link[key])) for key in (low, high)]
+    assert index == indexed(*good_rules) and [digest for digest, _ in link[rule]] == digests
+    (digest_, first), = link[joined]
+    v.list("index", "an index without a proof", index_block({}), "No rule and no contract is in it", DAG)
     for name, because, data in (
-            ("an index in another order", "The keys are sorted", b"\xa3" + start + b"".join(reversed(entries))),
-            ("an index of another format", "The format is pcc-index-v1", b"\xa3" + dag_cbor("format") + dag_cbor("pcc-index-v2") + b"".join(entries)),
-            ("an index with a wrong count", "The head has the number of keys", b"\xa4" + start + b"".join(entries)),
+            ("an index in another order", "The rules are sorted", indexed(*reversed(good_rules))),
+            ("an index with contracts in another order", "The contracts of a rule are sorted",
+             indexed(*((key, mapped(*reversed(link[key]))) for key in (low, high)))),
+            ("an index with a rule twice", "A rule is there once", indexed(*good_rules, good_rules[1])),
+            ("an index with a rule without a proof", "A rule in an index has a proof",
+             indexed(*((key, value if key == joined else mapped()) for key, value in good_rules))),
+            ("an index of another format", "The format is pcc-index-v1", indexed(*good_rules, format="pcc-index-v2")),
+            ("an index with a third key", "An index has two keys", indexed(*good_rules, more=[("proofs2", dag_cbor("x"))])),
+            ("an index with a wrong count", "The head has the number of keys", index.replace(mapped(*good_rules), mapped(*good_rules, count=3))),
+            ("an index with a digest in capitals", "A digest has small letters",
+             indexed(*((key, mapped((digest_.upper(), first))) for key in (low, high)))),
+            ("an index with a rule that is a raw block", "The CID of a rule is one of DAG-CBOR",
+             indexed((cid(three), mapped((digest_, first))), *good_rules)),
             ("an index that links DAG-CBOR", "An index links raw blocks",
-             b"\xa3" + start + b"".join(entry(key, cid(zlib.compress(good, 9), DAG)) for key in keys)),
+             indexed(*((key, mapped(*((digest, dag_cbor(Link(rule))) for digest, _ in link[key]))) for key in (low, high)))),
             ("an index with a byte more", "Nothing follows the block", index + b"\0")):
         v.list("index", name, data, because, DAG)
 

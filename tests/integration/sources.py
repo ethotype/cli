@@ -52,7 +52,7 @@ class Built:
 
     def above(self, proof):
         """The text of the library that a proof names."""
-        return self.text(proof.split(b"\n")[0].decode().split(" ")[4])
+        return self.text(proof.split(b"\n")[0].decode().split(" ")[5])
 
 
 def build(run, folder, sources, model=None, library=None, rules=(), contracts=(), status=(0,)):

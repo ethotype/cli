@@ -138,7 +138,7 @@ fn replay(prop: &str, codes: &[Vec<u8>], rows: &[Vec<U256>], evidence: &[Evidenc
         need!(!known.contains_key(&(prop.clone(), positions.clone())), "Two proofs of the same");
         need!(proof.len() <= limits::BLOCK, "Oversized proof");
         let raw = composition::unpack(proof)?;
-        let header = Header::read(&raw, &codes[positions[0]])?;
+        let header = Header::read(&raw, &prop, &codes[positions[0]])?;
         need!(last || header.claim == Claim::Pass, "A premise needs a proof with the claim PASS");
         identity::chain(model, libraries, header.library.as_deref())?;
         let mut premises: Vec<usize> = vec![];
@@ -185,7 +185,7 @@ mod tests {
     }
 
     fn evidence(positions: &[usize], rule: &str, header: &Header) -> Evidence {
-        let line = header.line(if positions[0] == 0 { CODE } else { CHILD }) + "\n";
+        let line = header.line(&id(rule), if positions[0] == 0 { CODE } else { CHILD }) + "\n";
         Evidence::new(positions.into(), Rule::plain(rule), deflate(line.as_bytes(), 6))
     }
 
@@ -232,7 +232,7 @@ mod tests {
             assert_eq!(read("c1.hex"), "0002");
             assert_eq!(read("c1.digest"), hex(&sha256(CHILD)));
             assert_eq!(read("n1.expr"), RULE);
-            assert_eq!(read("n1.pcc"), with(Claim::Iff, &[(&[1], LEAF)]).line(CODE) + "\n");
+            assert_eq!(read("n1.pcc"), with(Claim::Iff, &[(&[1], LEAF)]).line(&id(RULE), CODE) + "\n");
             Ok("PASS\nFAIL".into())
         };
         let rows = [row(&[42, 42]), row(&[77, 42])];
@@ -293,14 +293,14 @@ mod tests {
         let parent = "pcc-rule-v1 code:1 code:2 code:1/2\n";
         let child = "pcc-rule-v1 code:2\n";
         let linked = |positions: &[usize], rule, premise: (&[usize], &str)| {
-            let line = with(Claim::Pass, &[premise]).line(CODE) + "\n";
+            let line = with(Claim::Pass, &[premise]).line(&id(rule), CODE) + "\n";
             Evidence::new(positions.into(), Rule::plain(rule), deflate(line.as_bytes(), 6))
         };
         // The intermediate subject's slot 2 must map to position 3. Position 2
         // refers to the original target's slot 2 and is not interchangeable.
         let root = linked(&[0, 1, 2, 3], parent, (&[1, 2], child));
         let mid = linked(&[1, 2], child, (&[1], LEAF));
-        let line = Header::new(Claim::Pass).line(CODE) + "\n";
+        let line = Header::new(Claim::Pass).line(&id(LEAF), CODE) + "\n";
         let leaf = Evidence::new(vec![2], Rule::plain(LEAF), deflate(line.as_bytes(), 6));
         let codes = vec![CODE.to_vec(); 4];
         assert!(replay(&id(parent), &codes, &[vec![]], &[leaf.clone(), mid, root], &mut never).is_err());
@@ -387,7 +387,8 @@ mod tests {
         let own = Rule::new(rule, Arc::new(Text::cut(b"{}\n").unwrap()));
         let key = identity::property_id(&own).unwrap();
         assert!(replay(&key, &codes, &[row(&[7])], std::slice::from_ref(&single), &mut never).is_err());
-        let own = Evidence { rule: own, ..single };
+        let proof = deflate((Header::new(Claim::Iff).line(&key, CODE) + "\n").as_bytes(), 6);
+        let own = Evidence { rule: own, proof, ..single };
         let mut ask = |question: Question| {
             assert!(matches!(question, Question::Folder { model, .. } if model.parts().len() == 1));
             Ok("PASS".into())
@@ -396,17 +397,41 @@ mod tests {
     }
 
     #[test]
+    fn a_proof_of_another_rule_never_reaches_lean() {
+        let about = |rule: &str| {
+            let line = Header::new(Claim::Pass).line(&id(rule), CHILD) + "\n";
+            Evidence { proof: deflate(line.as_bytes(), 6), ..fact() }
+        };
+        let codes = [CHILD.to_vec()];
+        let ask = |part: Evidence, ask: Ask| {
+            let part = Evidence { positions: vec![0], ..part };
+            replay(&id(LEAF), &codes, &[vec![]], &[part], ask)
+        };
+        assert_eq!(ask(about(LEAF), &mut |_| Ok("PASS".into())), Ok(vec![Verdict::Pass]));
+        let text = format!("This proof is about the rule {} and not about {}", id(RULE), id(LEAF));
+        assert_eq!(ask(about(RULE), &mut never).unwrap_err().text, text);
+        // The same for a premise.
+        let parts = [about(RULE), link()];
+        assert_eq!(replay(&id(RULE), &self::codes(), &[row(&[1, 2])], &parts, &mut never).unwrap_err().text, text);
+    }
+
+    #[test]
     fn one_model_for_a_graph() {
         let model = Arc::new(Text::cut(b"model\n").unwrap());
         let on = |part: Evidence| Evidence { rule: Rule::new(&part.rule[..], model.clone()), ..part };
         let leaf = identity::property_id(&on(fact()).rule).unwrap();
-        let line = Header { premises: vec![(vec![1], leaf)], ..Header::new(Claim::Iff) }.line(CODE) + "\n";
-        let root = Evidence { proof: deflate(line.as_bytes(), 6), ..link() };
+        let header = Header { premises: vec![(vec![1], leaf)], ..Header::new(Claim::Iff) };
+        let about = |part: Evidence, header: &Header, code: &[u8]| {
+            let line = header.line(&identity::property_id(&part.rule).unwrap(), code) + "\n";
+            Evidence { proof: deflate(line.as_bytes(), 6), ..part }
+        };
+        let fact = about(on(fact()), &Header::new(Claim::Pass), CHILD);
+        let root = |part: Evidence| about(part, &header, CODE);
         let ask = |parts: &[Evidence], ask: Ask| {
             replay(&identity::property_id(&parts[1].rule).unwrap(), &codes(), &[row(&[1, 2])], parts, ask)
         };
-        assert!(ask(&[on(fact()), root.clone()], &mut never).is_err());
-        assert!(ask(&[on(fact()), on(root)], &mut |_| Ok("PASS".into())).is_ok());
+        assert!(ask(&[fact.clone(), root(link())], &mut never).is_err());
+        assert!(ask(&[fact, root(on(link()))], &mut |_| Ok("PASS".into())).is_ok());
     }
 
     #[test]
@@ -415,7 +440,8 @@ mod tests {
         let (prop, base) = (identity::property_id(&rule).unwrap(), identity::model_cid(rule.model()));
         let (low, lower) = shelve(&base, b"lower\n");
         let (high, upper) = shelve(&low, b"upper\n");
-        let named = |claim, key: &str| Header { library: Some(key.into()), ..Header::new(claim) }.line(CODE) + "\n";
+        let named =
+            |claim, key: &str| Header { library: Some(key.into()), ..Header::new(claim) }.line(&prop, CODE) + "\n";
         let with = |proof: &str, libraries: &[&Arc<Library>]| Evidence {
             positions: vec![0],
             rule: rule.clone(),
@@ -443,7 +469,7 @@ mod tests {
             (named(Claim::Iff, &low), &[&lower, &upper]),
             (named(Claim::Iff, &base), &[&lower]),
             (named(Claim::Iff, &dag), &[&lower, &upper]),
-            (Header::new(Claim::Iff).line(CODE) + "\n", &[&lower]),
+            (Header::new(Claim::Iff).line(&prop, CODE) + "\n", &[&lower]),
             (named(Claim::Iff, "none"), &[&lower, &upper]),
             (named(Claim::Iff, &high[..58]), &[&lower, &upper]),
         ] {
@@ -458,8 +484,10 @@ mod tests {
         let all: Vec<_> = many.iter().collect();
         let top = identity::library_cid(many.last().unwrap());
         assert!(replay(&prop, &codes, &rows, &[with(&named(Claim::Iff, &top), &all)], &mut never).is_err());
-        let other = Evidence { rule: Rule::plain(&rule[..]), ..with(&named(Claim::Iff, &low), &[&lower]) };
-        assert!(replay(&id("pcc-rule-v1 wallet:owner\n"), &codes, &rows, &[other], &mut never).is_err());
+        let plain = id("pcc-rule-v1 wallet:owner\n");
+        let line = named(Claim::Iff, &low).replace(&prop, &plain);
+        let other = Evidence { rule: Rule::plain(&rule[..]), ..with(&line, &[&lower]) };
+        assert!(replay(&plain, &codes, &rows, &[other], &mut never).is_err());
     }
 
     #[test]
@@ -470,7 +498,8 @@ mod tests {
         let (side, beside) = shelve(&low, b"beside\n");
         let on = |part: Evidence, header: Header, key: Option<&str>, libraries: &[&Arc<Library>]| {
             let code = if part.positions[0] == 0 { CODE } else { CHILD };
-            let line = Header { library: key.map(String::from), ..header }.line(code) + "\n";
+            let rule = identity::property_id(&part.rule).unwrap();
+            let line = Header { library: key.map(String::from), ..header }.line(&rule, code) + "\n";
             let libraries = libraries.iter().map(|&library| library.clone()).collect();
             Evidence { proof: deflate(line.as_bytes(), 6), libraries, ..part }
         };

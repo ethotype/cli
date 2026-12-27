@@ -1012,7 +1012,7 @@ mod tests {
     use crate::{
         catalog::Note,
         composition::{Claim, Header},
-        ipfs::Listed,
+        index::Listed,
         models::deflate,
         project::Parcel,
         verifier::Verdict::{Fail, Pass, Uncovered, Unknown},
@@ -1040,13 +1040,14 @@ mod tests {
         identity::property_id(rule).unwrap()
     }
 
-    /// A proof for the contract with this code, with something that makes it another one.
-    fn proof_of(header: &Header, code: &[u8], note: &str) -> Vec<u8> {
-        deflate(format!("{}\n{note}\n", header.line(code)).as_bytes(), 9)
+    /// A proof of this rule for the contract with this code, with something that makes it another one.
+    fn proof_of(prop: &str, header: &Header, code: &[u8], note: &str) -> Vec<u8> {
+        deflate(format!("{}\n{note}\n", header.line(prop, code)).as_bytes(), 9)
     }
 
-    fn made(code: &[u8], note: &str) -> Vec<u8> {
-        proof_of(&Header::new(Claim::Pass), code, note)
+    /// The same with the claim PASS.
+    fn made(prop: &str, code: &[u8], note: &str) -> Vec<u8> {
+        proof_of(prop, &Header::new(Claim::Pass), code, note)
     }
 
     /// The exit status and what the command printed on stdout and stderr.
@@ -1060,7 +1061,8 @@ mod tests {
     fn project() -> (Fake, String, String) {
         let mut world = Fake::new();
         world.terms = Some(Terms::from([("rule".into(), term())]));
-        let (code, proof) = (world.file("one.hex", "0x00"), world.file("proof.pcc", made(b"\0", "example")));
+        let (code, proof) =
+            (world.file("one.hex", "0x00"), world.file("proof.pcc", made(&key(&term()), b"\0", "example")));
         (world, code, proof)
     }
 
@@ -1114,9 +1116,9 @@ mod tests {
             if verdict == Unknown {
                 assert!(result["reason"].as_str().unwrap().contains("supplied") && result.get("proof").is_none());
             } else {
-                assert_eq!(result["proof"], cid(&made(b"\0", "example"), Codec::Raw));
+                assert_eq!(result["proof"], cid(&made(&key(&term()), b"\0", "example"), Codec::Raw));
             }
-            let evidence = Evidence::new(vec![0], term(), made(b"\0", "example"));
+            let evidence = Evidence::new(vec![0], term(), made(&key(&term()), b"\0", "example"));
             assert_eq!(world.verified.take(), [(key(&term()), vec![vec![0]], vec![vec![]], vec![evidence])]);
         }
         assert!(world.calls.take().is_empty());
@@ -1190,12 +1192,12 @@ mod tests {
     #[test]
     fn a_proof_in_this_directory_comes_first() {
         let (mut world, code, _) = project();
-        world.saved = vec![("a.rule.pcc".into(), made(b"\0", "saved"))];
-        let published = world.offer(&key(&term()), b"\0", &made(b"\0", "proof"));
+        world.saved = vec![("a.rule.pcc".into(), made(&key(&term()), b"\0", "saved"))];
+        let published = world.offer(&key(&term()), b"\0", &made(&key(&term()), b"\0", "proof"));
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         assert_eq!(status, 0);
-        assert!(out.contains(&format!("proof={}", cid(&made(b"\0", "saved"), Codec::Raw))), "{out}");
+        assert!(out.contains(&format!("proof={}", cid(&made(&key(&term()), b"\0", "saved"), Codec::Raw))), "{out}");
         assert!(world.calls.take().is_empty());
         // An invalid one decides nothing. Published proofs are still tried, and a missing one is no FAIL.
         world.verdicts.borrow_mut().extend([Unknown, Fail]);
@@ -1207,13 +1209,15 @@ mod tests {
         assert!(out.contains("Lean refused"), "{out}");
         // A proof that names a library is left out if the library is nowhere, with the reason. The next one is tried.
         let header = Header { library: Some(cid(b"library", Codec::Dag)), ..Header::new(Claim::Pass) };
-        world.saved =
-            vec![("a.rule.pcc".into(), proof_of(&header, b"\0", "first")), ("b.rule.pcc".into(), made(b"\0", "saved"))];
+        world.saved = vec![
+            ("a.rule.pcc".into(), proof_of(&key(&term()), &header, b"\0", "first")),
+            ("b.rule.pcc".into(), made(&key(&term()), b"\0", "saved")),
+        ];
         world.verdicts.borrow_mut().push_back(Pass);
         world.verified.take();
         let (status, out, err) = run(&world, &["check", "rule", &code]);
         assert_eq!(status, 0);
-        assert!(out.contains(&format!("proof={}", cid(&made(b"\0", "saved"), Codec::Raw))), "{out}");
+        assert!(out.contains(&format!("proof={}", cid(&made(&key(&term()), b"\0", "saved"), Codec::Raw))), "{out}");
         assert!(err.contains("Leaving out a.rule.pcc. "), "{err}");
         assert_eq!(world.verified.take().len(), 1);
         (world.saved, world.proofs) = (vec![], BTreeMap::new());
@@ -1241,7 +1245,7 @@ mod tests {
         let (mut world, code, _) = project();
         let rule = Rule::plain(TERM.replacen("v1", "v1 wallet:a", 1));
         world.terms = Some(Terms::from([("rule".into(), rule.clone())]));
-        let one_way = |note: &str| proof_of(&Header::new(Claim::If), b"\0", note);
+        let one_way = |note: &str| proof_of(&key(&rule), &Header::new(Claim::If), b"\0", note);
         let file = world.file("one-way.pcc", one_way("saved"));
         let args = ["check", "rule", &code, "--input", "a=1"];
         let supplied = format!("The supplied proof {UNCOVERED}");
@@ -1264,7 +1268,7 @@ mod tests {
         // A saved one and the first published one do not cover the inputs. The next one answers.
         world.saved = vec![("a.rule.pcc".into(), one_way("saved"))];
         world.offer(&key(&rule), b"\0", &one_way("first"));
-        let last = world.offer(&key(&rule), b"\0", &proof_of(&Header::new(Claim::Iff), b"\0", ""));
+        let last = world.offer(&key(&rule), b"\0", &proof_of(&key(&rule), &Header::new(Claim::Iff), b"\0", ""));
         for (verdict, expected) in [(Pass, 0), (Fail, 1)] {
             world.verified.take();
             world.verdicts.borrow_mut().extend([Uncovered, Uncovered, verdict]);
@@ -1287,7 +1291,7 @@ mod tests {
         let (status, out, _) = run(&world, &args);
         let start = format!("UNKNOWN {open} The search for another one failed. IPFS proof discovery failed.");
         assert!(status == 2 && out.starts_with(&start), "{out}");
-        world.saved = vec![("a.rule.pcc".into(), made(b"\0", "refused"))];
+        world.saved = vec![("a.rule.pcc".into(), made(&key(&term()), b"\0", "refused"))];
         assert!(run(&world, &args).1.starts_with("UNKNOWN IPFS proof discovery failed."));
     }
 
@@ -1301,8 +1305,8 @@ mod tests {
         }
         let scalar = world.publish(&Rule::plain(TERM.replacen("v1", "v1 storage:0", 1)));
         let plain = world.publish(&term());
-        world.offer(&scalar, b"\x01", &proof_of(&Header::new(Claim::If), b"\x01", ""));
-        world.offer(&plain, b"\x01", &made(b"\x01", "proof"));
+        world.offer(&scalar, b"\x01", &proof_of(&scalar, &Header::new(Claim::If), b"\x01", ""));
+        world.offer(&plain, b"\x01", &made(&plain, b"\x01", "proof"));
         // Each address has its own answer from the same proof, and its own reason if there is none.
         let batch = ["check", &scalar, FIRST, "--also", SECOND];
         for (answers, expected) in [
@@ -1321,7 +1325,7 @@ mod tests {
             }
         }
         // Another proof is only asked about the address that has no answer yet, and takes back nothing.
-        world.offer(&scalar, b"\x01", &proof_of(&Header::new(Claim::Iff), b"\x01", "second"));
+        world.offer(&scalar, b"\x01", &proof_of(&scalar, &Header::new(Claim::Iff), b"\x01", "second"));
         world.verified.take();
         world.rows.borrow_mut().extend([vec![Pass, Uncovered], vec![Fail]]);
         let (status, out, _) = run(&world, &batch);
@@ -1361,7 +1365,7 @@ mod tests {
         assert!(result["reason"].as_str().unwrap().starts_with(NOWHERE), "{out}");
         assert!(world.verified.take().is_empty());
         // A catalog that was read, the project file or the user names an index. Then the same rule has an answer.
-        world.offer(&prop, b"\0", &made(b"\0", "proof"));
+        world.offer(&prop, b"\0", &made(&prop, b"\0", "proof"));
         world.verdicts.borrow_mut().push_back(Fail);
         assert_eq!(run(&world, &["check", &prop, &code]).0, 1);
     }
@@ -1388,7 +1392,7 @@ mod tests {
         let (prop, code) = choice(&world);
         let index = cid(b"index", Codec::Dag);
         name_index(&mut world, Some(&index));
-        let proof = world.list(&index, &prop, b"\0", &made(b"\0", "proof"));
+        let proof = world.list(&index, &prop, b"\0", &made(&prop, b"\0", "proof"));
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         assert!(status == 0 && out.starts_with(&format!("PASS source=runtime proof={proof} ")), "{out}");
@@ -1438,11 +1442,11 @@ mod tests {
         assert_eq!((count("discover"), count("domain")), (1, 1));
         // A proof that the user supplies or that a known index lists needs no catalog.
         name_index(&mut world, Some(&index));
-        world.list(&index, &prop, b"\0", &made(b"\0", "listed"));
-        let supplied = world.file("proof.pcc", made(b"\0", "example"));
+        world.list(&index, &prop, b"\0", &made(&prop, b"\0", "listed"));
+        let supplied = world.file("proof.pcc", made(&key(&term()), b"\0", "example"));
         world.verdicts.borrow_mut().extend([Unknown, Pass]);
         assert_eq!(run(&world, &["check", "rule", &code, "--proof", &supplied]).0, 2);
-        let known = world.offer(&prop, b"\0", &made(b"\0", "known"));
+        let known = world.offer(&prop, b"\0", &made(&prop, b"\0", "known"));
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         assert!(status == 0 && out.contains(&format!("proof={known}")), "{out}");
         assert_eq!(world.called("domain"), 0);
@@ -1462,7 +1466,7 @@ mod tests {
         let (prop, code) = choice(&world);
         let [index, own] = [b"index" as &[u8], b"own"].map(|data| cid(data, Codec::Dag));
         name_index(&mut world, Some(&index));
-        let proof = world.list(&index, &prop, b"\0", &made(b"\0", "proof"));
+        let proof = world.list(&index, &prop, b"\0", &made(&prop, b"\0", "proof"));
         assert_eq!(catalog::indexes(&world, DOMAIN).unwrap(), std::slice::from_ref(&index));
         library::start(Some(cache.path().join("library")));
         world.calls.take();
@@ -1508,7 +1512,7 @@ mod tests {
         }
         // It names the index with the proof.
         name_index(&mut world, Some(&index));
-        let proof = world.list(&index, &prop, b"\0", &made(b"\0", "proof"));
+        let proof = world.list(&index, &prop, b"\0", &made(&prop, b"\0", "proof"));
         library::start(Some(cache.path().join("library")));
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
@@ -1539,7 +1543,7 @@ mod tests {
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         let nothing = "No published proof found for this contract and rule.";
         assert_eq!((status, out), (2, format!("UNKNOWN source=runtime {nothing} {unread} {hint}\n")));
-        world.offer(&prop, b"\0", &made(b"\0", "bad"));
+        world.offer(&prop, b"\0", &made(&prop, b"\0", "bad"));
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         assert!(status == 2 && out.ends_with(&format!("Lean refused the ones that exist. {unread}\n")), "{out}");
     }
@@ -1565,8 +1569,8 @@ mod tests {
     fn a_bad_replay_does_not_hide_a_good_proof() {
         let (mut world, code, _) = project();
         world.offer(&key(&term()), b"\0", b"truncated");
-        world.offer(&key(&term()), b"\0", &made(b"\0", "bad"));
-        let good = world.offer(&key(&term()), b"\0", &made(b"\0", "ok"));
+        world.offer(&key(&term()), b"\0", &made(&key(&term()), b"\0", "bad"));
+        let good = world.offer(&key(&term()), b"\0", &made(&key(&term()), b"\0", "ok"));
         world.verdicts.borrow_mut().extend([Unknown, Pass]);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         assert_eq!((status, world.verified.take().len()), (0, 2));
@@ -1577,8 +1581,8 @@ mod tests {
     fn linked_proofs_name_their_components() {
         let (mut world, code, _) = project();
         let link = Header { premises: vec![(vec![0], key(&other()))], ..Header::new(Claim::Pass) };
-        let top = world.offer(&key(&term()), b"\0", &proof_of(&link, b"\0", ""));
-        let leaf = world.offer(&key(&other()), b"\0", &made(b"\0", ""));
+        let top = world.offer(&key(&term()), b"\0", &proof_of(&key(&term()), &link, b"\0", ""));
+        let leaf = world.offer(&key(&other()), b"\0", &made(&key(&other()), b"\0", ""));
         world.rules.insert(key(&other()), other());
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
@@ -1659,7 +1663,7 @@ mod tests {
             contract(&mut world, FIRST, b"\x01");
             let (a, b) = (world.publish(&term()), world.publish(&other()));
             for prop in [&a, &b] {
-                world.offer(prop, b"\x01", &made(b"\x01", "proof"));
+                world.offer(prop, b"\x01", &made(prop, b"\x01", "proof"));
             }
             let source = world.block(&catalog(&[("a", &a), ("b", &b), ("c", &a)]).raw(), Codec::Raw);
             world.domains.insert(DOMAIN.into(), source.clone());
@@ -1683,7 +1687,7 @@ mod tests {
         let plain = world.publish(&term());
         let scalar = world.publish(&Rule::plain(TERM.replacen("v1", "v1 storage:0 wallet:owner", 1)));
         for prop in [&plain, &scalar] {
-            world.offer(prop, b"\x01", &made(b"\x01", "proof"));
+            world.offer(prop, b"\x01", &made(prop, b"\x01", "proof"));
         }
         let source = world.block(&catalog(&[("a", &plain), ("b", &scalar)]).raw(), Codec::Raw);
         let args = ["check", "--catalog", &source, FIRST, "--input", "owner=42"];
@@ -1716,7 +1720,7 @@ mod tests {
     fn a_batch_shares_one_block() {
         let mut world = Fake::new();
         let prop = world.publish(&term());
-        world.offer(&prop, b"\x01", &made(b"\x01", "proof"));
+        world.offer(&prop, b"\x01", &made(&prop, b"\x01", "proof"));
         contract(&mut world, FIRST, b"\x01");
         contract(&mut world, SECOND, b"\x01");
         world.verdicts.borrow_mut().push_back(Fail);
@@ -1738,7 +1742,7 @@ mod tests {
     fn a_lost_block_starts_all_reads_again() {
         let mut world = Fake::new();
         let prop = world.publish(&Rule::plain(TERM.replacen("v1", "v1 storage:0", 1)));
-        world.offer(&prop, b"\x01", &made(b"\x01", "proof"));
+        world.offer(&prop, b"\x01", &made(&prop, b"\x01", "proof"));
         for address in [FIRST, SECOND] {
             contract(&mut world, address, b"\x01");
             world.values.insert((address.into(), "storage:0".into()), 7.into());
@@ -1775,7 +1779,7 @@ mod tests {
         // The rules of a catalog share one block, so none of them moves to another one. The rule whose value
         // could not be read has no answer, and the others have theirs.
         let plain = world.publish(&term());
-        world.offer(&plain, b"\x01", &made(b"\x01", "proof"));
+        world.offer(&plain, b"\x01", &made(&plain, b"\x01", "proof"));
         let source = world.block(&catalog(&[("a", &prop), ("b", &plain)]).raw(), Codec::Raw);
         world.lost.set(1);
         world.verdicts.borrow_mut().push_back(Pass);
@@ -1791,7 +1795,7 @@ mod tests {
     fn a_batch_starts_again_once_wherever_the_block_is_lost() {
         let mut world = Fake::new();
         let prop = world.publish(&Rule::plain(TERM.replacen("v1", "v1 storage:0", 1)));
-        world.offer(&prop, b"\x01", &made(b"\x01", "proof"));
+        world.offer(&prop, b"\x01", &made(&prop, b"\x01", "proof"));
         let third = "0x3333333333333333333333333333333333333333";
         for address in [FIRST, SECOND, third] {
             contract(&mut world, address, b"\x01");
@@ -2010,7 +2014,8 @@ mod tests {
             assert!(!run(&world, &["show", "example.org/rule", "--print", "Own.fact"]).2.contains("names"));
         }
         // No check asks for them, whatever they are.
-        let (code, proof) = (world.file("one.hex", "0x00"), world.file("proof.pcc", made(b"\0", "example")));
+        let (code, proof) =
+            (world.file("one.hex", "0x00"), world.file("proof.pcc", made(&key(&term()), b"\0", "example")));
         for names in [Some(&b"pcc-names-v1\n"[..]), Some(b"other"), None] {
             let names = named(&mut world, names);
             world.calls.take();

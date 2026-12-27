@@ -203,7 +203,7 @@ class Vectors:
             (folder / f"n{i}.expr").write_bytes(self.blocks[root["predicate"]])
             (folder / f"n{i}.pcc").write_bytes(proof)
             graph.append(f"{','.join(map(str, node['contracts']))} {','.join(map(str, node['premises'])) or '-'}\n")
-            chain, key = [], proof.split(b" ")[4].decode()
+            chain, key = [], proof.split(b" ")[5].decode()
             while key in self.blocks and "base" in undag(self.blocks[key]):
                 key, text = self.text(key)
                 chain.insert(0, text)
@@ -286,7 +286,7 @@ def documented(blocks):
         first = fence.split("\n")[0]
         if re.fullmatch("[0-9a-f]+", first) and len(first) > 2:
             fence = fence.replace("\n", "")
-        elif not re.match(r"pcc-(rule|names)-v1$|pcc-proof-v1 [A-Z]+ \d|\{", first):
+        elif not re.match(r"pcc-(rule|names)-v1$|pcc-proof-v1 [A-Z]+ b|\{", first):
             continue
         assert fence in known, fence
         shown += 1

@@ -102,7 +102,8 @@ fn check(mut args: &[String]) -> Result<i32> {
         }
         ["validate", path, code, proof, ref premises @ ..] if premises.len() <= limits::PREMISES => {
             let folder = single([path, code, proof], &[])?;
-            let named = Header::read(&read(proof, limits::PROOF)?, &read_bytes(Path::new(code))?)?.premises.len();
+            let (table, code) = (read(proof, limits::PROOF)?, read_bytes(Path::new(code))?);
+            let named = Header::read(&table, &identity::property_id(&rule(path)?)?, &code)?.premises.len();
             need!(
                 premises.len() == named,
                 "This proof has {named} premises. Name the rule of each one, in their order"

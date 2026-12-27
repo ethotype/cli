@@ -17,6 +17,7 @@ pub mod ethereum;
 pub mod gateway;
 pub mod http;
 pub mod identity;
+pub mod index;
 pub mod inputs;
 pub mod ipfs;
 pub mod json;

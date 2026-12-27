@@ -1,5 +1,5 @@
 //! The note about the last build, `.ethotype/build.json`.
-use crate::{composition::Claim, ipfs::Listed, json};
+use crate::{composition::Claim, index::Listed, json};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},

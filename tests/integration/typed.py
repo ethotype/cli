@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import zlib
 
-from formats import DAG, cid, library_block, model_block, save_copy, text_blocks
+from formats import DAG, cid, library_block, model_block, proof_for, save_copy, text_blocks
 import sources
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -530,7 +530,7 @@ class World:
 def check(folder, code, proof, verdict, *more, reason="", settings=None):
     """The answer of ethotype check for a copy, which must be this verdict with its status."""
     status = ("PASS", "FAIL", "UNKNOWN").index(verdict)
-    done = run("check", "rule", code, "--proof", proof, *more, cwd=folder, status=(status,), settings=settings)
+    done = run("check", "rule", code, "--proof", proof_for(folder, proof), *more, cwd=folder, status=(status,), settings=settings)
     said = done.stdout + done.stderr
     assert done.stdout.startswith(verdict) and reason in said, (verdict, reason, done.stdout, done.stderr[-800:])
 
@@ -558,10 +558,10 @@ def build(folder, library=None, proofs=(), rules=None, status=(0,), settings=Non
 def named(work, name, proof, library, code=None):
     """The rows of a proof for another library or contract, as NAME.pcc. Returns the block as a file."""
     head, *rows = proof.decode().split("\n")
-    version, claim, size, digest, _, *rest = head.split(" ")
+    version, claim, rule, size, digest, _, *rest = head.split(" ")
     if code is not None:
         size, digest = len(code), sha256(code).hexdigest()
-    text = "\n".join([" ".join([version, claim, str(size), digest, library.cid, *rest]), *rows])
+    text = "\n".join([" ".join([version, claim, rule, str(size), digest, library.cid, *rest]), *rows])
     (work / f"{name}.pcc").write_text(text)
     path = work / f"{name}.zlib"
     path.write_bytes(zlib.compress(text.encode(), 9))

@@ -19,7 +19,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
-from formats import DAG, cid, index_block, model_block, property_block, property_cid, proof_head, save_copy  # noqa: E402
+from formats import DAG, cid, index_block, model_block, property_block, property_cid, proof_about, proof_head, save_copy  # noqa: E402
 from sources import build  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
@@ -155,10 +155,10 @@ def graph(work, name, top, values):
 
 def linked(work):
     """The two proofs from a premise. Each row of values has its answer, whatever another row has."""
-    small = property_cid((work / "small.expr").read_bytes())
+    small, room = (property_cid((work / f"{name}.expr").read_bytes()) for name in ("small", "room"))
     for name, claim in (("link", "IFF"), ("openlink", "IF")):
         head = (work / f"{name}.pcc").read_text().split("\n")[0]
-        assert head == proof_head(TWO, claim, int(head.split(" ")[5]), premises=[((0,), small)]), head
+        assert head == proof_head(TWO, claim, int(head.split(" ")[6]), premises=[((0,), small)], rule=room), head
     values = f"98 100\n99 100\n0 2\n0 {2**256}\n"
 
     def ask(top, answers):
@@ -244,7 +244,7 @@ def catalog(work):
         table = table.replace("wallet:used wallet:cap", f"wallet:{name}-used wallet:{name}-cap").encode()
         keep(table)
         keys[name] = keep(property_block(table), DAG)
-        entries[keys[name], TWO] = keep(pack(work, proof))
+        entries[keys[name], TWO] = keep(zlib.compress(proof_about(keys[name], (work / f"{proof}.pcc").read_bytes()), 9))
     # One saved choice for each rule, and their blocks where ethotype finds blocks without a network.
     rules = "".join(f'{name} = "{key}"\n' for name, key in keys.items())
     (folder / "ethotype.toml").write_text(f"# Saved by ethotype add\n[properties]\n{rules}")
@@ -300,7 +300,8 @@ def built(work):
         (work / f"{name}.pcc").write_bytes(done.proof(rule, name))
         if "link" not in name:
             head = (work / f"{name}.pcc").read_text().split("\n")[0]
-            assert head == proof_head(TWO, claims[name], None if claims[name] == "PASS" else int(head.split(" ")[5])), head
+            row = None if claims[name] == "PASS" else int(head.split(" ")[6])
+            assert head == proof_head(TWO, claims[name], row, rule=property_cid(done.rule(rule))), head
 
 
 def refused(work):

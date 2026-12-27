@@ -23,7 +23,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
 from checker import BOOL, c, proof, refl  # noqa: E402
-from formats import (DAG, LEAN, MAX_TEXT, MAX_UPPER, Link, cid, dag_cbor, library_block, model_block, proof_head,  # noqa: E402
+from formats import (DAG, LEAN, MAX_TEXT, MAX_UPPER, Link, cid, dag_cbor, library_block, model_block, proof_for, proof_head,  # noqa: E402
                      property_block, rule_table, save_copy, text_blocks, unpack)
 from sources import build  # noqa: E402
 
@@ -250,7 +250,7 @@ class World:
 def check(folder, code, proof, verdict, *more, reason="", settings=None):
     """The answer of ethotype check for a copy, which must be this verdict with its status."""
     status = ("PASS", "FAIL", "UNKNOWN").index(verdict)
-    done = run("check", "rule", code, "--proof", proof, *more, cwd=folder, status=(status,), settings=settings)
+    done = run("check", "rule", code, "--proof", proof_for(folder, proof), *more, cwd=folder, status=(status,), settings=settings)
     said = done.stdout + done.stderr
     assert done.stdout.startswith(verdict) and reason in said, (verdict, reason, done.stdout, done.stderr[-800:])
 
@@ -264,10 +264,10 @@ def open_for(folder, code, proof, *values):
 def named(work, name, proof, library, code=None, claim=None):
     """The rows of a proof for another library, contract or claim, as NAME.pcc. Returns the block as a file."""
     head, *rows = proof.decode().split("\n")
-    version, old, size, digest, _, *rest = head.split(" ")
+    version, old, rule, size, digest, _, *rest = head.split(" ")
     if code is not None:
         size, digest = len(code), sha256(code).hexdigest()
-    text = "\n".join([" ".join([version, claim or old, str(size), digest, library or "-", *rest]), *rows])
+    text = "\n".join([" ".join([version, claim or old, rule, str(size), digest, library or "-", *rest]), *rows])
     (work / f"{name}.pcc").write_text(text)
     path = work / f"{name}.zlib"
     path.write_bytes(zlib.compress(text.encode(), 9))
@@ -325,7 +325,7 @@ def main(work):
     libraries = {"alone": None, "good": Library(world.cid, text["mixed"]).cid, "short": bytes_only.cid}
     proofs = {name: proof(term, bytes.fromhex(CODES[code]), *more, library=libraries.get(name, low.cid))
               for name, (term, code, *more) in PROOFS.items()} | {"pass": passes}
-    assert passes.split(b"\n")[0].decode() == proof_head(bytes.fromhex(CODES["three"]), "PASS", library=top.cid), passes
+    assert passes.split(b"\n")[0].decode() == proof_head(bytes.fromhex(CODES["three"]), "PASS", library=top.cid, rule=author.note["properties"]["three"]), passes
     files = {}
     for name, data in proofs.items():
         (work / f"{name}.pcc").write_bytes(data)
@@ -397,7 +397,7 @@ def refuse(work, world, name, reason, library=None, lean=None, code="three", tab
 
 
 # A proof of three rows: a theorem of the library about every contract, applied to the bytes.
-CHEAT = b"pcc-proof-v1 PASS 0 - - -\nc Lib.cheat\nr\na 0 1\n"
+CHEAT = proof_head(b"", "PASS").encode() + b"\nc Lib.cheat\nr\na 0 1\n"
 
 
 def axioms(work, world, table, text, proofs, files, **_):

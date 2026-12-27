@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from checker import BYTES, NAT, PROP, c, eq, fun, headed, main, proof, refl, size, sized  # noqa: E402
-from formats import cid, DAG, proof_head, rule_table  # noqa: E402
+from formats import cid, DAG, NO_RULE, proof_about, proof_head, property_cid, rule_table  # noqa: E402
 
 ONE, TWO = bytes(1), bytes(2)
 LINE = proof_head(ONE, "PASS")
@@ -31,6 +31,11 @@ def suite(desk):
     case("the opposite claim", "kernel rejected proof", one, headed(good, proof_head(ONE, "FAIL")))
     case("a proof that a rule does not hold", "FAIL", no, never)
     case("the proof of another rule", "kernel rejected proof", no, good)
+    # A wallet refuses a proof that names another rule than its own. Lean proves the statement of the rule that it is
+    # given, whatever the line says.
+    named = proof_about(property_cid(no), good)
+    case("a proof that names another rule", "PASS", one, named)
+    case("the same for the rule that it names", "kernel rejected proof", no, named)
     case("no terms", "missing proof", one, LINE + "\n")
     case("a row that refers to itself", "invalid proof table", no, LINE + "\na 0 0\n")
     case("an axiom that proves everything", "forbidden axiom sorryAx", no,
@@ -40,13 +45,15 @@ def suite(desk):
          ("a", c("Lean.ofReduceBool"), c("Bool.true"), c("Bool.true"), refl(c("Bool.true"), c("Bool")))), ONE))
 
     # The first line of a proof. There is one way to write it.
-    digest, library = sha256(ONE).hexdigest(), cid(b"library", DAG)
-    for line in ["", "pcc-proof-v1", f"pcc-proof-v2 PASS 1 {digest} - -", f"proof-v2 PASS 1 {digest}",
-                 f"pcc-proof-v1 LINK 1 {digest} - -", f"pcc-proof-v1 pass 1 {digest} - -", f"pcc-proof-v1 PASS 1 {digest}",
-                 f"pcc-proof-v1 PASS 1 {digest} -", f"pcc-proof-v1 PASS 01 {digest} - -", f"{LINE} ", f" {LINE}",
-                 f"pcc-proof-v1  PASS 1 {digest} - -", f"pcc-proof-v1 PASS 1 {digest.upper()} - -", LINE + "\r",
-                 f"pcc-proof-v1 PASS 1 {digest} {library[1:]} -", LINE + " 0:" + library[1:], LINE + " " + library,
-                 LINE + " 0:" + library + ":", LINE.replace(" - -", "\t- -"), LINE + "\0" * 700]:
+    digest, library, rule = sha256(ONE).hexdigest(), cid(b"library", DAG), NO_RULE
+    for line in ["", "pcc-proof-v1", f"pcc-proof-v2 PASS {rule} 1 {digest} - -", f"proof-v2 PASS {rule} 1 {digest}",
+                 f"pcc-proof-v1 LINK {rule} 1 {digest} - -", f"pcc-proof-v1 pass {rule} 1 {digest} - -", f"pcc-proof-v1 PASS {rule} 1 {digest}",
+                 f"pcc-proof-v1 PASS {rule} 1 {digest} -", f"pcc-proof-v1 PASS {rule} 01 {digest} - -", f"{LINE} ", f" {LINE}",
+                 f"pcc-proof-v1  PASS {rule} 1 {digest} - -", f"pcc-proof-v1 PASS {rule} 1 {digest.upper()} - -", LINE + "\r",
+                 f"pcc-proof-v1 PASS {rule} 1 {digest} {library[1:]} -", LINE + " 0:" + library[1:], LINE + " " + library,
+                 LINE + " 0:" + library + ":", LINE.replace(" - -", "\t- -"), LINE + "\0" * 800,
+                 # Without a rule, or with something else in its place.
+                 f"pcc-proof-v1 PASS 1 {digest} - -", f"pcc-proof-v1 PASS - 1 {digest} - -", f"pcc-proof-v1 PASS {rule[1:]} 1 {digest} - -"]:
         case(f"first line {line[:90]!r}", "", one, headed(good, line))
     case("a claim about values without any", "for a rule with values", one, headed(good, proof_head(ONE, "IFF", 0)))
     case("a one-way claim without values", "for a rule with values", one, headed(good, proof_head(ONE, "IF", 0)))
