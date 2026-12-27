@@ -252,6 +252,7 @@ def fits (e : List AVal) : Frame → Bool :=
 def goes (es : List Entry) (m k t : Nat) (a : Frame) : Bool :=
   entryAt es k t fun frame rets => ands (Nat.beq rets m) (fits frame a)
 
+/-- Even when the jump is never taken, `checkNode` asks for an entry `k`. -/
 def onBranchTo (N : Nat) (es : List Entry) (m k : Nat) (ih : Step) (pc : Nat) (a : Frame) : Bool :=
   opAt N pc 0x57 <| pop a fun t a =>
     ifConst t (fun t => pop a fun v a =>
@@ -301,6 +302,10 @@ def _root_.Blanc.Lift.Cert.checkNat (code : ByteArray) (c : Cert) : Bool :=
 end
 
 /-! ## Soundness -/
+
+theorem and_true {b x : Bool} (hb : b = true) (hx : x = true) : (b && x) = true := by
+  rw [hb, hx]
+  rfl
 
 theorem ands_iff {b x : Bool} : ands b x = true ↔ b = true ∧ x = true := by
   cases b <;> simp [ands]
@@ -724,7 +729,9 @@ theorem plainRow_sound {p : PlainOp} (hp : p ≠ .pc) : Sound (plainRow p) (.pla
   | sub => exact folds_sound (· - ·) (fun _ _ => rfl) U256.toNat_sub (by rintro ⟨⟩ ⟨⟩ _ <;> rfl) fun _ _ => rfl
   | div => exact folds_sound (· / ·) (fun _ _ => rfl) toNat_div (by rintro ⟨⟩ ⟨⟩ _ <;> rfl) fun _ _ => rfl
   | lt => exact folds_sound .ltCheck (fun _ _ => rfl) toNat_ltCheck (by rintro ⟨⟩ ⟨⟩ _ <;> rfl) fun _ _ => rfl
-  | gt => exact folds_sound .gtCheck (fun _ _ => rfl) (fun x y => toNat_ltCheck y x) (by rintro ⟨⟩ ⟨⟩ _ <;> rfl) fun _ _ => rfl
+  | gt =>
+    exact folds_sound .gtCheck (fun _ _ => rfl) (fun x y => toNat_ltCheck y x) (by rintro ⟨⟩ ⟨⟩ _ <;> rfl)
+      fun _ _ => rfl
   | eq => exact folds_sound .eqCheck (fun _ _ => rfl) toNat_eqCheck (by rintro ⟨⟩ ⟨⟩ _ <;> rfl) fun _ _ => rfl
   | and => exact folds_sound .and (fun _ _ => rfl) U256.toNat_and (by rintro ⟨⟩ ⟨⟩ _ <;> rfl) fun _ _ => rfl
   | or => exact folds_sound .or (fun _ _ => rfl) U256.toNat_or (by rintro ⟨⟩ ⟨⟩ _ <;> rfl) fun _ _ => rfl
@@ -747,9 +754,20 @@ theorem checkNode_next {n : NextOp} {f : SFunc} {pc : Nat} {a b : List AVal} (op
     (free : nextPcFree n = true) (next : absNext n a = some b)
     (rest : ∀ c ∈ nextFrames n f b, checkNode code es m (pc + n.size) c f = true) :
     checkNode code es m pc a (.next n f) = true := by
-  have : nextAt code pc n = true := by simp only [nextAt, op, decide_true]
-  simp only [checkNode, this, free, next, Bool.true_and]
-  exact List.all_eq_true.mpr rest
+  have op : nextAt code pc n = true := by
+    unfold nextAt
+    rw [op]
+    exact decide_eq_true rfl
+  change (nextAt code pc n && nextPcFree n && match absNext n a with
+    | some b => (nextFrames n f b).all fun c => checkNode code es m (pc + n.size) c f
+    | none => false) = true
+  rw [next]
+  exact and_true (and_true op free) (List.all_eq_true.mpr rest)
+
+theorem free_of_plain {p : PlainOp} (hp : p ≠ .pc) : nextPcFree (.plain p) = true := by
+  cases p with
+  | pc => exact absurd rfl hp
+  | _ => rfl
 
 theorem decodeAt_push {x : UInt8} (h : 95 ≤ x.toNat) (h' : x.toNat ≤ 127) (i : UInt8) (l : Bytes) :
     ∃ hl, decodeAt x i l = some (.next (.push (l.take (x.toNat - 95)) hl)) := by
@@ -784,7 +802,8 @@ theorem push_true (hN : Holds code N) {pc w : Nat} (hw : Window N pc w) {bs : By
     have hi := List.mem_range.mp hi
     rw [← UInt8.toNat_inj, UInt8.toNat_ofNat', Nat.add_assoc, ← hw.byte hN (i := 1 + i) (by omega), Nat.mul_add,
       Nat.shiftRight_add]
-  obtain ⟨_, op⟩ := decodeAt_push (x := code.byteD pc) (by omega) (by omega) (code.byteD (pc + 1)) (code.sliceD (pc + 1) 32 0)
+  obtain ⟨_, op⟩ :=
+    decodeAt_push (x := code.byteD pc) (by omega) (by omega) (code.byteD (pc + 1)) (code.sliceD (pc + 1) 32 0)
   refine ⟨?_, ?_, hx⟩
   · rw [getOp_eq, op]
     simp only [hslice]
@@ -803,7 +822,7 @@ theorem onNext_sound (hN : Holds code N) (n : NextOp) {f : SFunc} {ih : Step} (h
     replace h : plainRow p (w % 256) (frame a) (ih (pc + 1)) _ = true := h
     rw [hb] at h
     obtain ⟨byte, b, next, hk⟩ := plainRow_sound hp _ _ _ _ h
-    refine checkNode_next ((getOp_eq _ _).trans (byte _ _)) (by cases p <;> first | rfl | contradiction) next ?_
+    refine checkNode_next ((getOp_eq _ _).trans (byte _ _)) (free_of_plain hp) next ?_
     rcases hk with ⟨one, hk⟩ | ⟨hd, r, rfl, hk⟩
     · rw [one]
       exact fun c hc => List.mem_singleton.mp hc ▸ hf _ _ hk
@@ -843,19 +862,23 @@ theorem jumpAt_of {pc : Nat} {j : JumpOp} {x : Bool} (hN : Holds code N) (h : op
   refine ⟨?_, hx⟩
   rw [UInt8.ofNat_toNat] at op
   have : code.getOp pc = some (.jump j) := by rw [op]; cases j <;> rfl
-  simp only [jumpAt, this, decide_true]
+  unfold jumpAt
+  rw [this]
+  exact decide_eq_true rfl
 
 theorem onLast_sound (hN : Holds code N) (l : HaltOp) : Implies code es m (onLast N l) (.last l) := by
   intro pc a h
   have : code.getOp pc = some (.halt l) := by rw [(opAt_true hN h).1]; cases l <;> rfl
-  simp only [checkNode, haltAt, this, decide_true]
+  change haltAt code pc l = true
+  unfold haltAt
+  rw [this]
+  exact decide_eq_true rfl
 
 theorem onDest_sound (hN : Holds code N) {f : SFunc} {ih : Step} (hf : Implies code es m ih f) :
     Implies code es m (onDest N ih) (.dest f) := by
   intro pc a h
   obtain ⟨op, h⟩ := jumpAt_of (j := .jumpdest) hN h
-  simp only [checkNode, op, Bool.true_and]
-  exact hf _ _ h
+  exact and_true op (hf _ _ h)
 
 theorem onPc_sound (hN : Holds code N) (p : Nat) {f : SFunc} {ih : Step} (hf : Implies code es m ih f) :
     Implies code es m (onPc N p ih) (.pcAt p f) := by
@@ -867,8 +890,7 @@ theorem onPc_sound (hN : Holds code N) (p : Nat) {f : SFunc} {ih : Step} (hf : I
     rw [op]
     rfl
   obtain rfl := Nat.eq_of_beq_eq_true hp
-  simp only [checkNode, op, beq_self_eq_true, Bool.true_and]
-  refine hf _ _ ?_
+  refine and_true (and_true op (beq_self_eq_true p)) (hf (p + 1) (.const p.toU256 :: a) ?_)
   rw [← h]
   change ih (p + 1) (.const p.toU256.toNat :: frame a) = _
   rw [U256.toNat_toU256]
@@ -932,7 +954,7 @@ theorem onBranch_sound (hN : Holds code N) {f g : SFunc} {ihf ihg : Step} (hf : 
   have jump : (v.jumps? == some false || checkNode code es m t.toNat a g) = true := by
     rw [Bool.or_eq_true] at jump ⊢
     exact jump.imp_right (hg _ _)
-  simp only [checkNode, op, fall, jump, Bool.and_self]
+  exact and_true (and_true op fall) jump
 
 theorem height_eq (a : List AVal) : height (frame a) = a.length := by
   induction a with
@@ -946,7 +968,7 @@ theorem onRet_sound (hN : Holds code N) : Implies code es m (onRet N m) .ret := 
   obtain ⟨ht, h2⟩ := ands_iff.mp h1
   obtain rfl := isRet_true ht
   have : a.length = m := (height_eq a).symm.trans (Nat.eq_of_beq_eq_true h2)
-  simp only [checkNode, op, this, beq_self_eq_true, Bool.and_self]
+  exact and_true op (beq_iff_eq.mpr this)
 
 /-! ### Jumps to entries -/
 
@@ -980,8 +1002,7 @@ theorem fits_true {e a : List AVal} (h : fits e (frame a) = true) : gotoCompat a
       obtain ⟨d, rfl, h2⟩ := ifConst_true h1
       obtain ⟨hc, h3⟩ := ands_iff.mp h2
       obtain rfl := U256.toNat_inj _ _ (Nat.eq_of_beq_eq_true hc)
-      simp only [gotoCompat, beq_self_eq_true, Bool.true_and]
-      exact ih h3
+      exact and_true (beq_self_eq_true d) (ih h3)
     | ret =>
       obtain ⟨hv, h2⟩ := ands_iff.mp h1
       obtain rfl := isRet_true hv
@@ -993,9 +1014,7 @@ theorem goes_true {k : Nat} {t : U256} {a : List AVal} (h : goes es m k t.toNat 
     ∃ e, es[k]? = some e ∧ (e.pc == t.toNat && e.rets == m && gotoCompat a e.frame) = true := by
   obtain ⟨e, he, hpc, h⟩ := entryAt_true h
   obtain ⟨hm, h⟩ := ands_iff.mp h
-  refine ⟨e, he, ?_⟩
-  rw [hpc, Nat.eq_of_beq_eq_true hm, fits_true h]
-  simp only [beq_self_eq_true, Bool.and_self]
+  exact ⟨e, he, and_true (and_true (beq_iff_eq.mpr hpc) (beq_iff_eq.mpr (Nat.eq_of_beq_eq_true hm))) (fits_true h)⟩
 
 theorem onJump_sound (hN : Holds code N) (k : Nat) : Implies code es m (onJump N es m k) (.jump k) := by
   intro pc a h
@@ -1003,8 +1022,9 @@ theorem onJump_sound (hN : Holds code N) (k : Nat) : Implies code es m (onJump N
   obtain ⟨t, a, rfl, h1⟩ := pop_true h
   obtain ⟨t, rfl, h2⟩ := ifConst_true h1
   obtain ⟨e, he, h3⟩ := goes_true h2
-  simp only [checkNode, he, op, Bool.true_and]
-  exact h3
+  rw [checkNode, op]
+  · exact h3
+  · exact he
 
 theorem onBranchTo_sound (hN : Holds code N) (k : Nat) {f : SFunc} {ih : Step} (hf : Implies code es m ih f) :
     Implies code es m (onBranchTo N es m k ih) (.branchTo f k) := by
@@ -1029,7 +1049,9 @@ theorem onBranchTo_sound (hN : Holds code N) (k : Nat) {f : SFunc} {ih : Step} (
     · obtain ⟨e, he, h⟩ := goes_true jump
       exact ⟨e, he, by rw [h, Bool.or_true]⟩
   obtain ⟨e, he, jump⟩ := jump
-  simp only [checkNode, he, op, fall, jump, Bool.and_self]
+  rw [checkNode]
+  · exact and_true (and_true op jump) fall
+  · exact he
 
 theorem called_some {e a : List AVal} {q : U256} {k : Option Nat → Frame → Bool}
     (h : called e (frame a) (some q.toNat) k = true) :
@@ -1044,13 +1066,13 @@ theorem called_some {e a : List AVal} {q : U256} {k : Option Nat → Frame → B
       obtain ⟨hc, h3⟩ := ands_iff.mp h2
       obtain rfl := U256.toNat_inj _ _ (Nat.eq_of_beq_eq_true hc)
       obtain ⟨hl, hr, hk⟩ := ih h3
-      exact ⟨Nat.succ_le_succ hl, by simp only [callCompat, beq_self_eq_true, Bool.true_and]; exact hr, hk⟩
+      exact ⟨Nat.succ_le_succ hl, and_true (beq_self_eq_true _) hr, hk⟩
     | ret =>
       obtain ⟨d, rfl, h2⟩ := ifConst_true h1
       obtain ⟨hc, h3⟩ := ands_iff.mp h2
       obtain rfl := U256.toNat_inj _ _ (Nat.eq_of_beq_eq_true hc)
       obtain ⟨hl, hr, hk⟩ := ih h3
-      exact ⟨Nat.succ_le_succ hl, by simp only [callCompat, beq_self_eq_true, Bool.true_and]; exact hr, hk⟩
+      exact ⟨Nat.succ_le_succ hl, and_true (beq_self_eq_true _) hr, hk⟩
     | unk =>
       obtain ⟨hl, hr, hk⟩ := ih h1
       exact ⟨Nat.succ_le_succ hl, by cases v <;> exact hr, hk⟩
@@ -1088,13 +1110,11 @@ theorem called_none {e a : List AVal} {k : Option Nat → Frame → Bool} (h : c
       obtain ⟨d, rfl, h2⟩ := ifConst_true h1
       obtain ⟨hc, h3⟩ := ands_iff.mp h2
       obtain rfl := U256.toNat_inj _ _ (Nat.eq_of_beq_eq_true hc)
-      exact skip rfl (fun t => by simp only [callCompat, beq_self_eq_true, Bool.true_and]) h3
+      exact skip rfl (fun t => congrArg (· && callCompat t a e) (beq_self_eq_true d)) h3
     | ret =>
       obtain ⟨q, rfl, h2⟩ := ifConst_true h1
       obtain ⟨hl, hr, hk⟩ := called_some h2
-      refine ⟨Nat.succ_le_succ hl, q, rfl, ?_, hk⟩
-      simp only [callCompat, beq_self_eq_true, Bool.true_and]
-      exact hr
+      exact ⟨Nat.succ_le_succ hl, q, rfl, and_true (beq_self_eq_true q) hr, hk⟩
     | unk => exact skip rfl (fun t => by cases v <;> rfl) h1
     | nonzero => cases h1
 
@@ -1116,18 +1136,17 @@ theorem onCall_sound (hN : Holds code N) (k : Nat) {f : SFunc} {ih : Step} (hf :
     | _ => cases hd
   obtain ⟨e, he, hpc, h4⟩ := entryAt_true h3
   obtain ⟨hl, h5⟩ := called_none h4
-  simp only [checkNode, he, op, hpc, hl, beq_self_eq_true, decide_true, Bool.true_and]
-  cases hi : e.frame.findIdx? (· == .ret) with
-  | none =>
-    rw [hi] at h5
-    exact h5 0
+  rw [checkNode]
+  case h_2 => exact he
+  refine and_true (and_true (and_true op (beq_iff_eq.mpr hpc)) (decide_eq_true hl)) ?_
+  revert h5
+  cases e.frame.findIdx? (· == .ret) with
+  | none => exact fun h5 => h5 0
   | some i =>
-    rw [hi] at h5
-    obtain ⟨q, hq, hc, hk⟩ := h5
-    simp only [hq, hc, Bool.true_and]
-    refine hf _ _ ?_
-    rw [← unks_eq]
-    exact hk
+    rintro ⟨q, hq, hc, hk⟩
+    dsimp only
+    rw [hq]
+    exact and_true hc (hf _ _ (by rw [← unks_eq]; exact hk))
 
 /-! ### The walk -/
 

@@ -22,7 +22,7 @@ What is written, from the bottom up:
             is written from modules that import none. See `ROOTS_PROGRAM` for which names they are.
   CONTRACT-certificate   a library on the general one for each contract: its bytes, its lifting
             certificate and the kernel's check of it. It starts from `cert_check` alone, which
-            the lifter writes. The size follows from the bytecode.
+            build.py writes. The size follows from the bytecode.
   CONTRACT  a library on that: the theorems that say that the contract satisfies its rules, and
             whatever else they need. This is what somebody writes for a contract.
   proofs    one table for each rule and contract. It names the library of the contract.
@@ -88,7 +88,7 @@ CONTRACTS = {
 # In the order of their imports.
 CHECKER = ["Bytecode", "ExitModel", "PccCodec", "Predicate", "PccModel", "PccPack"]
 # What the general library is written from. None of these modules imports a contract.
-CERTIFICATES = "Blanc.Lift.CheckFast"
+CERTIFICATES = "lib.CheckNat"
 KIT = ["Blanc.Lift.SpinePrefixStep",
        *(f"lib.{name}" for name in ["Calls", "Certificate", "Ends", "OwnChain", "Paid", "Region", "Route", "Scratch",
                                     "Selector", "Signed", "Steps", "Stored"])]
@@ -337,7 +337,7 @@ def runtime(contract):
 
 
 def cert_check(contract):
-    """The kernel's verdict on the certificate, as the lifter states it."""
+    """The kernel's verdict on the certificate, as build.py states it."""
     return f"Blanc.Lift.Pcc{build.LIFTS[contract]['namespace']}.cert_check"
 
 
