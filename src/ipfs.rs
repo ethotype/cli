@@ -11,7 +11,14 @@ use crate::{
     library::Sources,
     limits, need, root, sys,
 };
-use std::{collections::VecDeque, mem, path::Path, process::Command, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    mem,
+    path::Path,
+    process::Command,
+    sync::Mutex,
+    time::Duration,
+};
 
 const MAX_INDEXES: usize = 32;
 
@@ -108,6 +115,12 @@ fn keep_with(data: &[u8], kubo: Kubo) -> Result<(String, Option<Error>)> {
 
 /// Read one raw or DAG-CBOR block and check it against its CID.
 pub fn get(key: &str, limit: usize) -> Result<Vec<u8>> {
+    // An indexer that the user has named beside a node can have a proof that nobody else has yet.
+    if use_kubo() && gateway::has_more() {
+        let folder = |codec, limit| gateway::given(key, codec, limit);
+        let found = get_with(key, limit, &folder, None, &|args, data, _| kubo(args, data, 15));
+        return found.or_else(|err| gateway::more(key, limit).ok_or(err)).map_err(ours);
+    }
     let gateway = |codec, limit| gateway::read(key, codec, limit);
     let folder = |codec, limit| gateway::given(key, codec, limit);
     get_with(key, limit, &folder, if use_kubo() { None } else { Some(&gateway) }, &kubo).map_err(ours)
@@ -157,8 +170,10 @@ pub fn indexes(chosen: Option<&str>, sources: &Sources) -> Result<Vec<String>> {
     };
     match chosen {
         None => {
-            add(&sources.named, MAX_INDEXES);
-            add(&sources.known, MAX_INDEXES);
+            // A file can name many proofs, and each of them is a source here. They leave the others their place.
+            add(&sources.named, usize::MAX);
+            let named = sources.named.len();
+            add(&sources.known, named + MAX_INDEXES);
             add(&sources.indexers, usize::MAX);
         }
         Some(NONE) => add(&sources.named, usize::MAX),
@@ -176,9 +191,22 @@ pub fn indexes(chosen: Option<&str>, sources: &Sources) -> Result<Vec<String>> {
     Ok(found)
 }
 
+/// What this command has read, or why it could not.
+static READ: Mutex<BTreeMap<String, Result<Listing>>> = Mutex::new(BTreeMap::new());
+
 /// Everything that one source lists. A search looks into it on this machine, so nobody learns which rule and contract it
-/// is about.
+/// is about. A check with many premises searches often, and still reads each list once.
 pub fn listing(source: &str) -> Result<Listing> {
+    let known = || gateway::locked(&READ);
+    if let Some(read) = known().get(source) {
+        return read.clone();
+    }
+    let read = read(source);
+    known().insert(source.into(), read.clone());
+    read
+}
+
+fn read(source: &str) -> Result<Listing> {
     if document::is_address(source) {
         return indexer(source).map_err(|err| ours(invalid!("{source} has no answer. {}", err.text)));
     }
@@ -447,7 +475,11 @@ mod tests {
         assert_eq!(indexes(Some(&own), &of(&both, std::slice::from_ref(&known))).unwrap(), [&*own, &*named]);
         assert_eq!(indexes(Some(NONE), &of(&both, &[known])).unwrap(), both);
         let many: Vec<_> = (0..40u8).map(|n| cid(&[n], Codec::Dag)).collect();
-        assert_eq!(indexes(None, &of(&many, &[])).unwrap(), [&many[..32], std::slice::from_ref(&service)].concat());
+        // A file can name many proofs. The publishers that this machine remembers have their place beside them, up to 32.
+        assert_eq!(indexes(None, &of(&many, &[])).unwrap(), [&many[..], std::slice::from_ref(&service)].concat());
+        let asked =
+            indexes(None, &of(&many, &(100..150u8).map(|n| cid(&[n], Codec::Dag)).collect::<Vec<_>>())).unwrap();
+        assert_eq!((asked.len(), &asked[..40]), (40 + MAX_INDEXES + 1, &many[..]));
         assert_eq!(indexes(Some(&own), &of(&many, &[])).unwrap().len(), 41);
         for good in ["example.org", "alice.eth", &rule(), &cid(b"root", Codec::Raw), &service, "https://a.example:444"]
         {

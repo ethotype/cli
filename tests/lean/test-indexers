@@ -1,0 +1,194 @@
+#!/usr/bin/env -S python3 -IB
+"""The way of a proof from its author to a wallet without a domain, a node or a new record.
+
+An author hands a proof to an indexer. The indexer here is a small HTTPS server with a certificate of its own, and the
+document of ethotype.eth, whose record this test plays, names it. A wallet that has only read the rule finds the proof
+there, with one request for the whole list, so the indexer does not learn which rule or contract the check is about. It
+is asked in the end: not if a file here or another publisher has a good proof, and not if the user turns the gateways
+off, names other places or asks nobody about notices. What it sends is checked like everything else.
+"""
+from contextlib import contextmanager
+from hashlib import sha256
+from http.server import ThreadingHTTPServer
+import json
+from pathlib import Path
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests/integration"))
+from formats import DAG, RAW, Link, cid, document_block, undag  # noqa: E402
+from projects import Project  # noqa: E402
+from services import Handler, ethereum, named  # noqa: E402
+
+AUTHOR = {
+    "ethotype.toml": """
+[properties]
+short = "Short.lean"
+
+[contracts.token]
+code = "token.hex"
+proofs = ["Token.lean"]
+""",
+    "token.hex": "0x600160020160ff\n",
+    "Short.lean": "def Short (code : ByteArray) : Prop := code.size < 9\n",
+    "Token.lean": """
+import Short
+import Ethotype.Token
+theorem Token.short : Short Token.code := by unfold Short; decide +kernel
+""",
+}
+
+
+class Indexer:
+    """What the indexer has, and what it was asked."""
+
+    def __init__(self):
+        self.document, self.blocks, self.log, self.down = document_block(), {}, [], False
+
+    def asked(self):
+        log, self.log = self.log, []
+        return log
+
+
+@contextmanager
+def indexer(folder):
+    """An indexer at an address with a certificate from this folder. It takes every document, as if it had checked it."""
+    folder.mkdir()
+    (folder / "ext").write_text("subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n")
+    for command in ("req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 2 -subj /CN=test",
+                    "req -new -newkey rsa:2048 -nodes -keyout key.pem -out request.pem -subj /CN=localhost",
+                    "x509 -req -in request.pem -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile ext -out cert.pem"):
+        subprocess.run(["openssl", *command.split()], cwd=folder, check=True, capture_output=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(folder / "cert.pem", folder / "key.pem")
+    here = Indexer()
+
+    class Service(Handler):
+        def say(self, status, data=b"", **headers):
+            self.send_response(status)
+            for name, value in {"Content-Length": str(len(data)), **headers}.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            here.log.append(f"GET {self.path}")
+            if here.down:
+                return self.send_error(503)
+            key = cid(here.document, DAG)
+            if self.path == "/document":
+                same = self.headers.get("If-None-Match") == f'"{key}"'
+                return self.say(304 if same else 200, b"" if same else here.document, ETag=f'"{key}"')
+            block = here.blocks.get(self.path.removeprefix("/ipfs/").split("?")[0])
+            return self.say(200, block) if block else self.send_error(404)
+
+        def do_POST(self):
+            here.log.append(f"POST {self.path}")
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            sent = undag(data)
+            here.blocks.update((cid(block, codec), block) for block in sent["blocks"] for codec in (RAW, DAG))
+            here.document = document_block(proofs=sent["proofs"])
+            said = {"document": cid(data, DAG), "proofs": [str(row["proof"]) for row in sent["proofs"]]}
+            self.say(200, json.dumps(said).encode())
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Service)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield here, f"https://localhost:{server.server_port}", str(folder / "ca.pem")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="ethotype-indexers-") as folder:
+        work = Path(folder)
+        (work / "blocks").mkdir()
+        records = {}
+        with indexer(work / "tls") as (service, address, authority), ethereum(records) as url:
+            # The only gateway has nothing. It is the same server under a name that its certificate does not have.
+            settings = dict(ETHOTYPE_BLOCKS=str(work / "blocks"), SSL_CERT_FILE=authority, ENS_RPC_URL=url,
+                            ETHOTYPE_GATEWAYS=address.replace("localhost", "127.0.0.1"))
+            author = Project(work / "author", AUTHOR, work / "author-home", **settings)
+            author.run("build")
+            note = author.note()
+            rule, (row,) = note["properties"]["short"], note["proofs"]
+            proof, built = row["proof"], work / "author/.ethotype/blocks"
+
+            said = author.run("publish", "--to", address)
+            assert f"Listed: {proof}" in said.stderr and service.asked() == ["POST /document"], said
+            # Whoever has published the rule has its blocks.
+            assert proof in service.blocks and rule not in service.blocks
+
+            # Somebody has published the rule. The proof is nowhere but at the indexer.
+            for path in built.iterdir():
+                if path.name != proof:
+                    (work / "blocks" / path.name).write_bytes(path.read_bytes())
+            # The document of ethotype.eth always places some model. A check of a file asks for none.
+            place = {"chain": "eip155:1", "from": 0, "model": Link(cid(b"model", DAG))}
+            home = document_block(indexers=[address], places=[place])
+            (work / "blocks" / cid(home, DAG)).write_bytes(home)
+            records["ethotype.eth"] = named(cid(home, DAG))
+
+            def wallet(name, **more):
+                """A wallet that nobody has used before."""
+                other = Project(work / name, {"token.hex": AUTHOR["token.hex"]}, work / f"{name}-home", **settings)
+                other.env.pop("ETHOTYPE_NOTICES")
+                other.env.update(more)
+                return other
+
+            check = ("check", rule, "token.hex")
+            one = wallet("one")
+            said = one.run(*check)
+            assert said.stdout.startswith("PASS ") and f"proof={proof} " in said.stdout, said
+            assert f"Asking {address} for its proofs…" in said.stderr, said
+            # One request for everything that the indexer lists. It hears of a proof when that is loaded.
+            asked = service.asked()
+            assert asked[0] == "GET /document" and all(proof in line for line in asked[1:]) and len(asked) > 1, asked
+            contract = sha256(bytes.fromhex(AUTHOR["token.hex"].strip().removeprefix("0x"))).hexdigest()
+            assert not any(rule in line or contract in line for line in asked), asked
+
+            # A new check has the proof, and asks only whether there is a new list.
+            said = one.run(*check)
+            assert said.stdout.startswith("PASS ") and service.asked() == ["GET /document"], said
+            # The kept list is good if the indexer is down.
+            service.down = True
+            assert one.run(*check).stdout.startswith("PASS ") and service.asked() == ["GET /document"]
+            # A wallet without one says what it could not ask.
+            said = wallet("late").run(*check, status=2)
+            assert said.stdout.startswith("UNKNOWN IPFS proof discovery failed.") and f"{address} has no answer." in said.stdout, said
+            service.down = False
+            service.asked()
+
+            # Whoever turns the gateways off, names other places or asks nobody has not asked for an indexer.
+            quiet = {"off": {"ETHOTYPE_GATEWAYS": "none"}, "alone": {"ETHOTYPE_INDEXES": "none"},
+                     "chosen": {"ETHOTYPE_INDEXES": cid(home, DAG)}, "nobody": {"ETHOTYPE_NOTICES": "none"}}
+            for name, more in quiet.items():
+                said = wallet(name, **more).run(*check, status=2)
+                assert said.stdout.startswith("UNKNOWN ") and "Asking" not in said.stderr and not service.asked(), (name, said)
+            # Their own choice of this one counts, also without a gateway.
+            said = wallet("own", ETHOTYPE_INDEXES=address, ETHOTYPE_GATEWAYS="none").run(*check)
+            assert said.stdout.startswith("PASS ") and service.asked()[0] == "GET /document", said
+
+            # A good proof in this folder is enough.
+            said = author.run("check", "short", "token.hex")
+            assert said.stdout.startswith("PASS ") and not service.asked(), said
+
+            # An indexer that lists a proof for another contract, or sends other bytes, makes no verdict.
+            other = wallet("other")
+            other.write({"token.hex": "0x6001"})
+            said = other.run(*check, status=2)
+            assert said.stdout.startswith("UNKNOWN ") and "PASS" not in said.stdout and service.asked() == ["GET /document"], said
+            service.blocks[proof] = service.blocks[proof][:-1] + b"\0"
+            said = wallet("cheated").run(*check, status=2)
+            assert said.stdout.startswith("UNKNOWN ") and "PASS" not in said.stdout, said
+    print("a wallet finds a proof at the indexer that ethotype.eth names, and asks it only if nobody else has one")
+
+
+if __name__ == "__main__":
+    main()

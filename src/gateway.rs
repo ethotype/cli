@@ -147,7 +147,7 @@ static BROUGHT: Mutex<BTreeMap<String, Arc<[u8]>>> = Mutex::new(BTreeMap::new())
 /// Services that have the blocks which they list. A gateway may not have found those yet.
 static ALSO: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-fn locked<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn locked<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
@@ -169,6 +169,17 @@ pub fn also(host: &str) {
     if !also.iter().any(|known| known == host) {
         also.push(host.into());
     }
+}
+
+pub fn has_more() -> bool {
+    !locked(&ALSO).is_empty()
+}
+
+/// A verified block from one of these hosts alone, without any gateway.
+pub fn more(key: &str, limit: usize) -> Option<Vec<u8>> {
+    let (hosts, wanted) = (locked(&ALSO).clone(), key.to_string());
+    let codec = if valid(key, Codec::Dag) { Codec::Dag } else { Codec::Raw };
+    race(&hosts, key, HEAD_START, Arc::new(move |host| fetch(host, &wanted, codec, limit)), &|| ()).ok()
 }
 
 static MEMORY: Mutex<Memory> = Mutex::new(Memory(Vec::new()));
@@ -229,9 +240,10 @@ pub fn read(key: &str, codec: Codec, limit: usize) -> Result<Vec<u8>> {
     let folder = sys::setting("BLOCKS");
     let lacking = || lacking(folder.as_deref().map(Path::new), key, limit);
     let ask = || {
+        // Without gateways this is a service that the user has named.
+        let hosts = together(&hosts, &locked(&ALSO));
         need!(!hosts.is_empty(), "{}", unasked(key, &lacking()));
         let wanted = key.to_string();
-        let hosts = together(&hosts, &locked(&ALSO));
         race(&hosts, key, HEAD_START, Arc::new(move |host| fetch(host, &wanted, codec, limit)), &over_limit)
             .map_err(|err| Error::new(err.kind, format!("{err} {}", lacking()).trim_end().to_string()))
     };

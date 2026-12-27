@@ -101,10 +101,11 @@ pub trait World {
         ipfs::sources(&library::sources())
     }
 
-    /// Whether a check can ask services that the user has not named. Whoever turns the gateways off or names their own
-    /// places wants none.
+    /// Whether a check can ask services that the user has not named. Whoever has chosen a node, turns the gateways off or
+    /// names their own places wants none.
     fn asks_indexers(&self) -> bool {
-        sys::setting("INDEXES").is_none() && sys::setting("GATEWAYS").is_none_or(|gateways| gateways != "none")
+        let gateways = !ipfs::use_kubo() && sys::setting("GATEWAYS").is_none_or(|gateways| gateways != "none");
+        gateways && sys::setting("INDEXES").is_none()
     }
 
     /// Everything that one of these lists.

@@ -15,11 +15,11 @@ use crate::{
     models::Rule,
     need,
     notices::{Effect, Scope, Watch},
-    pending::{self, Pending},
+    pending,
     project::{self, Choice, Code, Terms},
     property_dag,
     publication::{self, Part, Whole},
-    resolver::{self, Observed, Proof},
+    resolver::{self, Observed, Proof, Tried},
     root::{self, Publisher},
     shared, sys, toolchain,
     verifier::{Evidence, UNCOVERED, Verdict, status},
@@ -171,7 +171,8 @@ impl<'a> Question<'a> {
                 };
                 // The libraries and the premises of a proof here are fetched like those of any other.
                 let proof = Proof::Block(proof);
-                let found = resolver::resolve(self.world, self.prop, &self.rule, codes, Some(&proof), &mut ask);
+                let tried = &mut Tried::default();
+                let found = resolver::resolve(self.world, self.prop, &self.rule, codes, Some(&proof), tried, &mut ask);
                 if !more? {
                     return Ok(None);
                 }
@@ -185,19 +186,23 @@ impl<'a> Question<'a> {
             Some(Proof::Cid(_)) => self.world.progress("Fetching this proof from IPFS…"),
             None => self.world.progress("Looking for a published proof…"),
         }
-        // Whether one of the published proofs gave an answer. A later search meets those of an earlier one again, and Lean
-        // has nothing new to say about them.
-        let mut seen = BTreeSet::new();
+        // Whether one of the published proofs gave an answer. Lean sees each of them once, however many searches there are.
+        let mut tried = Tried::default();
         let mut published = || {
             let mut done = false;
-            resolver::resolve(self.world, self.prop, &self.rule, codes, self.given.proof, &mut |evidence| {
-                if !seen.insert(evidence.iter().map(|part| cid(&part.proof, Codec::Raw)).collect::<Vec<_>>()) {
-                    return Ok(true);
-                }
-                self.world.progress("Checking the proof with Lean…");
-                done = !visit(evidence)?;
-                Ok(!done)
-            })?;
+            resolver::resolve(
+                self.world,
+                self.prop,
+                &self.rule,
+                codes,
+                self.given.proof,
+                &mut tried,
+                &mut |evidence| {
+                    self.world.progress("Checking the proof with Lean…");
+                    done = !visit(evidence)?;
+                    Ok(!done)
+                },
+            )?;
             Ok::<_, Error>(done)
         };
         // What this search asks. With the user's own choice or many publishers, that is not every remembered one.
@@ -704,11 +709,9 @@ struct Plan<'a> {
 /// first, so that two publications in a row need one record.
 fn start(world: &dyn World, domain: &str, present: Option<&str>) -> Option<String> {
     let known = world.pending().and_then(|folder| pending::load(&folder, domain));
-    let Some(Pending { present: before, document }) = known.filter(|known| Some(&*known.document) != present) else {
-        return present.map(String::from);
-    };
-    let named = present.unwrap_or("none");
-    if before.as_deref() == present {
+    let Some(known) = known.filter(|known| known.last() != present) else { return present.map(String::from) };
+    let (document, named) = (known.last().map(String::from)?, present.unwrap_or("none"));
+    if known.leads_from(present) {
         world.progress(&format!(
             "Starting from {document}, which you have published for {domain} from this computer. The domain does not name it \
              yet. To start from what it names, add --on {named}"
@@ -766,7 +769,6 @@ fn plan<'a>(world: &dyn World, args: &'a Args, part: &Part) -> Result<Plan<'a>> 
     };
     let base = match on {
         Some(on) => on,
-        None if first => present.clone(),
         None => start(world, domain, present.as_deref()),
     };
     let why = format!("Nothing was published. {domain} names a root of version 0.3.");
@@ -820,8 +822,7 @@ impl Plan<'_> {
             return Ok(key);
         };
         if let Some(folder) = world.pending() {
-            let pending = Pending { present: self.present.clone(), document: key.clone() };
-            pending::store(&folder, domain, &pending);
+            pending::add(&folder, domain, self.present.as_deref(), &key);
         }
         let present = self.present.as_deref();
         if present == Some(&key) {
@@ -2746,10 +2747,18 @@ mod tests {
             let (other, err) = publish(&world, &project, domain, &["--on", &named]);
             assert!(!err.contains("Starting from") && !has(&other, "b"), "{err}");
             assert_eq!(sent(&world, &other).replaced.is_empty(), present.is_none());
-            // Now that one is the last. A domain that names another one was changed from somewhere else.
-            world.domains.insert(domain.into(), second.clone());
+            // Now that one is the last. DNS can show any of the others first, and nothing of the last one gets lost.
+            for key in [&first, &second] {
+                world.domains.insert(domain.into(), key.clone());
+                let (_, err) = publish(&world, &project, domain, &[]);
+                assert!(err.contains(&format!("Starting from {other}, which")) && !err.contains("WARNING"), "{err}");
+            }
+            // A domain that names one from somewhere else was changed there.
+            let foreign = Document { rules: rows(&[("theirs", term())]), ..Document::default() };
+            let foreign = world.block(&foreign.raw().unwrap(), Codec::Dag);
+            world.domains.insert(domain.into(), foreign.clone());
             let (_, err) = publish(&world, &choice, domain, &[]);
-            let warning = format!("WARNING {domain} names {second}, and that is not what you have published");
+            let warning = format!("WARNING {domain} names {foreign}, and that is not what you have published");
             assert!(err.contains(&warning) && err.contains(&format!("add --on {other}\n")), "{err}");
             // As soon as the domain names the last one, nothing is pending.
             let (last, _) = publish(&world, &project, domain, &[]);
@@ -2757,6 +2766,12 @@ mod tests {
             let (_, err) = publish(&world, &choice, domain, &[]);
             assert!(!err.contains("Starting from") && !err.contains("WARNING"), "{err}");
         }
+        // Where nothing proves that there is no record, every publication needs --first until the record is there. The
+        // second one is not the first document all the same.
+        let (first, _) = publish(&world, &choice, "plain.org", &["--first"]);
+        let (second, err) = publish(&world, &project, "plain.org", &["--first"]);
+        assert!(err.contains(&format!("Starting from {first}, which")), "{err}");
+        assert_eq!(sent(&world, &second).rules.len(), 2);
         assert_eq!(run(&world, &["publish", "--on", "example.org"]).0, 2);
     }
 

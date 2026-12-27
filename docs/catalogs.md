@@ -80,7 +80,7 @@ Compared with bafyrei…:
 
 If a name leads to another rule than before, the document gets a row that leads from the old rule to the new one. So whoever has saved the old one hears that there is a newer one. Their check of the old rule keeps its verdict.
 
-**Two publications in a row need one record.** DNS servers can repeat an old answer for the time that the record says (its TTL). Ethotype remembers what you have published for a domain from this computer. As long as the domain does not name that yet, the next publication starts from it and says so. If the domain names something else by now, somebody has changed it from another computer. Then the new document starts from what the domain names, with a warning. `--on CID` starts from the document that you choose, and `--on none` from nothing.
+**Two publications in a row need one record.** DNS servers can repeat an old answer for the time that the record says (its TTL). Ethotype remembers what you have published for a domain from this computer. As long as the domain does not name that yet, the next publication starts from it and says so. If the domain names something else by now, somebody has changed it from another computer. Then the new document starts from what the domain names, with a warning. This holds for up to eight publications in a row, whichever of them the domain shows in the meantime. `--on CID` starts from the document that you choose, and `--on none` from nothing.
 
 **A document without the notices that a domain had would turn UNKNOWN into PASS for its readers.** So nothing is published if the present one cannot be read, whatever the reason. Only a domain that provably has no record starts with a new document. A signed DNS answer proves that, and for ENS an empty text record on the chain.
 
@@ -89,6 +89,8 @@ Many machines cannot get such a proof from DNS: it needs [`delv`](install.md) an
 ```sh
 ethotype publish --domain example.org --first
 ```
+
+Until your resolver shows the record, each publication needs `--first`. It still starts from your last one.
 
 `--first` has a second use. Version 0.3 had a root with separate lists. Nothing moves from there by itself, so publish your rules, proofs and notices again, and begin with `--first`. It is an error if the domain names a document already, and it does not help if the lookup fails. `ethotype check` reads only signed records, so nobody can check with your domain before its zone has DNSSEC. If an ENS name has no resolver yet, the lookup fails, so choose one in the ENS app first.
 

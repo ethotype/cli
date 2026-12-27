@@ -7,7 +7,7 @@ use crate::{
     catalog::Catalog,
     composition,
     content::{Codec, cid},
-    document::{self, Document, Page, Place, Proof, Replaced, Row, Rule},
+    document::{self, Document, Others, Page, Place, Proof, Replaced, Row, Rule},
     error::Result,
     limits, need,
     notices::utc,
@@ -64,7 +64,7 @@ pub fn rules(catalog: &Catalog, model: &dyn Fn(&str) -> Result<String>) -> Resul
             fail: text("fail"),
             details: text("details"),
             names: catalog.names.get(name).cloned(),
-            others: document::Others::new(),
+            others: Others::new(),
         })
     };
     catalog.entries.iter().map(row).collect()
@@ -139,6 +139,13 @@ pub fn loose(proofs: &[Proof], get: Get) -> Result<(Document, Vec<String>)> {
     Ok((document, left))
 }
 
+/// Keep what a later version has added to a row, if this version writes the row again.
+fn inherit(others: &mut Others, old: Option<&Others>) {
+    for (name, value) in old.into_iter().flatten() {
+        others.entry(name.clone()).or_insert_with(|| value.clone());
+    }
+}
+
 fn replace(new: &mut Document, part: &Part, said: &mut Vec<String>) -> Result {
     for old in &part.withdrawn {
         need!(!part.replaced.iter().any(|row| row.old == *old), "{old} is both withdrawn and replaced");
@@ -148,12 +155,13 @@ fn replace(new: &mut Document, part: &Part, said: &mut Vec<String>) -> Result {
         }
     }
     for row in &part.replaced {
-        let known = new.replaced.iter().find(|known| known.old == row.old);
-        if known != Some(row) {
+        let (mut row, known) = (row.clone(), new.replaced.iter().find(|known| known.old == row.old));
+        inherit(&mut row.others, known.map(|known| &known.others));
+        if known != Some(&row) {
             said.push(format!("{} is {}. {}", row.old, row.kind, row.reason));
         }
         new.replaced.retain(|known| known.old != row.old);
-        new.replaced.push(row.clone());
+        new.replaced.push(row);
     }
     Ok(())
 }
@@ -161,14 +169,21 @@ fn replace(new: &mut Document, part: &Part, said: &mut Vec<String>) -> Result {
 /// The names and their rules. A rule that loses its name to another one leaves a row that leads from one to the other.
 fn name(new: &mut Document, before: &Document, part: &Part, said: &mut Vec<String>) -> Result {
     let Some(rules) = &part.rules else { return Ok(()) };
+    let same = |rule: &Rule| before.rules.iter().find(|known| (&known.name, &known.rule) == (&rule.name, &rule.rule));
+    let mut rules = rules.clone();
+    for rule in &mut rules {
+        let known = same(rule);
+        inherit(&mut rule.others, known.map(|known| &known.others));
+    }
     let named = |rule: &Rule| rules.iter().any(|known| known.name == rule.name);
     let gone: Vec<_> = new.rules.iter().filter(|rule| !named(rule)).map(|rule| rule.name.clone()).collect();
     new.rules.retain(|rule| !part.whole && !named(rule));
     new.rules.extend(rules.iter().cloned());
     // Whoever publishes a rule under a name wants it to be used, so what has replaced it once is not newer any more.
     let published: BTreeSet<_> = new.rules.iter().map(|rule| rule.rule.clone()).collect();
-    new.replaced.retain(|row| row.is_wrong() || part.replaced.contains(row) || !published.contains(&row.old));
-    for rule in rules {
+    let mine = |row: &Replaced| part.replaced.iter().any(|known| known.old == row.old);
+    new.replaced.retain(|row| row.is_wrong() || mine(row) || !published.contains(&row.old));
+    for rule in &rules {
         let line = match before.rules.iter().find(|known| known.name == rule.name) {
             None => "new".into(),
             Some(known) if known == rule => continue,
@@ -207,9 +222,17 @@ fn name(new: &mut Document, before: &Document, part: &Part, said: &mut Vec<Strin
 /// its own models.
 fn place(new: &mut Document, before: &Document, part: &Part, said: &mut Vec<String>) -> Result {
     let Some(places) = &part.places else { return Ok(()) };
-    let about = |known: &Place| places.iter().any(|row| row.chain == known.chain && row.model == known.model);
+    // A row without a model speaks against the models of others too, so it goes only if this one says the same.
+    let same = |row: &Place, known: &Place| row.model.is_some() || row.from == known.from;
+    let about = |known: &Place| {
+        places.iter().any(|row| (&row.chain, &row.model) == (&known.chain, &known.model) && same(row, known))
+    };
     new.places.retain(|known| !part.whole && !about(known));
-    new.places.extend(places.iter().cloned());
+    for row in places {
+        let (mut row, order) = (row.clone(), row.order());
+        inherit(&mut row.others, before.places.iter().find(|known| known.order() == order).map(|known| &known.others));
+        new.places.push(row);
+    }
     new.places.sort_by_cached_key(Row::order);
     new.places.dedup_by(|second, first| second.order() == first.order());
     if new.places == before.places {
@@ -256,7 +279,7 @@ fn gaps(places: &[Place]) -> Vec<String> {
 
 /// Add the proofs. The new ones come first if there is no room for all that answer the same question.
 fn prove(new: &mut Document, part: &Part, said: &mut Vec<String>) {
-    let known: BTreeMap<_, _> = new.proofs.iter().map(|proof| (proof.order(), proof.code.clone())).collect();
+    let known: BTreeMap<_, _> = new.proofs.iter().map(|proof| (proof.order(), proof.clone())).collect();
     let fresh = part.proofs.iter().filter(|proof| !known.contains_key(&proof.order())).count();
     let mut count: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut seen = BTreeSet::new();
@@ -272,8 +295,10 @@ fn prove(new: &mut Document, part: &Part, said: &mut Vec<String>) {
             continue;
         }
         // The code that is there already stays, also if this command does not send it.
-        let code = proof.code.clone().or_else(|| known.get(&proof.order()).cloned().flatten());
-        kept.push(Proof { code, ..proof.clone() });
+        let (mut proof, before) = (proof.clone(), known.get(&proof.order()));
+        proof.code = proof.code.or_else(|| before.and_then(|before| before.code.clone()));
+        inherit(&mut proof.others, before.map(|before| &before.others));
+        kept.push(proof);
     }
     new.proofs = kept;
     match fresh {
@@ -283,7 +308,10 @@ fn prove(new: &mut Document, part: &Part, said: &mut Vec<String>) {
     }
     if left > 0 {
         let most = document::TRIES;
-        said.push(format!("{left} proofs left out, because there are {most} others about the same rule and contract"));
+        let proofs = if left == 1 { "proof" } else { "proofs" };
+        said.push(format!(
+            "{left} {proofs} left out, because there are {most} others about the same rule and contract"
+        ));
     }
 }
 
@@ -362,7 +390,7 @@ mod tests {
             proof: cid(text.as_bytes(), Codec::Raw),
             library: None,
             code: None,
-            others: document::Others::new(),
+            others: Others::new(),
         }
     }
 
@@ -470,6 +498,35 @@ mod tests {
         assert_eq!(ends.document.places.len(), 3);
         assert_eq!(ends.said.iter().filter(|line| line.contains("no longer describes eip155:1")).count(), 2);
         assert!(put(&ends.document, &say(false, &[place(30, None, None)])).said.is_empty());
+        // Without that row, the models before it would count again. Only the whole list can take it away.
+        let later = put(&ends.document, &say(false, &[place(40, None, None)])).document;
+        assert_eq!(later.places.len(), 4);
+        assert_eq!(put(&later, &say(true, &[place(10, None, Some("m"))])).document.places.len(), 1);
+    }
+
+    /// A later version can add keys to a row. Whoever publishes the row again with this version keeps them.
+    #[test]
+    fn keys_of_a_later_version_stay() {
+        let later = || Others::from([("later".to_string(), crate::cbor::Value::Text("x".into()))]);
+        let part = Part {
+            rules: Some(vec![rule("a", "1")]),
+            replaced: vec![replaced("2", "wrong")],
+            places: Some(vec![place(10, None, Some("m"))]),
+            proofs: vec![proof("3")],
+            ..Part::default()
+        };
+        let mut old = put(&Document::default(), &part).document;
+        old.rules[0].others = later();
+        old.replaced[0].others = later();
+        old.places[0].others = later();
+        old.proofs[0].others = later();
+        for whole in [false, true] {
+            let new = put(&old, &Part { whole, ..part.clone() });
+            assert_eq!((new.document, new.said), (old.clone(), vec![]));
+        }
+        // What is new has none of them.
+        let new = put(&old, &named(&[rule("a", "4")])).document;
+        assert!(new.rules[0].others.is_empty() && new.replaced.iter().any(|row| row.others.is_empty()));
     }
 
     /// The ID of a fork follows from the one before it and its time, so a mistake shows.
@@ -505,7 +562,7 @@ mod tests {
             assert!(full.document.proofs.contains(&proof(name)));
         }
         assert_eq!(full.said[0], "2 new proofs");
-        assert!(full.said[1].starts_with("1 proofs left out, because there are 4 others"), "{:?}", full.said);
+        assert!(full.said[1].starts_with("1 proof left out, because there are 4 others"), "{:?}", full.said);
     }
 
     /// Whoever cannot find the proof of a premise gets no verdict, so the publisher should know.

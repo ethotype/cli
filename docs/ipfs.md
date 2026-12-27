@@ -145,7 +145,7 @@ export ETHOTYPE_INDEXES="$document"
 ethotype check "$property" runtime.hex
 ```
 
-With `ETHOTYPE_GATEWAYS=none` no indexer is asked, unless you name one in `ETHOTYPE_INDEXES`.
+With `ETHOTYPE_GATEWAYS=none`, or with a node of your own in `IPFS_PATH`, no indexer is asked unless you name one in `ETHOTYPE_INDEXES`. One that you name also delivers the proofs that it lists.
 
 ### List your proofs
 

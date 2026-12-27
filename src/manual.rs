@@ -189,7 +189,7 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
         "Comma-separated list of up to 32 places to look for proofs: domains, CIDs of documents, and addresses of \
          indexers such as https://index.example.org. They are asked first, then the document that the rule comes from. \
          Without it, a check asks that document, the others that it has read before, and the indexers that \
-         ethotype.eth names. Set to none to ask only the document of the rule. \
+         ethotype.eth names, but no indexer with IPFS_PATH or without gateways. Set to none to ask only the document of the rule. \
          A reader can always supply a specific top-level proof with --proof.",
     );
     page.paragraph(

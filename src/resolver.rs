@@ -2,6 +2,7 @@
 use crate::{
     composition::{self, Claim, Header},
     content::{hex, sha256},
+    document,
     error::{Error, Kind, Result},
     ethereum::Snapshot,
     inputs::{self, Wallet},
@@ -13,11 +14,12 @@ use crate::{
     world::World,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
 
-const MAX_OFFERS: usize = 4;
+/// As many proofs as four documents list about the same rule and contract.
+const MAX_OFFERS: usize = 4 * document::TRIES;
 const MAX_STEPS: usize = 256;
 pub const MAX_REPLAYS: usize = 4;
 
@@ -42,7 +44,11 @@ fn offers(world: &dyn World, prop: &str, code: &[u8], chosen: Option<&Proof>, vi
         }
         None => world.discover(prop, &hex(&sha256(code)), &mut |key| match world.get(&key, limits::BLOCK) {
             Ok(block) => visit(block),
-            Err(_) => Ok(true),
+            Err(err) => {
+                // Somebody lists it, so "nothing found" alone would hide the reason.
+                world.progress(&format!("Leaving out a proof that is listed. {err}"));
+                Ok(true)
+            }
         }),
     }
 }
@@ -83,7 +89,7 @@ impl Search<'_> {
         Ok(found)
     }
 
-    /// Up to four blocks for a premise, from this directory or published ones. Many facts can share them.
+    /// Blocks for a premise, from this directory or published ones. Many facts can share them.
     fn blocks(&mut self, prop: &str, code: &[u8], published: bool) -> Result<Blocks> {
         let key = (prop.to_string(), code.to_vec(), published);
         if let Some(blocks) = self.cache.get(&key) {
@@ -92,8 +98,13 @@ impl Search<'_> {
         let mut blocks = vec![];
         if published {
             let own = self.blocks(prop, code, false)?;
+            // One that says something only under a condition answers no premise, so it must not take the place of another.
+            let usable = |block: &[u8]| {
+                let header = composition::unpack(block).and_then(|raw| Header::read(&raw, prop, code));
+                header.is_ok_and(|header| header.claim == Claim::Pass)
+            };
             offers(self.world, prop, code, None, &mut |block| {
-                if !own.contains(&block) {
+                if usable(&block) && !own.contains(&block) {
                     blocks.push(block);
                 }
                 Ok(blocks.len() < MAX_OFFERS)
@@ -175,6 +186,14 @@ impl Search<'_> {
     }
 }
 
+/// What earlier searches for the same answer have tried. A later one asks more places and meets these proofs again. They
+/// use up none of its budget then, and nobody sees the same evidence twice.
+#[derive(Default)]
+pub struct Tried {
+    offers: BTreeSet<[u8; 32]>,
+    evidence: BTreeSet<Vec<[u8; 32]>>,
+}
+
 /// Visit complete, untrusted candidates. The wallet can replay these after disconnecting.
 pub fn resolve(
     world: &dyn World,
@@ -182,6 +201,7 @@ pub fn resolve(
     rule: &Rule,
     codes: &[Vec<u8>],
     proof: Option<&Proof>,
+    before: &mut Tried,
     visit: Visit<Vec<Evidence>>,
 ) -> Result {
     let (paths, _) = inputs::split(&inputs::names(rule)?);
@@ -197,13 +217,16 @@ pub fn resolve(
     };
     let (mut tried, mut replays, mut stopped) = (0, 0, None);
     let result = offers(world, prop, &codes[0], proof, &mut |block| {
-        tried += 1;
+        tried += usize::from(before.offers.insert(sha256(&block)));
         let more = search.offer(&target, &[], &vec![], &block, &mut |_, plan| {
             let linked = plan.len() > 1;
             if linked && replays == MAX_REPLAYS {
                 return Ok(true);
             }
             let evidence: Vec<_> = plan.into_iter().map(|(_, evidence)| evidence).collect();
+            if !before.evidence.insert(evidence.iter().map(|part| sha256(&part.proof)).collect()) {
+                return Ok(true);
+            }
             // One check loads one chain of libraries. Another proof of a premise can still fit.
             if let Err(err) = verifier::libraries(&evidence) {
                 world.progress(&format!("Leaving out a proof. {err}"));
@@ -323,7 +346,7 @@ mod tests {
         let codes: Vec<_> = codes.iter().map(|code| code.to_vec()).collect();
         let mut found = vec![];
         let target = key("target");
-        resolve(world, &target, &world.rules[&target], &codes, None, &mut |evidence| {
+        resolve(world, &target, &world.rules[&target], &codes, None, &mut Tried::default(), &mut |evidence| {
             found.push(evidence.into_iter().map(|part| (cid(&part.proof, Codec::Raw), part.positions)).collect());
             Ok(found.len() < limit)
         })
@@ -431,7 +454,7 @@ mod tests {
     fn bad_candidates_have_a_work_budget() {
         let mut world = world();
         offer(&mut world, "target", PROXY, &["0:root"], "");
-        for index in 0..10 {
+        for index in 0..2 * MAX_OFFERS {
             offer(&mut world, "root", PROXY, &[], &index.to_string());
         }
         assert_eq!(candidates(&world, &[PROXY], 99).len(), MAX_REPLAYS);
@@ -443,6 +466,41 @@ mod tests {
         assert_eq!(candidates(&world, &[IMPL], usize::MAX).len(), MAX_STEPS);
     }
 
+    /// A document can list four proofs about one question. If they are of no use, that is no reason to miss a good one.
+    #[test]
+    fn useless_proofs_do_not_hide_others() {
+        let mut world = world();
+        // One that holds under a condition answers no premise.
+        offer(&mut world, "target", PROXY, &["0:root"], "");
+        for index in 0..2 * MAX_OFFERS {
+            let conditional = proof_of(&key("root"), PROXY, &Header::new(Claim::If), &index.to_string());
+            world.offer(&key("root"), PROXY, &conditional);
+        }
+        let good = offer(&mut world, "root", PROXY, &[], "");
+        assert_eq!(candidates(&world, &[PROXY], 1)[0][0].0, good);
+
+        // A rule about two contracts, whose search has a budget. Later searches meet the same proofs before the new one.
+        let rule = Rule::plain("pcc-rule-v1\ni code:storage:0\n");
+        let (target, codes) = (key("pair"), [PROXY.to_vec(), IMPL.to_vec()]);
+        world.rules.insert(target.clone(), rule.clone());
+        for index in 0..MAX_OFFERS {
+            world.offer(&target, PROXY, &proof_of(&target, PROXY, &Header::new(Claim::Pass), &index.to_string()));
+        }
+        let mut before = Tried::default();
+        let mut search = |world: &Fake| {
+            let mut found = vec![];
+            resolve(world, &target, &rule, &codes, None, &mut before, &mut |evidence| {
+                found.push(cid(&evidence[0].proof, Codec::Raw));
+                Ok(true)
+            })
+            .unwrap();
+            found
+        };
+        assert_eq!(search(&world).len(), MAX_OFFERS);
+        let last = world.offer(&target, PROXY, &proof_of(&target, PROXY, &Header::new(Claim::Pass), "last"));
+        assert_eq!(search(&world), [last]);
+    }
+
     #[test]
     fn a_chosen_proof_is_the_only_one() {
         let mut world = world();
@@ -451,10 +509,11 @@ mod tests {
         let codes = [PROXY.to_vec()];
         let ask = |proof: &Proof| {
             let mut found = vec![];
-            let result = resolve(&world, &key("target"), &rule, &codes, Some(proof), &mut |evidence| {
-                found.extend(evidence);
-                Ok(true)
-            });
+            let result =
+                resolve(&world, &key("target"), &rule, &codes, Some(proof), &mut Tried::default(), &mut |evidence| {
+                    found.extend(evidence);
+                    Ok(true)
+                });
             result.map(|()| found)
         };
         let mine = proof("target", PROXY, &Header::new(Claim::Fail));
@@ -482,10 +541,18 @@ mod tests {
             proof("target", PROXY, &Header { premises: vec![(vec![1], key("leaf"))], ..Header::new(Claim::Pass) });
         let (mut found, chosen) = (vec![], Proof::Block(block.clone()));
         world.calls.take();
-        resolve(&world, &key("target"), &rule, &[PROXY.into(), IMPL.into()], Some(&chosen), &mut |evidence| {
-            found = evidence;
-            Ok(true)
-        })
+        resolve(
+            &world,
+            &key("target"),
+            &rule,
+            &[PROXY.into(), IMPL.into()],
+            Some(&chosen),
+            &mut Tried::default(),
+            &mut |evidence| {
+                found = evidence;
+                Ok(true)
+            },
+        )
         .unwrap();
         assert_eq!(found.iter().map(|part| &part.proof).collect::<Vec<_>>(), [&world.blocks.borrow()[&leaf], &block]);
         // Only the proof of the premise is looked up.
@@ -561,7 +628,7 @@ mod tests {
         let codes = [PROXY.to_vec()];
         let ask = |world: &Fake, rule: &Rule, proof: Option<&Proof>| {
             let mut found = vec![];
-            resolve(world, &prop, rule, &codes, proof, &mut |evidence| {
+            resolve(world, &prop, rule, &codes, proof, &mut Tried::default(), &mut |evidence| {
                 found.push(evidence);
                 Ok(true)
             })
@@ -611,10 +678,18 @@ mod tests {
         let mut ask = |world: &Fake| {
             found.clear();
             let target = key("target");
-            resolve(world, &target, &world.rules[&target], &[PROXY.to_vec()], None, &mut |evidence| {
-                found.push(evidence);
-                Ok(true)
-            })
+            resolve(
+                world,
+                &target,
+                &world.rules[&target],
+                &[PROXY.to_vec()],
+                None,
+                &mut Tried::default(),
+                &mut |evidence| {
+                    found.push(evidence);
+                    Ok(true)
+                },
+            )
             .unwrap();
             found.clone()
         };
@@ -649,7 +724,7 @@ mod tests {
             world.offer(&key("leaf"), PROXY, &named("leaf", library, Header::new(Claim::Pass)));
         }
         let (target, mut found) = (key("target"), 0);
-        resolve(&world, &target, &world.rules[&target], &[PROXY.to_vec()], None, &mut |_| {
+        resolve(&world, &target, &world.rules[&target], &[PROXY.to_vec()], None, &mut Tried::default(), &mut |_| {
             found += 1;
             Ok(true)
         })
@@ -663,8 +738,9 @@ mod tests {
         let mut world = world();
         offer(&mut world, "target", PROXY, &[], "");
         let (target, codes) = (key("target"), [PROXY.to_vec()]);
-        let err =
-            resolve(&world, &target, &world.rules[&target], &codes, None, &mut |_| Err(Error::new(Kind::Ipfs, "mine")));
+        let err = resolve(&world, &target, &world.rules[&target], &codes, None, &mut Tried::default(), &mut |_| {
+            Err(Error::new(Kind::Ipfs, "mine"))
+        });
         assert_eq!(err.unwrap_err().text, "mine");
     }
 
