@@ -167,7 +167,7 @@ Anybody can now check the contracts of the project with the root alone.
 ethotype check "$root/size-limit" stop.hex
 ```
 
-The root names the index of the proofs. So a new proof gives a new root, although the rules and the catalog keep their CIDs. If the record of your domain should not change with every proof, collect the proofs in [an index with a stable name](ipfs.md#proof-indexes). Write that one as `indexes = ["NAME"]` at the top of `ethotype.toml`, and the root names it too.
+The root names the index of the proofs. So a new proof gives a new root, although the rules and the catalog keep their CIDs. If the record of your domain should not change with every proof, collect the proofs in [an index with a stable name](ipfs.md#proof-indexes): set `ETHOTYPE_PUBLISH_INDEX` and publish the project without `--domain`. The root for the record then comes from [a list of your rules](catalogs.md#describe-the-rules-and-point-to-the-proofs) with `indexes = ["NAME"]` and `ethotype publish catalog`, and it changes only when the rules do.
 
 Commit the Lean files, the runtime files and `ethotype.toml`. The folders `.ethotype` and `Ethotype` can be built again at any time, and Git ignores them. File names stay local. The published terms reveal the logic of the rules, and a library has the names of its lemmas.
 

@@ -84,7 +84,7 @@ Many machines cannot get such a proof from DNS: it needs [`delv`](install.md) an
 ethotype publish --domain example.org --first
 ```
 
-`--first` changes nothing else. It is an error if there is a record, and it does not help if the lookup fails. For ENS there is nothing that it could be needed for.
+`--first` changes nothing else. It is an error if there is a record, and it does not help if the lookup fails. For ENS it is never needed. If the name has no resolver yet, the lookup fails, so choose one in the ENS app first.
 
 Without `--domain`, a root has only what the command publishes.
 
