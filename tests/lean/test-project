@@ -771,9 +771,9 @@ def limits(work, home):
     """A build says which limit a project is above, by how much and for which contract."""
     words = "def Words.limit : Nat := 9\ndef Words.walk : Nat → Nat → Nat\n  | 0, sum => sum\n  | n + 1, sum => walk n (sum + n % 7)\n"
     slow = "theorem {} : Words.walk {} 0 = Words.walk {} 0 + 0 := by decide +kernel\n"
-    # What the theorem uses, and Lean's own string for a text that no author would write out.
-    head = ("import Lean\nimport Rule\nimport Lemmas\nimport Ethotype.Token\n"
-            'elab "long%" : term => return Lean.mkStrLit ("".pushn \'x\' 17000000)\n')
+    # What the theorem uses, and a text that no author would write out. The Lean that Ethotype installs has no import Lean.
+    head = ("import Rule\nimport Lemmas\nimport Ethotype.Token\n"
+            'macro "long%" : term => return Lean.Syntax.mkStrLit ("".pushn \'x\' 17000000)\n')
     theorem = "theorem Token.fits : Rule Token.code := (fun _ => by unfold Rule Words.limit; decide +kernel : {} → Rule Token.code) {}\n"
     files = {
         "ethotype.toml": 'model = ["Words"]\nlibrary = ["Lemmas"]\n[properties]\nrule = "Rule.lean"\n'
