@@ -10,7 +10,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::BTreeMap,
     path::PathBuf,
     sync::{OnceLock, mpsc},
@@ -61,6 +61,48 @@ fn first<'a>(urls: &[&'a str], ask: impl Fn(&str, &str, Value) -> Result<Value>)
     urls.iter().find(|url| ask(url, "eth_chainId", json!([])).is_ok_and(|chain| chain == "0x1")).copied().ok_or_else(
         || invalid!("No public Ethereum service answered. Try again or set ETH_RPC_URL to your own RPC endpoint"),
     )
+}
+
+/// The chain ID of Ethereum mainnet.
+const MAINNET: U256 = {
+    let mut one = [0; 32];
+    one[31] = 1;
+    U256(one)
+};
+
+/// The time in which another service has to name the fork of the chain.
+const OTHERS: Duration = Duration::from_secs(4);
+
+/// What the quickest of these services says, or nothing if none of them says it in time.
+fn quickest<T: Send + 'static>(
+    urls: &[&'static str],
+    time: Duration,
+    ask: impl Fn(&str) -> Option<T> + Clone + Send + 'static,
+) -> Option<T> {
+    let (send, receive) = mpsc::channel();
+    for &url in urls {
+        let (send, ask) = (send.clone(), ask.clone());
+        // The thread of a silent service ends with the command.
+        let _ = thread::Builder::new().spawn(move || send.send(ask(url)));
+    }
+    // Without this sender the wait ends as soon as every service has failed.
+    drop(send);
+    let began = Instant::now();
+    loop {
+        match receive.recv_timeout(time.saturating_sub(began.elapsed())) {
+            Ok(None) => {}
+            Ok(said) => return said,
+            Err(_) => return None,
+        }
+    }
+}
+
+/// The fork that a chain runs now, out of the answer to `eth_config` (EIP-7910). It is the ID that nodes compare
+/// with each other, 4 bytes in hex. An answer about another chain says nothing.
+fn current(chain: U256, config: &Value) -> Option<String> {
+    let current = &config["current"];
+    let here = current["chainId"].as_str().filter(|id| quantity(id)).and_then(number) == Some(chain);
+    current["forkId"].as_str().filter(|id| here && digits(id, 8)).map(str::to_ascii_lowercase)
 }
 
 /// How long a question to two services takes.
@@ -156,6 +198,7 @@ pub fn exchange(url: &str, method: &str, params: Value) -> Result<Value> {
     let limit = match method {
         "eth_getCode" => 4096 + 2 * CONTRACT,
         "eth_getBlockByNumber" => 1 << 20,
+        "eth_config" => 1 << 16,
         _ => 4096,
     };
     let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
@@ -175,7 +218,8 @@ fn result(method: &str, mut answer: Value) -> Result<Value> {
         });
     }
     let result = answer.get_mut("result").map(Value::take).unwrap_or_default();
-    let expected = if method == "eth_getBlockByNumber" { result.is_object() } else { result.is_string() };
+    let object = matches!(method, "eth_getBlockByNumber" | "eth_config");
+    let expected = if object { result.is_object() } else { result.is_string() };
     need!(answer["jsonrpc"] == "2.0" && answer["id"] == json!(1) && expected, "{method} failed");
     Ok(result)
 }
@@ -250,6 +294,8 @@ pub struct Snapshot {
     /// The Unix time in the header of the block. None for a runtime file, and if the service names no time.
     pub time: Option<u64>,
     observed: RefCell<BTreeMap<String, U256>>,
+    /// What `fork` has found out.
+    fork: OnceCell<Option<String>>,
 }
 
 impl Snapshot {
@@ -296,6 +342,28 @@ impl Snapshot {
         Ok(value)
     }
 
+    /// The ID of the fork that the chain of this contract runs now, or None if no service names one. Many services do
+    /// not know the question. For Ethereum mainnet the other public ones are asked then. They learn nothing about
+    /// the contract, because the question names only the method.
+    pub fn fork(&self) -> Option<String> {
+        let others = || {
+            let ask = |url: &str| current(MAINNET, &exchange(url, "eth_config", json!([])).ok()?);
+            let used = CHOSEN.get().filter(|_| endpoint("ETH_RPC_URL").is_none());
+            let left: Vec<_> = PUBLIC.into_iter().filter(|url| used != Some(url)).collect();
+            quickest(&left, OTHERS, ask)
+        };
+        self.fork_with(&chain, &others)
+    }
+
+    fn fork_with(&self, call: Call, others: &dyn Fn() -> Option<String>) -> Option<String> {
+        let ask = || {
+            let chain = self.observe_with("chainid", call).ok()?;
+            let own = call("eth_config", json!([])).ok().and_then(|config| current(chain, &config));
+            own.or_else(|| if chain == MAINNET { others() } else { None })
+        };
+        self.fork.get_or_init(ask).clone()
+    }
+
     /// The address in the slot of a source like code:SLOT. Refuse truncation, packed pointers and self-links.
     pub fn dependency(&self, source: &str) -> Result<String> {
         self.dependency_with(source, &chain)
@@ -314,7 +382,7 @@ impl Snapshot {
     /// Read a related deployment at this exact block, never at a new head.
     pub fn at(&self, address: &str) -> Result<Snapshot> {
         let found = deployed(address, self.block.as_deref(), self.block_hash.as_deref(), &chain)?;
-        Ok(Snapshot { time: self.time, ..found })
+        Ok(Snapshot { time: self.time, fork: self.fork.clone(), ..found })
     }
 }
 
@@ -356,6 +424,7 @@ fn deployed(address: &str, block: Option<&str>, hash: Option<&str>, call: Call) 
         block_hash: hash.map(String::from),
         time: None,
         observed: RefCell::default(),
+        fork: OnceCell::new(),
     })
 }
 
@@ -451,7 +520,10 @@ mod tests {
         for bad in [json!([]), json!("0x1"), json!({}), Value::Null] {
             assert!(result("eth_call", bad).is_err());
         }
-        assert!(result("eth_getBlockByNumber", good).is_err());
+        for method in ["eth_getBlockByNumber", "eth_config"] {
+            assert!(result(method, good.clone()).is_err());
+            assert!(result(method, json!({"jsonrpc": "2.0", "id": 1, "result": {}})).is_ok());
+        }
         let refused = |message: &str| result("eth_call", json!({"error": {"message": message}})).unwrap_err().text;
         assert_eq!(refused("execution reverted"), "eth_call failed: execution reverted");
         assert_eq!(refused("\n\u{1b}[2JPASS"), "eth_call failed: \\n\\x1b[2JPASS");
@@ -843,6 +915,83 @@ mod tests {
             read("eth_getStorageAt", NEWER, 3),
         ];
         assert_eq!(sent, expected.concat());
+    }
+
+    /// The answer to eth_config for this chain and fork, with more in it than is read.
+    fn config(chain: &str, fork: &str) -> Value {
+        json!({
+            "current": {"activationTime": 1767747671, "blobSchedule": null, "chainId": chain, "forkId": fork},
+            "next": {"activationTime": 1800974423, "chainId": chain, "forkId": "0xb58019c7"},
+        })
+    }
+
+    #[test]
+    fn the_fork_of_a_chain() {
+        assert_eq!(current(MAINNET, &config("0x1", "0x07c9462e")).as_deref(), Some("0x07c9462e"));
+        assert_eq!(current(MAINNET, &config("0x1", "0x07C9462E")).as_deref(), Some("0x07c9462e"));
+        for wrong in ["", "0x", "0x7c9462e", "0x007c9462e", "07c9462e", "0x07c9462g", "0x07c9462\u{e9}"] {
+            assert_eq!(current(MAINNET, &config("0x1", wrong)), None, "{wrong}");
+        }
+        // About another chain, or about none.
+        for chain in ["0xa4b1", "1", "0x01", "", "0x"] {
+            assert_eq!(current(MAINNET, &config(chain, "0x07c9462e")), None, "{chain}");
+        }
+        for wrong in [json!({}), json!({"current": null}), json!({"current": "0x1"}), json!({"next": {}})] {
+            assert_eq!(current(MAINNET, &wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn another_service_names_the_fork_of_mainnet_only() {
+        // The service of the user has this chain ID, and knows eth_config or not. How often is each side asked?
+        let ask = |chain: &'static str, own: Option<Value>, other: Option<&str>| {
+            let (inside, outside) = (Cell::new(0), Cell::new(0));
+            let call = |method: &str, params: Value| {
+                if method == "eth_chainId" {
+                    return Ok(json!(chain));
+                }
+                assert_eq!((method, params), ("eth_config", json!([])));
+                inside.set(inside.get() + 1);
+                own.clone().ok_or_else(|| refusal("eth_config", "the method does not exist"))
+            };
+            let others = || {
+                outside.set(outside.get() + 1);
+                other.map(String::from)
+            };
+            let snapshot = snapshot();
+            let fork = snapshot.fork_with(&call, &others);
+            // The answer is kept, also if it is none.
+            assert_eq!(snapshot.fork_with(&call, &others), fork);
+            (fork, inside.get(), outside.get())
+        };
+        let fork = |id: &str| Some(id.to_string());
+        assert_eq!(ask("0x1", Some(config("0x1", "0x07c9462e")), Some("0x00000000")), (fork("0x07c9462e"), 1, 0));
+        assert_eq!(ask("0x1", None, Some("0x07c9462e")), (fork("0x07c9462e"), 1, 1));
+        assert_eq!(ask("0x1", Some(json!({})), Some("0x07c9462e")), (fork("0x07c9462e"), 1, 1));
+        assert_eq!(ask("0x1", None, None), (None, 1, 1));
+        // The public services know mainnet and nothing else.
+        assert_eq!(ask("0xa4b1", Some(config("0xa4b1", "0x92f58d00")), None), (fork("0x92f58d00"), 1, 0));
+        assert_eq!(ask("0xa4b1", None, Some("0x07c9462e")), (None, 1, 0));
+        // A runtime file is on no chain.
+        let none = |_: &str, _: Value| -> Result<Value> { panic!("nobody is asked") };
+        assert_eq!(Snapshot::local(vec![0]).fork_with(&none, &|| panic!("nobody is asked")), None);
+    }
+
+    #[test]
+    fn the_quickest_service_answers() {
+        let ask = |url: &str| {
+            let (wait, said) = url.split_once(' ').unwrap();
+            thread::sleep(Duration::from_millis(wait.parse().unwrap()));
+            (said != "none").then(|| said.to_string())
+        };
+        let quick = |urls: &[&'static str], time| quickest(urls, Duration::from_millis(time), ask);
+        assert_eq!(quick(&["9000 late", "20 b", "0 none"], 5000).as_deref(), Some("b"));
+        // Nobody waits for more than all answers, or longer than the time.
+        let began = Instant::now();
+        assert_eq!(quick(&["0 none", "10 none"], 60_000), None);
+        assert_eq!(quick(&["9000 late"], 50), None);
+        assert_eq!(quick(&[], 60_000), None);
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
     }
 
     #[test]

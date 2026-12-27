@@ -119,6 +119,11 @@ pub trait World {
         snapshot.observe(source)
     }
 
+    /// The ID of the fork that the chain of this contract runs now, if a service names it.
+    fn fork(&self, snapshot: &Snapshot) -> Option<String> {
+        snapshot.fork()
+    }
+
     fn dependency(&self, snapshot: &Snapshot, source: &str) -> Result<String> {
         snapshot.dependency(source)
     }
