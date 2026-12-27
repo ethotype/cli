@@ -275,7 +275,9 @@ a3
   68 "encoding"  72 "pcc-ndjson-zlib-v1"
 ```
 
-That is 48 bytes and 41 for each part. A model has 0 to 16 parts. `lean` is the version of Lean whose modules `Init` and `Std` the model rests on. This version of the formats has only `4.37.1`. A model with another version needs another checker, so the answer is UNKNOWN.
+That is 48 bytes and 41 for each part. A model has 0 to 16 parts. `lean` is the version of Lean whose modules `Init` and `Std` the model rests on. A model with another version needs another checker, so the answer is UNKNOWN.
+
+Each release of Ethotype knows exactly one version of Lean, now `4.37.1`. When a release changes to a new Lean, everything is built and published again: the models, with them the libraries and the rules, and then the proofs. The new blocks have new CIDs, because a model names its Lean, and a rule and a library name their model. Only a small proof without a library can come out as the same bytes, and it has to be checked for the new rule all the same. The old blocks stay as they are, and a release with the old Lean still checks them. See [why](assumptions.md#versions-of-lean).
 
 **The model without parts** is what `Init` and `Std` declare and nothing more. It is the model of every rule that needs no definitions of its own:
 
