@@ -1,656 +1,108 @@
 # Rules proved on the full EVM model
 
-This folder holds rules about what deployed bytecode does when it runs, stated in Lean 4 on a
-complete model of the EVM, and the proofs that a named contract satisfies them.
+This folder has four rules about what deployed bytecode does when it runs, and six proofs that a certain contract satisfies them. The rules are stated in Lean on a complete model of the EVM, and Lean's kernel checks the proofs from the bytes of the contracts.
 
-| Rule | Stated in | Proved for | Theorem |
-| --- | --- | --- | --- |
-| `quiet-transfer` for ERC-20 tokens | `rules/QuietTransfer.lean` | WETH9 | `Weth9.quiet_transfer : QuietTransfer Weth9.code` |
-| | | DAI | `Dai.quiet_transfer : QuietTransfer Dai.code` |
-| `exact-transfer` for ERC-20 tokens | `rules/ExactTransfer.lean` | WETH9 | `Weth9.exact_transfer : ExactTransfer Weth9.code` |
-| | | DAI | `Dai.exact_transfer : ExactTransfer Dai.code` |
-| `manager-only-entry` for hooks of Uniswap v4 | `rules/ManagerOnlyEntry.lean` | WETHHook, for the pool manager of Ethereum mainnet | `Wethhook.manager_only_entry` |
-| `signer-only-payment` for accounts with one signer | `rules/SignerOnlyPayment.lean` | the single-signer account of `examples/recovery/account.py` | `Account.signer_only_payment` |
+| Rule | It says | Proved for |
+| --- | --- | --- |
+| [`quiet-transfer`](#quiet-transfer) | `transfer` and `transferFrom` start no call and no contract creation. | WETH9, DAI |
+| [`exact-transfer`](#exact-transfer) | A successful `transfer` moves exactly the amount and changes nothing else. | WETH9, DAI |
+| [`manager-only-entry`](#manager-only-entry) | Only the pool manager can make a callback of a Uniswap v4 hook succeed. | WETHHook, for the pool manager of Ethereum mainnet |
+| [`signer-only-payment`](#signer-only-payment) | Every successful call with calldata to an account carries a signature of its signer over the recipient and the amount. | The single-signer account of [`examples/recovery`](../recovery/), for every signer |
 
-`Wethhook.manager_only_entry` says `ManagerOnlyEntry Wethhook.code manager` for the pool manager of Ethereum
-mainnet, and nothing about another address. `Account.signer_only_payment` says that the rule holds for the 117 bytes of the account exactly
-when storage slot 0 holds the wallet's signer and the signer is not zero. As far as we know,
-this account is not deployed on a public network.
+**The blocks of these files are not published yet.** Their CIDs are [below](#the-blocks). What is published comes from an older model and in an older format, see [the end](#what-is-published).
 
-**Two models.** Until December 2026 the examples rested on Blanc and Jaune of November and Lean
-4.36.0. Now they rest on current Blanc and Jaune, as their authors have them, and Lean 4.37.1.
-All four rules say what they said, and all six proofs are written again for the new model. What is
-[published over IPFS](#check-them-over-ipfs) is still what was cut from the older model. The
-[blocks of the present model](#the-blocks-of-the-present-model) are made and checked here and are not
-published yet.
+## Build and check
 
-## From these files to checked blocks
-
-`ethotype.toml` names the model, the library, the four rules and the four contracts with their proofs. Lake builds
-the project, with the packages that `lake-manifest.json` pins.
+This is a project like any other for [`ethotype build`](../../docs/authoring.md). [`ethotype.toml`](ethotype.toml) names the model, the library, the rules, and the contracts with their proofs. Lake builds it, with the packages that `lake-manifest.json` pins, so it needs a [full installation of Lean](https://lean-lang.org/install).
 
 ```sh
 cd examples/full-model
+lake exe cache get      # Mathlib in compiled form
 ethotype build
 ```
 
-That makes all blocks, checks the six proofs from them as a wallet does, and shows how much of each limit is used.
-`tests/full-model` of this repository does the same and then asks a wallet without a network, also about changed
-contracts, a changed library, another signer and another pool manager. The older way, with `build.py` and `export.py`, is
-described [below](#the-blocks-of-the-present-model). Its CIDs are other ones.
+The first build compiles Jaune and Blanc, which takes about 20 minutes on two cores. After that a build of everything in this folder takes some minutes and up to 3 GB of memory. `build` writes the model, the library, the rules and the proofs as blocks, checks each proof from these blocks as a wallet does, and shows how much of each [limit](../../docs/format.md#limits) is used.
 
-## What is here
+Then ask about a contract, without a node and without the network:
+
+```sh
+ethotype check quiet-transfer weth9/weth9.hex
+ethotype check exact-transfer dai/dai.hex
+ethotype check manager-only-entry wethhook/wethhook.hex \
+  --input manager=0x000000000004444c5dc75cB358380D2e3dE08A90
+```
+
+Each answers PASS. `signer-only-payment` reads a storage slot, so it needs an account on a chain and `ETH_RPC_URL`. [`tests/full-model`](../../tests/full-model) does all of this. It builds, compares the CID of the catalog, and then checks the six proofs as a wallet with a new home and nothing but the blocks. It also asks about contracts and a library with one changed byte, about another signer and about another pool manager.
+
+`lake build` compiles every file here, also those that no block needs: the checks that each rule says something, and the audits. An audit walks through everything that a theorem depends on and fails if it finds an axiom other than Lean's own three, `propext`, `Classical.choice` and `Quot.sound`.
+
+## The files
 
 | Path | Contents |
 | --- | --- |
-| `ethotype.toml` | The project: model, library, rules, contracts and proofs. |
-| `lakefile.toml`, `lake-manifest.json`, `lean-toolchain` | What Lake needs to build it. |
-| `build.py` | Compiles the modules of this folder in import order against the built model. No Lake. |
-| `weth9/`, `dai/`, `wethhook/`, `account/`, `irm/` | One folder for each contract. |
-| `rules/` | The rules, and the checks that each rule says something. |
+| `rules/QuietTransfer.lean` and three more | The rules. Each imports the model only. |
+| `rules/*Sanity.lean` | For each rule: that there are executions which it speaks about, a contract for which it fails and one for which it holds. |
 | `kit/` | What the proofs share. No file there mentions a contract. |
-| `unported/rules/` | Files for the older model that are not rebuilt. Not compiled. |
-| `export.py`, `general.roots` | Make the blocks that `ethotype check` reads: the model, the rules, the libraries and the proofs. |
-| `unpublished.json`, `unpublished.toml` | The CIDs of these blocks, and the catalog for them. Nothing of it is published yet. |
-| `measure.py` | Checks every proof from these blocks as a user does, and measures what that takes. |
-| `table.py` | Says early whether a new rule can be published. |
-| `published.json`, `catalog.toml` | The CIDs of what is published, from the older model, and its catalog. |
+| `weth9/`, `dai/`, `wethhook/`, `account/`, `irm/` | One folder for each contract. |
+| `lift.py` | Makes the generated files of a contract again and compares them. |
+| `unported/rules/` | Other statements that these rules were weighed against, with proofs of how they relate. They are for the older model and are not compiled. |
+| `published.json`, `catalog.toml` | What is published from the older model. |
 
 In the folder of a contract, here with the names for WETH9:
 
 | Path | Contents |
 | --- | --- |
-| `weth9/weth9.hex` | The bytes of the runtime as hex. |
-| `weth9/Code.lean` | The same bytes as `Weth9.code : ByteArray`. Generated. Imports nothing. |
-| `weth9/Cert.lean` | The lifting certificate. Generated by an untrusted program. |
-| `weth9/Check.lean` | Lean's kernel decides that the certificate describes the bytes: `Cert.check Weth9.code cert = true`. Generated. |
-| `weth9/Lifted.lean` | What Blanc's soundness theorems give for these bytes. Written by hand. |
-| `weth9/QuietTransfer.lean`, `weth9/ExactTransfer.lean` | The proofs that the contract satisfies a rule. In `wethhook/` it is `ManagerOnlyEntry.lean`, in `account/` `SignerOnlyPayment.lean`. `irm/` has none. |
-| `weth9/Audit.lean`, `weth9/ExactTransferAudit.lean` | Run the audit on the theorems about the contract. |
-| `account/Message.lean` | Only for the account: the memory it hashes is the signed message, and the memory it gives to address 1 is the request. |
+| `weth9/weth9.hex` | The runtime bytes. |
+| `weth9/Code.lean` | The same bytes as `Weth9.code : ByteArray`. Generated. |
+| `weth9/Cert.lean` | The bytes as a structured program, the certificate. Generated by Blanc's lifter. |
+| `weth9/Check.lean` | Lean's kernel decides that the certificate describes the bytes. Generated. |
+| `weth9/Lifted.lean` | What follows for every execution of these bytes. |
+| `weth9/QuietTransfer.lean`, `weth9/ExactTransfer.lean` | The proofs. |
+| `weth9/Audit.lean`, `weth9/ExactTransferAudit.lean` | The audits of the theorems. |
 
-| Contract | Bytes | Entries | Nodes |
+| Contract | Address on Ethereum mainnet | Bytes | SHA-256 |
 | --- | --- | --- | --- |
-| WETH9 | 3,124 | 33 | 1,736 |
-| DAI | 7,904 | 60 | 3,684 |
-| WETHHook | 6,257 | 54 | 2,327 |
-| The account | 117 | 1 | 108 |
-| AdaptiveCurveIrm | 2,717 | 50 | 1,825 |
+| WETH9 | `0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2` | 3,124 | `5566bf50…89739` |
+| DAI | `0x6B175474E89094C44Da98b954EedeAC495271d0F` | 7,904 | `5ce81003…31f4e` |
+| WETHHook | `0x57991106cb7aa27e2771beda0d6522f68524a888` | 6,257 | `91c081a7…7ae72` |
+| The account | not deployed, as far as we know | 117 | `21f1259e…6c9bc` |
+| AdaptiveCurveIrm of Morpho | `0x870aC11D48B15DB9a138Cf899d20F13F79Ba00BC` | 2,717 | `bf55155a…2d7ea` |
 
-In `rules/`:
-
-| Path | Contents |
-| --- | --- |
-| `rules/QuietTransfer.lean` | `QuietTransfer (code : ByteArray) : Prop`. |
-| `rules/ExactTransfer.lean` | `ExactTransfer (code : ByteArray) : Prop`. |
-| `rules/ManagerOnlyEntry.lean` | `ManagerOnlyEntry (code : ByteArray) (manager : Nat) : Prop`. |
-| `rules/SignerOnlyPayment.lean` | `SignerOnlyPayment (code : ByteArray) (primary expected : Nat) : Prop`. |
-| `rules/*Sanity.lean` | For each rule: that there are frames it speaks about, a contract for which it fails and one for which it holds. |
-
-Each of the four rules imports one module, `Jaune.FrameRun.Views` of the model.
-
-In `kit/`:
-
-| Path | Contents |
-| --- | --- |
-| `kit/CheckNat.lean` | The procedure with which the kernel checks a certificate, and the proof that it says `true` only when Blanc's `Cert.check` does. See [below](#how-the-kernel-checks-a-certificate). |
-| `kit/Region.lean` | A property that holds in a whole set of trees which refer only to each other, decided from the instructions in them. |
-| `kit/Certificate.lean` | With a checked certificate: when the trees that a frame walks hold no call instruction, no point of its execution starts a message, and the frame marks no account for removal. |
-| `kit/OwnChain.lean` | A frame that never calls has no frames below it. |
-| `kit/Selector.lean` | The selector word of a solc dispatcher is the first four calldata bytes. Both instruction sequences. |
-| `kit/Route.lean` | Where a dispatcher's comparisons send a selector, and the walk through them. |
-| `kit/Ends.lean` | "If the frame ends without an error, then `P`" as a property of a walk, and what each instruction asks of it. |
-| `kit/Walk.lean` | The tactic `steps n`: walk `n` instructions. |
-| `kit/Steps.lean` | Five instructions that Blanc's walking tactic leaves out. |
-| `kit/Stored.lean` | What SSTORE leaves of the world. |
-| `kit/Scratch.lean` | The hash of a mapping key as solc computes it in memory, and the free memory pointer through a function that returns one word. |
-| `kit/Paid.lean` | Two writes, one that lowers a word by an amount and one that raises another by it, give what `exact-transfer` says about a frame. |
-| `kit/Calls.lean` | What a CALL with value and a STATICCALL to ECRECOVER leave. |
-| `kit/Signed.lean` | The evaluator that goes with `signer-only-payment`. |
-| `kit/Start.lean` | Frames to test a rule with: for any caller, value, calldata, gas and world there is a frame that starts there, and it has an execution. |
-| `kit/Audit.lean` | The `#audit` command: walks everything a theorem depends on and reports axioms, opaque and unsafe constants. |
+The whole hashes are in `lift.py`. Nothing here asks a node: to compare, take the code that a node gives for the address and hash it. AdaptiveCurveIrm has a certificate and no rule yet.
 
 ## The model
 
 | Part | Revision |
 | --- | --- |
 | Lean | 4.37.1 |
-| Mathlib | `v4.37.1` (`58f6e1abecd1dd1ec62c854c5c1d0aa266502bcf`) |
 | [Jaune](https://github.com/skbaek/jaune), the EVM | `fedfadb90b739ed411a5be1d15b8aed2b062983a` |
-| [Blanc](https://github.com/skbaek/blanc), proofs about bytecode and the lifter | `3771ad108f4f272e378066c6079f0047f90f23c6` |
+| [Blanc](https://github.com/skbaek/blanc), theorems about bytecode, and the lifter | `3771ad108f4f272e378066c6079f0047f90f23c6` |
+| Mathlib | `v4.37.1` |
 
-Blanc and Jaune are used as they are, without a patch. Blanc's own manifest pins Jaune and
-Mathlib.
+The model that a wallet gets is the module `Jaune.FrameRun.Views`, together with everything that it needs. All four rules import that module and nothing else. Jaune uses Mathlib in some definitions, so a few hundred definitions of Mathlib are in the model. Nothing of Blanc is: it is only in the library, where the kernel checks it.
 
-`build.py` expects the built model in `~/.cache/ethotype-full-model/upstream-437`. Set
-`ETHOTYPE_FULL_MODEL` to use another folder. `build.py` reads that folder and never writes to it.
-It is a Lake project of three files. `lake update` writes the third, the manifest.
+The rules speak about the frames of the machine, with these words:
 
-```sh
-mkdir -p ~/.cache/ethotype-full-model/upstream-437
-cd ~/.cache/ethotype-full-model/upstream-437
-echo 'leanprover/lean4:v4.37.1' > lean-toolchain
-cat > lakefile.lean <<'LAKE'
-import Lake
-open Lake DSL
+| In the rules | Meaning |
+| --- | --- |
+| `enter frame = .run start` | The machine begins to run code for a message. `start` has the context (code, caller, recipient, value, calldata, block, depth) and the state. |
+| `Frame.Run start (.exit out)` | An execution from there to the end of the frame. |
+| `.ok (.finished output post)` | It ended with STOP, RETURN or SELFDESTRUCT, or behind the last byte. This is what the rules call successful. A REVERT is `.reverted`, and running out of gas or another halt is `.halted`. |
+| `start.context.recipient` | The account that the code runs for. |
 
-package «upstream-437»
+A frame can be the first one of a transaction or a call at any depth, also a DELEGATECALL into the code. What a rule does not mention is arbitrary: caller, value, gas, world, block. All four rules have these hypotheses:
 
-require blanc from git
-  "https://github.com/skbaek/blanc.git" @ "3771ad108f4f272e378066c6079f0047f90f23c6"
-LAKE
-MATHLIB_NO_CACHE_ON_UPDATE=1 lake update
-lake exe cache get $(cd .lake/packages && grep -rh '^import Mathlib' jaune/Jaune jaune/scripts/*.lean \
-  blanc/Blanc/Lift blanc/Blanc/Chain blanc/Blanc/*.lean | sed 's/import //' | sort -u)
-LEAN_NUM_THREADS=2 lake build Blanc.Lift.Sound Blanc.CodeTrie Blanc.Lift.SpinePrefixRun \
-  Blanc.Lift.SpinePrefixStep Blanc.Lift.CallBoundary Blanc.Lift.CalldataSelectorWord Blanc.Lift.AddressMask \
-  Blanc.Lift.MemFacts Blanc.Lift.WordBits Blanc.Chain.AddrWords Blanc.Chain.StepRecords
-```
+- `start.context.code = code`: the rule is about the bytes that run. A proxy runs other bytes than its implementation.
+- `Covered`: the fork is Prague, Osaka, BPO1 or BPO2. **The rules say nothing about later forks such as Amsterdam**, and nothing about earlier ones.
+- The calldata has fewer than 2^256 bytes, as all calldata has. The model's CALLDATASIZE wraps there.
 
-`cache get` takes the compiled files of 2,042 modules of Mathlib and its dependencies in about a
-minute, instead of all of Mathlib. The two `lake build` runs that made the folder used here
-took 19 minutes together on a shared machine with two threads, and no process used more than
-2.2 GB. They named `Blanc.Lift.Sound`, `Blanc.Lift.CheckFast`, `Blanc.Lift.SpinePrefixRun` and ten more, of
-which the proofs in the end needed one. The command above names what the modules here import and no more. It
-was not run from nothing: in the finished folder Lake found all of it built but `Blanc.Lift.AddressMask`. The
-folder has 3.1 GB, 2.0 GB of it Mathlib. The toolchain has another 3.3 GB.
+`kit/Start.lean` proves that for every code, caller, value, calldata, gas and world there is such a frame, and that it has an execution. So no rule here is true for lack of executions.
 
-When a module here imports a Blanc module that the model build lacks, `build.py` compiles it from
-the model's own source into the output folder. With the model build used here these are
-`Blanc.Lift.AddressMask` alone. A model built with the command above has it, and then `build.py`
-compiles nothing of Blanc.
+## The rules
 
-### What changed with the model
+The Lean files say in their comments what each definition means. This is the short form, with what a PASS does not say.
 
-Large parts of Jaune and Blanc were rewritten between the two revisions. For the rules this matters:
-
-| | Older model | Now |
-| --- | --- | --- |
-| A frame and how it starts | `msg : Msg`, `initSevm msg`, `initDevm msg` | `frame : Frame` and `enter frame = .run start` |
-| An execution of it | `Exec 0 (initSevm msg) (initDevm msg) out` | `Frame.Run start (.exit out)` |
-| An end without an error | `out = .ok post` | `out = .ok (.finished output post)` |
-| REVERT and exceptional halt | `.error` | `.ok (.reverted ..)` and `.ok (.halted ..)` |
-| The steps of an execution | `Exec.rawNodes run` | `Frame.Run.rawNodes run` |
-| Words and addresses | `B256`, `Adr` | `U256`, `Address` |
-
-`enter frame = .run start` is the machine's own way to start a frame. It speaks about the same
-frames as a message did: `Start.entered` in `kit/Start.lean` proves that every caller, value,
-calldata, depth, static flag, account, block, gas and world occurs in one. The rules speak about the
-running of code, before and now. A frame that has its result without running code, because a
-precompiled contract answers or the value cannot be moved, has no `start`.
-
-`signer-only-payment` speaks about one more thing, the message that carries the payment. The
-older model had `ProcessMessage` for it, with a result that recorded no error. Now the rule
-defines `Processed` from `enter`, `Frame.Run` and `settle`, and the result is a `.success`.
-
-What a rule reaches, counted by `#audit` on the statement:
-
-| | Older model | Now |
-| --- | --- | --- |
-| Module that a rule imports | `Jaune.ExecChronology` | `Jaune.FrameRun.Views` |
-| What that module defines and everything it needs, without Lean's `Init` and `Std` | 1,600 definitions, 135 inductive types, 767 theorems | 1,754 definitions, 166 inductive types, 784 theorems |
-| `QuietTransfer`, constants | 7,451 | 7,787 |
-| `ExactTransfer` | 7,291 | 7,602 |
-| `ManagerOnlyEntry` | 7,290 | 7,601 |
-| `SignerOnlyPayment` | 7,299 | 7,600 |
-
-No rule reaches a constant of Blanc. Each reaches about 630 to 670 constants of Mathlib, as before.
-Some come from the rule's own text: `2 ^ 256` is a power in Mathlib's `Monoid`. The others come
-from Jaune, which uses Mathlib in definitions and in the proofs that its functions end.
-
-## Build
-
-```sh
-cd examples/full-model
-python3 build.py            # compile every module that changed
-python3 build.py --lift     # run the lifter again and compare with the committed files
-```
-
-Compiled files go to `~/.cache/ethotype-full-model/examples-build-437`, or to the folder named
-by `ETHOTYPE_FULL_MODEL_OUT`. Its `modules` folder holds this folder's modules. Its `blanc` folder
-holds links to the model's compiled Blanc files and the Blanc modules compiled here. At most
-two modules compile at once, each with `lean -j1`. Set `ETHOTYPE_JOBS` to change that.
-
-The build fails on any error, on `sorry`, when a `#print axioms` line reports an axiom other
-than `propext`, `Classical.choice` and `Quot.sound`, and when `#audit` finds one in what a
-theorem depends on.
-
-```sh
-python3 build.py weth9.QuietTransfer   # compile one module and what it imports
-python3 build.py --replay              # replay every compiled module through the kernel
-```
-
-`--replay` runs `leanchecker`, which checks a compiled module again with the kernel alone. It
-gives `leanchecker` one module per call: with several modules in one call, `leanchecker`
-4.36.0 crashed here with a segmentation fault before it replayed any of them.
-
-Measured on a shared machine with other work running, `LEAN_NUM_THREADS=2`, `lean -j1` and two
-modules at once: a build of the whole folder from nothing, 58 modules, took 3 minutes and 3 seconds, and no
-process used more than 2.3 GB. `kit/CheckNat.lean` takes 10 to 22 seconds of that, and `dai/Check.lean`, where
-the kernel decides the certificate for 7,904 bytes, 4 to 6. The replay of the 58 modules, one after the other,
-took 3 minutes and 54 seconds and 1.4 GB. `build.py --lift` takes a second.
-
-### What the six proofs rest on
-
-| Theorem | Constants | Blanc modules that the file imports, before | now | Compiles in |
-| --- | --- | --- | --- | --- |
-| `Weth9.quiet_transfer` | 11,921 | 64 | 27 | 4 s |
-| `Dai.quiet_transfer` | 12,082 | 64 | 27 | 4 s |
-| `Weth9.exact_transfer` | 13,184 | 187 | 28 | 8 s |
-| `Dai.exact_transfer` | 13,372 | 187 | 28 | 15 s |
-| `Wethhook.manager_only_entry` | 12,190 | 184 | 28 | 15 s |
-| `Account.signer_only_payment` | 11,933 | 187 | 26 | 11 s |
-
-"Constants" is everything the theorem depends on, as `#audit` counts it, Lean's own library
-included. "Blanc modules" are all that the file imports, directly or through others. A smaller
-number means less of somebody else's library to load, to publish and to check. So where Blanc
-has a finished kit for a step and the step can be made from Blanc's basic lemmas in a few lines,
-the proofs here take the second way, and those lines are in `kit/`.
-
-What all six take from Blanc is the same: the soundness theorem for a certificate,
-`lift_prefix_spine` in `Blanc/Lift/SpinePrefixRun.lean`, and the lemmas that walk one instruction,
-in `Blanc/Lift/SpinePrefixStep.lean`.
-
-## Check them over IPFS
-
-**What is published was cut from the older model.** The blocks, the CIDs and the sizes in this section
-belong to the examples as they are at commit `ef762d3`, with Blanc
-`251128de090c5b14c655d9be5dfbc7dd35076a92`, Jaune `730aae6533a986edcc02910ca33216bf3da37f3f` and
-Lean 4.36.0. Nothing has been published from the present model: its blocks are in
-[the next section](#the-blocks-of-the-present-model). The commands below use the published blocks and
-do not read this folder. They need a program that checks with Lean 4.36.0, such as Ethotype's branch
-`full-model` at that commit. They were not run again after the move.
-
-```sh
-catalog=bafkreic6wbnjd4s6sqeu7u3k32oh24s6yv2kmnd626ilpxm6hdfhs36gym
-ethotype list "$catalog"
-ethotype check "$catalog/quiet-transfer" 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2      # WETH9
-ethotype check "$catalog/exact-transfer" 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2
-ethotype check "$catalog/quiet-transfer" 0x6B175474E89094C44Da98b954EedeAC495271d0F      # DAI
-ethotype check "$catalog/exact-transfer" 0x6B175474E89094C44Da98b954EedeAC495271d0F
-ethotype check "$catalog/manager-only-entry" 0x57991106cb7aa27e2771beda0d6522f68524a888  # WETHHook
-```
-
-Each check answers PASS. The program reads the contract's code from Ethereum, finds the
-proof in the index that the catalog names, fetches the model, the proof and the libraries of
-theorems that the proof names, and lets Lean check the proof. Another contract gets UNKNOWN,
-because nobody has published a proof for it. USDT under `quiet-transfer` is such a case.
-
-The account of `signer-only-payment` is not deployed on a public network as far as we know.
-So this check runs on a local chain, here Anvil of Foundry. The rule reads storage slot 0 of
-the account and takes the signer that you expect from `--input`.
-
-```sh
-anvil --port 8599 &
-export ETH_RPC_URL=http://127.0.0.1:8599
-account=0x00000000000000000000000000000000000acc01
-signer=0x70997970C51812dc3A010C7d01b50e0d17dc79C8
-cast rpc anvil_setCode $account 0x$(cat account/account.hex)
-cast rpc anvil_setStorageAt $account 0x0 $(cast to-uint256 $signer)
-cast rpc anvil_mine
-ethotype check "$catalog/signer-only-payment" $account --input signer=$signer
-# PASS
-ethotype check "$catalog/signer-only-payment" $account \
-  --input signer=0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC
-# FAIL, with exit status 1: slot 0 does not hold this signer
-```
-
-Without `--input signer=` the answer is UNKNOWN. With slot 0 and the signer both zero it is
-FAIL.
-
-**This is provisional.** The blocks use formats of Ethotype's branch `full-model`: a model in
-several parts, rules about plain bytes, libraries of theorems and proofs that name a library.
-No release reads them. Version 0.2.2 answers UNKNOWN for these rules. The CIDs can change
-until a release fixes the formats.
-
-### What is published
-
-| What | CID | Size |
-| --- | --- | --- |
-| Catalog with the four names and their descriptions | `bafkreic6wbnjd4s6sqeu7u3k32oh24s6yv2kmnd626ilpxm6hdfhs36gym` | 4,687 bytes |
-| Rule `quiet-transfer` | `bafyreic47hp4c3evw2ew226on2gr7hgfj7dkmnbrgotr6zqkvhtuuctv2a` | table of 2,402 bytes |
-| Rule `manager-only-entry` | `bafyreig7cb6un5gzki6pbf4cnchisuacvkpxbbsomd5v3vb54shitvtwmm` | table of 4,420 bytes |
-| Rule `exact-transfer` | `bafyreiccghqd4ndvq5vifuuuigqd3pboyxkw4zxli45x6fbbo2od2d7fha` | table of 4,604 bytes |
-| Rule `signer-only-payment` | `bafyreifynhoyxtnikdyijtntjlwwxll6prpxxw7uxnavsm4jt53agcld2a` | table of 8,720 bytes |
-| Model | `bafyreia7bxcghznkppyl42fl23hhzjxmyp4mz63psfhmxquwzcvbc6vf7a` | 8.0 MB of text in 8 blocks, 1.2 MB compressed |
-| General library | `bafyreid2kjz6t4af6yoftt3dnyk7zgfbl2qwr3eaplhad722xvwn34n7tu` | 41.7 MB in 14 blocks, 6.4 MB compressed |
-| Library for WETH9 | `bafyreicmj4nk4gdow7ja4ln7bplpnhasiycte5verkiddy2dv7x2nnteua` | 7.1 MB in 7 blocks, 1.1 MB compressed |
-| Library for WETHHook | `bafyreibh2kqr3kdlponqrlzlbx5clr46okbrjzmvz3etbr3jzbd6didfae` | 1.9 MB in 2 blocks, 0.3 MB compressed |
-| Library for DAI | `bafyreihbsez7scywlbr2qx2anyrrfgx2kncutap22jai6fe5qsyf2fmh2a` | 10.1 MB in 10 blocks, 1.6 MB compressed |
-| Library for the account | `bafyreifetnwjnzsecvl5jgrnejacpirbanijfpeurgalefzgrgx6r3yv5y` | 36.8 MB in 12 blocks, 5.8 MB compressed |
-| Index of the six proofs | `bafyreidutdlvmtabki5ifpoftbwlhb2fdzyxxjpxqp77hhoilfla7js7ua` | |
-| The proofs | six blocks, see `published.json` | tables of 2,544 to 9,228 bytes |
-
-That is 75 blocks and 16.5 MB. They are pinned on one node, the host of `winterlock.app`. The
-gateway `ipfs.winterlock.app` serves a fixed list of blocks and does not have these yet, so
-the program takes them from the public gateways that it asks next. That worked in every run,
-and it is slow the first time.
-
-The first catalog, `bafkreigbi3enjwiw6pnhklwo5up3zavjqjfqlcewwgljuocqpliyymtlgu`, with three
-rules and the index of the first three proofs, stays pinned and still works.
-
-How these blocks are cut, what a check of them costs and how to make them again is in the README of
-this folder at commit `ef762d3`, whose `export.py` writes them. The files of this folder no longer do.
-
-## The blocks of the present model
-
-**Not published yet.** `export.py` makes these blocks and `measure.py` checks them, both on one machine
-and without a network. A build of this branch reads them. No release does, and the CIDs change once
-more if a format or the model changes before the release.
-
-| What | CID | Size |
-| --- | --- | --- |
-| Rule `quiet-transfer` | `bafyreigck3lfi3z4b4ek36kqzyqlqpnnxjskpl24cehnm23sgfqfccmaoq` | table of 2,498 bytes |
-| Rule `manager-only-entry` | `bafyreib3pwps2dbeppqdrqd2u65f2lxp3mqztusyaxxiamwcfe52myqb74` | table of 4,671 bytes |
-| Rule `exact-transfer` | `bafyreibhextraql6cxblt6qma255hwof2vqnxvin5a5xjkzowlxu6g6tgm` | table of 5,527 bytes |
-| Rule `signer-only-payment` | `bafyreic3aio6lgbrsnqaen43xrrz2zuzzwcg3ugbqm6466otcwmvbrjkou` | table of 6,265 bytes |
-| Model | `bafyreifxvpn7duvt4fhk4b7637ngaymcnk4f7o3qplfrv6qjtzw7neyffm` | 8.3 MB of text in 8 blocks, 1.3 MB compressed |
-| General library | `bafyreihw727wzaeqmll5sy3suu577fmtojrmtxohgj4yzaade4l4ymjqb4` | 60.2 MB of text in 15 blocks, 9.4 MB compressed |
-| Certificate of WETH9 | `bafyreiajaf7uxa6nabdkxg4musclhed2yyke5hsz2m6mcsmdl5gh64edkm` | 342 KB of text in 1 block, 57 KB compressed |
-| Theorems about WETH9 | `bafyreidnor73cwn44yl446s7df4nhe6rkalz4lyjiv6gl2rjsupwu4nbnu` | 1.3 MB of text in 2 blocks, 223 KB compressed |
-| Certificate of WETHHook | `bafyreigyzth5br5xyzpkqt2wkgdm6udcwz3hovj5tb3godygqeaeiiahvy` | 596 KB of text in 1 block, 97 KB compressed |
-| Theorems about WETHHook | `bafyreigw4qu2nolvtyerihelu22a7ojidmz7iljvdbmsv2bzw432q4bvey` | 718 KB of text in 1 block, 125 KB compressed |
-| Certificate of DAI | `bafyreidistphfzwn7fgh3ds5nuu26qnw2qnz4ck5ogwofpwoaavbrqmaqe` | 646 KB of text in 1 block, 103 KB compressed |
-| Theorems about DAI | `bafyreia4gyi7y3txrc3bdm3g24zw6snnvd5nmhzo4a476pc4ynqgf57f4u` | 1.9 MB of text in 2 blocks, 312 KB compressed |
-| Certificate of the account | `bafyreifbjoogs2tzwqrrmg2nbp7kx35ngvwl64hzykuyhozovyuyceybv4` | 40 KB of text in 1 block, 7 KB compressed |
-| Theorems about the account | `bafyreibxmyzdky2kcuexv3gwkb6g5qnlske3fsb3zhy5ynsmmgshzigwwe` | 816 KB of text in 1 block, 140 KB compressed |
-| Index of the six proofs | `bafyreigehnrfhetf46zhqkdg5v7vf7xaii2bgbg3uxwg7bz4p5cndxd7em` | |
-| The proofs | six blocks, see `unpublished.json` | tables of 2,640 to 6,778 bytes |
-
-That is 58 blocks and 11.8 MB.
-
-The CIDs of the proofs, too, are in `unpublished.json`. `unpublished.toml` is the catalog for these
-rules. On the day of publication both take the place of `published.json` and `catalog.toml`.
-
-### How it is cut
-
-**The model has no rule in it.** It is what Jaune's module `Jaune.FrameRun.Views` defines and
-everything that needs: 1,751 definitions, 166 families of types and the 784 theorems that definitions
-rest on. Lean's own `Init` and `Std` are left out, because the checker has them. No file of this
-folder and nothing of Blanc is in the model. It is the module that all four rules import, so a rule
-that compiles with this import alone finds its words in the model. Two rules use a constant that is no
-part of it, and their tables have it written out: `Address.toNat` in `manager-only-entry`, and the
-`casesOn` of `Frame.Entry` in `signer-only-payment`.
-
-**A rule is a table over the model**, a few thousand bytes. It names definitions of the model
-and of Lean. Its own definitions, like `Selected` and `Covered`, are written out in it. So a
-new rule needs no new model, and its CID does not depend on the other rules.
-
-**A rule can bring types.** `rules/ExactTransfer.lean` groups its conditions in the structures `Paid`
-and `Untouched`. A structure is a type, and the table begins with `predicate-v3` and declares both. They
-have no names of ours there but the hash of their shape, so whoever renames a field gets the same rule.
-The author's names are in `work/rules/exact-transfer.expr.names`, beside the table. The other three rules
-declare no type.
-
-**The theorems are in libraries, one on the other**, in three layers on the model.
-
-1. The general library: what the names in `general.roots` need from Mathlib, Jaune, Blanc, `kit/` and
-   `rules/`, with the proofs of the theorems. These are 1,860 theorems, 1,049 definitions and 34 families
-   of types.
-2. For each contract a library with its bytes, the lifting certificate and the kernel's check of it. It
-   starts from one name, `cert_check`. All of it follows from the bytes: the lifter writes the certificate,
-   `build.py` the check, and no author has a hand in it.
-3. For each contract a library with the theorems that say that it satisfies its rules, and with the
-   lemmas that lead there. This is what an author writes.
-
-The second layer is large when the contract is large, and an author cannot change that. The third one
-is the author's to keep small. A proof is a table that names the third library. So a proof for another
-contract adds two libraries and one table, and nothing that is there changes.
-
-**What is in the general library** decides whether that works, because its CID is in every library
-above it. `python3 export.py --roots` chooses the names in `general.roots`:
-
-- What the check of a certificate uses from outside the folder of its contract. That is one theorem,
-  `Cert.check_of_checkNat` in `kit/CheckNat.lean`, and everything that its proof needs.
-- Every theorem of the kit that proofs walk through a lifted contract with: the lemmas for single
-  instructions in `Blanc/Lift/SpinePrefixStep.lean`, and the files in `kit/` that proofs share. That
-  includes lemmas which no proof here uses.
-- Whatever else the proofs of at least two contracts use.
-
-What only one contract uses is in the library of that contract. The words of a rule are there, too,
-unless a theorem of the kit speaks about them: so `manager-only-entry` can change without a change to the
-general library. The library is written from modules that import no contract. It has the types that
-`exact-transfer` brings, under the names of their shapes.
-
-Blanc's theorem about a whole execution, `lift_sound_spine`, is not in it. The `Lifted.lean` of each contract
-uses it, and none of the six proofs does. A proof that needs it brings 2.2 MB more in its own library.
-
-AdaptiveCurveIrm shows whether another contract fits. It has a certificate and no proof, see
-[below](#adaptivecurveirm-has-a-certificate-and-no-rule). Its library of the second layer rests on this
-general library and declares nothing but its bytes and its certificate. The
-names in `general.roots` come out the same when this contract is left out of the choice. The program's checker
-says PASS for a rule that every contract satisfies, with this library under the proof, in 38 seconds.
-
-**A rule with inputs** has in the head of its table where the checker takes each input from.
-`signer-only-payment` has two: `storage:0`, the word in storage slot 0 of the account, and
-`wallet:signer`, which the user gives with `--input signer=ADDRESS`. Its proof holds for all
-inputs and has an evaluator that says for which inputs the rule holds. So one proof answers
-PASS for the right signer and FAIL for any other.
-
-### How a rule reads when it is printed
-
-`ethotype show CID` prints the term, and the term is all that a check is about. For these rules it is
-hard to read. The lines are what `lean-check inspect` prints:
-
-| Rule | Table | Lines |
-| --- | --- | --- |
-| `quiet-transfer` | 2,498 bytes | 100 |
-| `manager-only-entry` | 4,671 bytes | 252 |
-| `exact-transfer` | 5,527 bytes | 696 |
-| `signer-only-payment` | 6,265 bytes | 752 |
-
-- There is no notation. `a ∧ b` is `And a b`, `=` is `Eq`, `<` is `instLTNat.lt`, and a selector is
-  `List.cons 169 (List.cons 5 …)` and not `[0xa9, 0x05, …]`.
-- Our definitions have lost their names. Each use of `Covered` is its text once more, as a function that
-  is applied, and bound variables are called `a`, `a_1`, `a_2`.
-- Numbers are decimal. The pool manager's address is `22154441650658625721468672576359056`.
-- The two types of `exact-transfer` are `Rule.t` and 64 hexadecimal digits, and their fields have no names.
-- Each rule is printed twice, the second time with every implicit argument. The program does that when a
-  symbol could hide an unusual meaning. Here these are the power in `2 ^ 256`, which is that of Mathlib's
-  `Monoid`, and every byte of a selector, which is a number as a `UInt8`.
-
-So read the rule in `rules/`, and use the table to see that it is this rule: `export.py` makes the same
-table, byte for byte, from the file. `ethotype show --print Jaune.enter CID` prints a definition of the
-model. It does not print a type, such as `Jaune.Frame.Run`: read those in Jaune's source.
-
-### What it costs
-
-| Layer | Text | Blocks | Compressed | Steps | Processor time | Memory |
-| --- | --- | --- | --- | --- | --- | --- |
-| Model | 8,321,614 | 8 | 1,276,462 | 1,965,252 | 4.2 s | 1.5 GB |
-| General library | 60,154,166 | 15 | 9,398,780 | 19,213,316 | 26.6 s | 1.7 GB |
-| Certificate of WETH9 | 342,383 | 1 | 56,719 | 524,369 | 0.5 s | 1.7 GB |
-| Theorems about WETH9 | 1,334,822 | 2 | 223,215 | 288,962 | 0.5 s | 1.7 GB |
-| Certificate of WETHHook | 596,030 | 1 | 96,838 | 890,907 | 0.7 s | 1.7 GB |
-| Theorems about WETHHook | 718,393 | 1 | 124,666 | 470,160 | 0.6 s | 1.7 GB |
-| Certificate of DAI | 645,551 | 1 | 102,882 | 1,183,596 | 0.9 s | 1.7 GB |
-| Theorems about DAI | 1,885,533 | 2 | 312,161 | 337,599 | 0.5 s | 1.7 GB |
-| Certificate of the account | 40,070 | 1 | 7,474 | 27,595 | 0.1 s | 1.7 GB |
-| Theorems about the account | 815,679 | 1 | 139,899 | 279,871 | 0.3 s | 1.7 GB |
-| Certificate of AdaptiveCurveIrm | 455,990 | 1 | 75,703 | 578,133 | 0.5 s | 1.7 GB |
-| Proof of `quiet-transfer` for WETH9 | 2,642 | 1 | 1,178 | 60,201 | | |
-| Proof of `exact-transfer` for WETH9 | 3,392 | 1 | 1,495 | 60,916 | | |
-| Proof of `manager-only-entry` for WETHHook | 4,836 | 1 | 1,909 | 118,076 | | |
-| Proof of `quiet-transfer` for DAI | 2,640 | 1 | 1,171 | 148,772 | | |
-| Proof of `exact-transfer` for DAI | 3,390 | 1 | 1,493 | 149,427 | | |
-| Proof of `signer-only-payment` for the account | 6,778 | 1 | 2,838 | 204,025 | | |
-
-Text and compressed size are in bytes. "Steps" is what Lean's kernel counts while it checks a layer or
-the theorem of a proof. The program allows 20,000,000 for the model, 120,000,000 for each library and
-5,000,000 for a proof. Processor time is what a layer adds to the layers below it. Memory is the most
-that the process had, with the layers below. The text of a proof is its table.
-
-The general library decides what a first check costs, and it is the same for every contract. The certificate
-adds 140 to 240 steps for each byte, less than a second for each of these contracts. How that is done, what
-it cost before and what it costs for contracts of up to 24,468 bytes is in
-[How the kernel checks a certificate](#how-the-kernel-checks-a-certificate).
-
-A check as a user sees it, with a new home for each of the six:
-
-| Check | First | Processor time | Memory | Later | Processor time | Memory |
-| --- | --- | --- | --- | --- | --- | --- |
-| `quiet-transfer` for WETH9 | 32 s | 32 s | 1.7 GB | 2.9 s | 2.8 s | 1.5 GB |
-| `exact-transfer` for WETH9 | 33 s | 33 s | 1.7 GB | 3.3 s | 3.2 s | 1.5 GB |
-| `manager-only-entry` for WETHHook | 33 s | 33 s | 1.7 GB | 3.0 s | 3.0 s | 1.5 GB |
-| `quiet-transfer` for DAI | 36 s | 36 s | 1.7 GB | 3.3 s | 3.2 s | 1.5 GB |
-| `exact-transfer` for DAI | 35 s | 35 s | 1.7 GB | 3.3 s | 3.2 s | 1.5 GB |
-| `signer-only-payment` for the account | 32 s | 32 s | 1.7 GB | 3.0 s | 3.0 s | 1.5 GB |
-
-The first check compiles the program's own Lean modules, lets the kernel go through the model and three
-libraries, and leaves them as compiled Lean modules under `~/.cache/ethotype-lean`, in a folder that only
-the user can change. A later check imports them. It still reads the rule and has the kernel check the
-proof. Whoever can write into that folder decides the answers. Lean itself was installed already, and the
-blocks came from a folder: a user without Lean downloads it first, about 700 MB, and fetches the blocks.
-Both tables are from a machine with other work on it, so a time can be half as long again in another run.
-The program allows a check with libraries 150 seconds of processor time, 8,192 MB and 240 seconds in all.
-
-### Make the blocks again
-
-```sh
-cargo build --release                    # in the checkout of Ethotype that this folder is in
-cd examples/full-model
-python3 build.py
-python3 export.py                        # needs an empty place: see ETHOTYPE_FULL_MODEL_EXPORT
-python3 measure.py checks                # check all of it from the blocks, needs Foundry's anvil and cast
-python3 measure.py layers                # count the steps of each layer
-```
-
-`export.py` writes the model, the tables, the libraries and the proofs, lets the program's checker read
-every proof again from the files, cuts everything into blocks and compares the CIDs with
-`unpublished.json`. For the rule with inputs the checker answers twice: PASS for inputs that the
-evaluator accepts and FAIL for inputs that it refuses. With all five contracts one run took 12 minutes and
-another 15, and Lean needs more than 4 GB for some steps. The blocks and `manifest.json` go to
-`~/.cache/ethotype-full-model/export-437/blocks`. The formats are written a second time in Ethotype's
-`tests/integration/formats.py`, and `export.py` takes the CIDs from there, not from the program.
-
-A second run gave the same 58 blocks, byte for byte. It used another copy of this folder at another
-place and compiled all of it again there. Both runs used the same built model of Jaune and Blanc.
-
-`measure.py checks` runs `ethotype check` with nothing but the folder of blocks. The same by hand, for
-one proof:
-
-```sh
-export ETHOTYPE_BLOCKS=~/.cache/ethotype-full-model/export-437/blocks
-export ETHOTYPE_GATEWAYS=none ETHOTYPE_NOTICES=none
-ethotype check bafyreigck3lfi3z4b4ek36kqzyqlqpnnxjskpl24cehnm23sgfqfccmaoq weth9/weth9.hex \
-  --proof bafkreidq2ckdowbhqzn27u6nfmyegzg4h7ggcvzr6fzxepqoy7zc7uh4f4
-# PASS
-```
-
-It also asks about each contract with one changed byte, and about WETH9 with one changed byte in the
-library that holds its certificate. All of that is UNKNOWN.
-
-For another contract, add its line to `CONTRACTS` in `export.py` and run it without `--roots`. The general
-library and everything else then keep their CIDs. `--roots` can change the general library, and with it
-every library and every proof.
-
-The catalog is made by `ethotype publish catalog unpublished.toml`, which publishes it. The file has the
-four property CIDs, their descriptions and the index. The descriptions are the publisher's words.
-Nobody proves that they match the rules.
-
-## The certificate for WETH9
-
-The lifter is `scripts/lift/lift.py` in Blanc. It reads the bytes and writes a structured
-program with one tree per control context. It proves nothing. `build.py --lift` runs this
-command in an empty folder that holds only `weth9/weth9.hex`. `$M` is the model folder.
-
-```sh
-python3 -I $M/.lake/packages/blanc/scripts/lift/lift.py --blanc-root $M/.lake/packages/blanc \
-  --hex weth9/weth9.hex --sha256 5566bf50796faf93c9b6f6adacd3b32c70bfe16b48ffc59db6cd144cbdc89739 \
-  --namespace Blanc.Lift.PccWeth9 --code-import weth9.Code --code-ref Weth9.code \
-  --cert-out weth9/Cert.lean --header "$GENERATED"
-```
-
-`$GENERATED` is the comment at the top of the certificate. The namespace is inside `Blanc.Lift` because
-the generated text uses Blanc's names without a prefix. `build.py` writes two files itself: `Code.lean`
-from the hex file, and `Check.lean`, which has one theorem. The lifter can write a check, too. It is
-not used here, because the kernel is much slower with it.
-
-The lifter reports 33 entries, 1,736 nodes, 4 loops and one external call, in `withdraw`.
-
-`weth9/Lifted.lean` then states three facts and prints their axioms:
-
-- `Weth9.cert_check`: `Cert.check Weth9.code Weth9.cert = true`.
-- `Weth9.lifted`: every execution from pc 0 that ends with STOP, RETURN, SELFDESTRUCT or REVERT is a
-  run of the lifted program (`Blanc.Lift.lift_sound_spine`).
-- `Weth9.lifted_prefix`: an execution with any outcome is a walk through the trees of the lifted
-  program from the first one to the last instruction of the frame
-  (`Blanc.Lift.lift_prefix_spine`). All six proofs start from this one.
-
-The bytes in `weth9/weth9.hex` are the runtime code of WETH9 at
-`0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2` on Ethereum mainnet: 3,124 bytes with SHA-256
-`5566bf50796faf93c9b6f6adacd3b32c70bfe16b48ffc59db6cd144cbdc89739`. Nothing in this folder
-asks a node. To check, take the code that a node gives for the address and hash it.
-
-### How the kernel checks a certificate
-
-`weth9/Check.lean` has one theorem, and its proof is one computation of Lean's kernel:
-
-```lean
-theorem cert_check : Cert.check code cert = true := Cert.check_of_checkNat (by decide +kernel)
-```
-
-`Cert.check` is Blanc's condition: every tree of the certificate describes the bytes from its place on, and
-every jump goes to a tree that expects the stack it finds. Blanc's theorems about certificates start from it.
-`Cert.checkNat` asks the same, in a form that the kernel computes fast. It is in `kit/CheckNat.lean`, with
-this theorem, which rests on `propext`, `Classical.choice` and `Quot.sound`:
-
-```lean
-theorem Blanc.Lift.Cert.check_of_checkNat {code : ByteArray} {c : Cert} (h : Cert.checkNat code c = true) :
-    Cert.check code c = true
-```
-
-So nobody has to trust the procedure, and the proofs of the rules do not know about it. Nothing is proved
-about its `false`: a mistake there could only refuse a good certificate. Both walk the same trees with the
-same abstract stack. The difference is what the kernel computes with:
-
-- The bytes are one natural number, and the kernel shifts and masks it with GMP. Blanc's own check reads them
-  from a tree of bytes, which the lifter writes and the kernel has to compare with the bytes first.
-- A constant on the stack is a natural number and not four `UInt64`, and it is computed only where something
-  depends on it.
-- The walk and the table of instructions are written with recursors. A `match` or a recursive function would
-  come to the same recursors, but with several definitions around them that the kernel unfolds at each step.
-  That alone made a factor of 2.7 for WETH9.
-
-The file needs nothing of this folder, only Blanc and Jaune.
-
-What the kernel spends on the library with the certificate, before, with the check that the lifter writes, and
-now. The first five contracts are those of this folder:
-
-| Contract | Bytes | Steps before | now | for each byte | Processor time before | now | Text before | now |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| WETH9 | 3,124 | 25,487,301 | 524,369 | 168 | 34.8 s | 0.5 s | 537 KB | 342 KB |
-| WETHHook | 6,257 | 41,305,898 | 890,907 | 142 | 52.5 s | 0.7 s | 920 KB | 596 KB |
-| DAI | 7,904 | 62,449,454 | 1,183,596 | 150 | 80.8 s | 0.9 s | 999 KB | 646 KB |
-| The account | 117 | 747,321 | 27,595 | 236 | 0.8 s | 0.1 s | 62 KB | 40 KB |
-| AdaptiveCurveIrm | 2,717 | 24,005,589 | 578,133 | 213 | 27.4 s | 0.5 s | 703 KB | 456 KB |
-| Maker's Vat | 13,493 | 85,055,349 | 1,816,390 | 135 | 106.5 s | 1.4 s | 1.5 MB | 1.0 MB |
-| Compound's cUSDC | 18,970 | 187,551,616 | 3,801,760 | 200 | 232.4 s | 3.5 s | 3.5 MB | 2.5 MB |
-| Compound's CErc20Delegate | 21,982 | 212,146,518 | 4,315,493 | 196 | 250.0 s | 4.2 s | 4.0 MB | 2.8 MB |
-| Compound's Comptroller | 24,468 | 337,993,740 | 5,892,692 | 241 | 367.3 s | 9.1 s | 4.7 MB | 3.2 MB |
-| USDT, with `--fold` | 11,075 | not measured | 1,583,812 | 143 | not measured | 1.4 s | not measured | 948 KB |
-| Uniswap's Router02, with `--no-join-entries --fold` | 21,943 | not measured | 3,957,627 | 180 | not measured | 3.5 s | not measured | 2.1 MB |
-
-"Steps", "text" and processor time are those of the library with the certificate, as in
-[What it costs](#what-it-costs). The program allows a library 120,000,000 steps and a check 150 seconds of processor
-time in all. Before, the Vat would have used most of that, and the three contracts of Compound were beyond
-it. The bytes and the certificates of the larger contracts are not in this folder, and no rule is proved for
-them. Blanc's lifter needs the options named in the table for USDT and Router02. `Cert.checkNat` needs
-nothing special for such certificates.
-
-To see that a contract of this size passes in whole, the program's checker was given a rule that every contract
-satisfies, with the certificate of the Comptroller, 24,468 bytes, under the proof. It said PASS in 60 seconds
-with a new home, 59 of them processor time, while the machine had a lot of other work. A contract can have
-24,576 bytes.
-
-What still grows with a contract is the text of its certificate, 74 to 131 bytes for each byte of the larger
-contracts. The Comptroller's is 3.2 MB in four blocks, 495 KB compressed. A fifth of its steps go into
-making the number from the list of bytes. For whoever makes the blocks, Lean needs more time for `Cert.lean`
-than for the check: 45 seconds and 2.4 GB for the Comptroller.
-
-## quiet-transfer
-
-"`transfer` and `transferFrom` execute no call to another contract."
+### quiet-transfer
 
 ```lean
 def QuietTransfer (code : ByteArray) : Prop :=
@@ -662,207 +114,34 @@ def QuietTransfer (code : ByteArray) : Prop :=
     ∀ n ∈ Frame.Run.rawNodes run, ¬ Calls n
 ```
 
-Take any frame that the machine starts to run for a message, with `code` as its code and with
-calldata that begins with `a9059cbb` or `23b872dd`. Take any execution of that frame: one that
-returns, one that reverts, one that runs out of gas. No instruction of that execution starts a
-message. Caller, value, gas, depth, the static flag, the account the code runs for, the world
-state and the block are arbitrary.
+The calldata begins with the selector of `transfer(address,uint256)` or `transferFrom(address,address,uint256)`. Then no instruction of the execution starts a message, whatever its outcome is. That counts CALL, CALLCODE, DELEGATECALL, STATICCALL, CREATE and CREATE2 to any address, also to a precompiled contract, to the token itself or to an account without code.
 
-`Calls n` holds when the model's `step` at the point `n` answers `.spawn`. That is a CALL,
-CALLCODE, DELEGATECALL, STATICCALL, CREATE or CREATE2 that has passed its own checks.
+- SELFDESTRUCT does not count: it moves ether and runs no code. A CALL that fails its own checks, for example for lack of balance, starts no message.
+- The rule is about the bytes with any storage. So a token with a transfer hook fails, also when the hook is switched off.
+- It says nothing about other functions, and nothing about what a transfer does.
 
-What the rule counts as a call:
-
-- a call to a precompiled contract;
-- a call of the contract to itself;
-- a call to an account without code, with or without value;
-- a creation.
-
-What it does not count:
-
-- CALL or CREATE that fails its own checks and pushes zero: the depth is used up, the balance
-  is too small, the nonce is at its limit, or the new address is taken. No message starts;
-- SELFDESTRUCT. It moves ether and runs no code.
-
-What the rule does not say:
-
-- nothing about the other functions of the contract, and nothing about what `transfer` does;
-- nothing about forks before Prague or about Amsterdam;
-- nothing about a state. It speaks about the bytes with any storage. A token with a transfer
-  hook that is switched off in its storage fails the rule. A proxy fails it, because a proxy
-  calls its implementation. The bytes of the implementation can satisfy it;
-- nothing about calldata of 2^256 bytes or more. No such calldata exists.
-
-The other statements that the rule was weighed against are in
-`unported/rules/QuietTransferCandidates.lean`, with the relations between them in
-`unported/rules/QuietTransferSanity.lean`. Both files are for the older model. Nothing there was
-proved again, but the rule says what it said, so the comparison still says why it is the one:
-
-| Statement | Relation | Difference |
-| --- | --- | --- |
-| `ByShape` | equivalent (`byShape_iff`) | Reads off the constructors of `Exec`. |
-| `NoForeignCode` | weaker (`noForeignCode_of_quiet`) | Allows calls that a precompiled contract answers. |
-| `OnSuccess` | weaker (`onSuccess_of_quiet`) | Covers only executions that end without an error. |
-| `FromFreshState` | stronger (`quiet_of_fresh`) | Starts from any state with an empty stack and no memory. |
-
-`rules/QuietTransferSanity.lean` proves on the present model that the rule is neither empty nor
-trivial:
-
-- `entry_exists`: for any code and any world there is a frame that meets every hypothesis, and it
-  has an execution;
-- `still_quiet`: the rule holds for the contract `00`, a lone STOP;
-- `loud_not_quiet`: the rule fails for `5f5f5f5f5f5f5f f1 00`, seven pushes of zero and a CALL.
-  Lean's kernel computes the seven steps and the call (`loud_calls`).
-
-## WETH9 satisfies quiet-transfer
+### exact-transfer
 
 ```lean
-theorem Weth9.quiet_transfer : QuietTransfer Weth9.code
+def ExactTransfer (code : ByteArray) : Prop :=
+  ∃ base : U256, Reads code base ∧ Moves code base
 ```
 
-`'Weth9.quiet_transfer' depends on axioms: [propext, Classical.choice, Quot.sound]`
+The token keeps its balances in a Solidity mapping at some slot `base`. `Reads` says that every successful `balanceOf` returns the word of the holder in this mapping. That makes these words the balances that others see. `Moves` says what holds after every successful `transfer`:
 
-The proof has a part for any token, in `kit/`, and a part for WETH9.
+- `Paid`: the caller's word is lower by exactly the amount. The recipient's word is higher by exactly the amount, if the sum is below 2^256. If both are one word, as in a transfer to oneself, it covered the amount and is unchanged.
+- `Untouched`: no other word of the token's storage has changed, no storage of another account, no nonce, ether balance or code of any account, and no transient storage. No account is marked for deletion.
 
-For any token:
+What it leaves open:
 
-1. `QuietTransfer.quiet_of_own_chain` in `kit/OwnChain.lean`. If no instruction of the frame
-   itself starts a message, there are no frames below it, so no instruction of the execution
-   does.
-2. `Quiet.Chain` in `kit/Certificate.lean`. From this point to the end of the frame, no
-   instruction of the frame is a call, a creation or a SELFDESTRUCT. Blanc's walking lemmas take
-   this backwards over every other instruction. `Quiet.no_calls` joins it with step 1.
-3. `Quiet.Chain.of_region`. The property holds from the start of a tree when the tree lies in a
-   set of entries that holds none of these instructions and refers only to itself. Lean's kernel
-   computes that from the certificate (`Region.closed`).
-4. `Selector.word_div` and `Selector.word_shr`. The word that a solc dispatcher compares is
-   the first four bytes of the calldata. `word_div` is for `PUSH29 0100…00 SWAP1 DIV PUSH4
-   ffffffff AND`, which WETH9 has. `word_shr` is for `PUSH1 0xe0 SHR`, which newer solc
-   writes.
-5. `Selector.arrive` in `kit/Route.lean`. A walk that comes to the comparisons with the selector
-   word on the stack goes on in the tree where they end for that word. The kernel computes the
-   tree (`Selector.follow`). It follows both kinds of comparison, EQ and GT.
+- **A sum of 2^256 or more.** WETH9 adds without a check, so the recipient's word would wrap around. No such state should be reachable, but that is a statement about all transactions, and it is not proved here.
+- The value that `transfer` returns, events, and everything about `transferFrom`, `approve`, minting and burning.
+- Whether a transfer can succeed. A contract that reverts every call satisfies the rule.
+- A token with another layout, such as Vyper's, does not satisfy the rule. It needs one with its own `slot`.
 
-For WETH9, in `weth9/QuietTransfer.lean`:
+Nothing is assumed about Keccak-256. The cases are told apart by storage keys and not by addresses, so the rule is true as it stands even for two addresses with one key.
 
-6. Lean's kernel computes from the certificate: the comparisons send `a9059cbb` to entry 30
-   and `23b872dd` to entry 25 (`selected_plain`); entries 18, 30, 25, 17, 11, 4 and 5 hold no call
-   instruction and refer only to each other (`reached_plain`). Entry 18 is the fallback.
-7. `Weth9.dispatch` walks the fifteen instructions of the dispatcher before the comparisons. It
-   holds for any property that Blanc's walking lemmas carry, and the proof of `exact-transfer`
-   uses it again.
-8. `Weth9.plain_chain` joins 3, 6 and 7, and `quiet_transfer` applies step 2.
-
-The one call instruction of WETH9 is in entry 12, the body of `withdraw`. Only entry 26, the
-wrapper of `withdraw`, refers to it.
-
-The proof does not use the bound on the calldata length: WETH9's fallback makes no call.
-
-`weth9/Audit.lean` walks everything the theorem depends on: 11,687 constants in 302
-modules, 17 of them in Blanc, 63 in Jaune and 66 in Mathlib. The statement of the
-rule alone reaches 7,787 constants, because it names the model.
-
-### Another token
-
-DAI is the second token: see [DAI satisfies quiet-transfer](#dai-satisfies-quiet-transfer).
-It uses `kit/` and the audit as they are. A further token needs what DAI needed:
-
-- its bytes, and a certificate that the kernel accepts: one more entry in `LIFTS` in
-  `build.py`;
-- the walk through its own dispatcher up to the comparisons, as in `Weth9.dispatch` and
-  `Dai.dispatch`;
-- the kernel facts of step 6 for its own entries, and one for each arm of the dispatcher
-  that ends before the comparisons.
-
-`kit/Selector.lean` covers the two selector sequences of solc. A dispatcher that computes the
-selector in another way needs its own lemma there.
-
-When the entries reached from `transfer` hold a call instruction, this method stops at the
-closed set of entries. Whether the rule holds then depends on whether that instruction can
-start a message, and needs a proof of another kind.
-
-## The certificate for DAI
-
-DAI is the second token. The bytes in `dai/dai.hex` are the runtime code of the Dai
-stablecoin at `0x6B175474E89094C44Da98b954EedeAC495271d0F` on Ethereum mainnet: 7,904 bytes
-with SHA-256 `5ce810033426a017721777f241665c27bdd4663ca8a1c27558b4b372a1731f4e`.
-
-`build.py --lift` runs the lifter with the command shown for WETH9, with `dai` in place of
-`weth9`, `Dai` in place of `Weth9`, and this hash. The lifter reports 60 entries, 3,684
-nodes, 3 loops and one external call, in `permit`.
-
-`dai/Lifted.lean` states `Dai.cert_check`, `Dai.lifted` and `Dai.lifted_prefix`, the same
-three facts as for WETH9. All three depend on `propext`, `Classical.choice` and `Quot.sound`
-and on nothing else.
-
-`dai/Code.lean` sets `maxRecDepth` to 100000 for the definition of the bytes. At its default
-depth Lean 4.36.0 elaborates a byte literal of 6,257 bytes, the size of WETHHook, and stops
-at one of 6,400 bytes with "maximum recursion depth has been reached". That was not measured
-again with 4.37.1. `build.py` writes the option for a literal longer than 6,257 bytes. The option
-is for the elaborator. What the kernel accepts does not depend on it.
-
-`dai/Audit.lean` walks everything the three facts depend on: 10,716 constants in 257
-modules, 7 of them in Blanc, 58 in Jaune and 57 in Mathlib.
-
-## DAI satisfies quiet-transfer
-
-```lean
-theorem Dai.quiet_transfer : QuietTransfer Dai.code
-```
-
-`'Dai.quiet_transfer' depends on axioms: [propext, Classical.choice, Quot.sound]`
-
-The part for any token is steps 1 to 5 of the proof for WETH9, with no change.
-
-For DAI, in `dai/QuietTransfer.lean`:
-
-6. Lean's kernel computes from the certificate: the comparisons send `a9059cbb` to entry 38
-   and `23b872dd` to entry 58; entries 38, 58, 10, 34, 4, 5, 36 and 37 hold no call instruction
-   and refer only to each other; neither do the two arms of the dispatcher that end with REVERT,
-   the one for a message with ether and the one for calldata shorter than four bytes.
-7. `Dai.dispatch` walks the 19 instructions of the dispatcher before the comparisons.
-8. `Dai.plain_chain` and `quiet_transfer`, as for WETH9.
-
-DAI's dispatcher differs from WETH9's in three ways, and `kit/` has all three:
-
-- it rejects ether first, for every function. That is a branch before the selector is read,
-  and its arm is closed by a kernel fact;
-- it reads the selector with `PUSH1 0xe0 SHR`: `Selector.word_shr`;
-- it compares in a binary search: 3 comparisons with GT split the 22 with EQ. `Selector.follow`
-  takes both kinds.
-
-DAI has no fallback. Calldata shorter than four bytes ends with REVERT.
-
-The one call instruction of DAI is a STATICCALL in entry 18, the body of `permit`: the call
-of the precompiled contract that recovers the signer. Only entry 45, the wrapper of
-`permit`, refers to it.
-
-The proof does not use the bound on the calldata length.
-
-`dai/Audit.lean` walks everything the theorem depends on: 11,939 constants in 300
-modules, 16 of them in Blanc, 62 in Jaune and 66 in Mathlib.
-
-## The certificate for WETHHook
-
-WETHHook is a hook of Uniswap v4 that turns ether into WETH and back inside a swap. The bytes
-in `wethhook/wethhook.hex` are its runtime code at
-`0x57991106cb7aa27e2771beda0d6522f68524a888` on Ethereum mainnet: 6,257 bytes with SHA-256
-`91c081a7c4a440e2cfaf44e4d515b6620d21376de3f726dd3dd9080e2c77ae72`.
-
-`build.py --lift` runs the lifter with the command shown for WETH9, with `wethhook` in place
-of `weth9`, `Wethhook` in place of `Weth9`, and this hash. The lifter reports 54 entries,
-2,327 nodes, no loop and 8 external calls.
-
-`wethhook/Lifted.lean` states `Wethhook.cert_check`, `Wethhook.lifted` and
-`Wethhook.lifted_prefix`, the same three facts as for WETH9. All three depend on `propext`,
-`Classical.choice` and `Quot.sound` and on nothing else.
-
-`wethhook/Audit.lean` walks everything the three facts depend on: 10,769 constants in
-257 modules, 7 of them in Blanc, 58 in Jaune and 57 in Mathlib.
-
-## manager-only-entry
-
-"Every successful call of a hook callback has the pool manager as caller."
+### manager-only-entry
 
 ```lean
 def ManagerOnlyEntry (code : ByteArray) (manager : Nat) : Prop :=
@@ -874,648 +153,15 @@ def ManagerOnlyEntry (code : ByteArray) (manager : Nat) : Prop :=
     start.context.caller.toNat = manager
 ```
 
-Take any frame that the machine starts to run for a message, with `code` as its code and with
-calldata that begins with the selector of one of the ten callbacks of `IHooks`:
-`beforeInitialize`, `afterInitialize`, `beforeAddLiquidity`, `afterAddLiquidity`,
-`beforeRemoveLiquidity`, `afterRemoveLiquidity`, `beforeSwap`, `afterSwap`, `beforeDonate`,
-`afterDonate`. Take any execution of that frame that ends without an error. Then the caller of
-the message is `manager`. Value, gas, depth, the static flag, the account the code runs for, the
-world state and the block are arbitrary.
+The calldata begins with the selector of one of the ten callbacks of `IHooks`. If the execution is successful, the caller is the pool manager. The user names it with `--input manager=ADDRESS`, so one rule serves all chains.
 
-The manager is an input that the user names: `--input manager=ADDRESS`. On Ethereum mainnet it is
-`0x000000000004444c5dc75cB358380D2e3dE08A90`.
+The proof for WETHHook is about the pool manager of Ethereum mainnet and goes one way: `manager = mainnetManager → ManagerOnlyEntry Wethhook.code manager`. For another address the answer is UNKNOWN and not FAIL. A FAIL needs a callback that succeeds, executed on the model.
 
-What "successful" means on this model. `.ok (.finished output post)` is the end of a frame with
-STOP, RETURN or SELFDESTRUCT, or past the last byte of the code, which the model reads as STOP.
-REVERT gives `.reverted` and every exceptional halt `.halted`. The rule covers a frame at any
-depth, the first frame of a transaction, a frame of a STATICCALL, and a DELEGATECALL into the
-code, where the caller is what CALLER reads there. A frame counts when it ends without an error,
-also when a frame above it reverts later.
+- `unlockCallback(bytes)` is not one of the ten. Neither is a call with empty calldata, which a hook may accept from anybody.
+- A hook that keeps the address of its manager in storage fails the rule: in some storage another caller succeeds.
+- The rule does not say that a callback can succeed, or what it does. In WETHHook eight of the ten never succeed for anybody, and only `beforeInitialize` and `beforeSwap` can.
 
-What the rule does not say:
-
-- nothing about what a callback does when the pool manager calls it;
-- nothing about the other functions. `unlockCallback(bytes)` is not one of the ten: it
-  belongs to `IUnlockCallback`, and WETHHook does not have it. The candidate `WithUnlock`
-  adds it;
-- nothing about calldata of fewer than four bytes. Such calldata selects no callback, also
-  when the code reads it with zeros after its end. A hook may accept
-  ether on empty calldata from anyone. In the certificate of WETHHook, the tree for short
-  calldata ends with STOP when the calldata is empty;
-- nothing about a state. It speaks about the bytes with any storage. A hook that keeps the
-  address of its pool manager in storage fails the rule: in some storage another caller
-  succeeds;
-- not that some callback can succeed. A hook whose callbacks always revert satisfies the rule
-  for every manager (`shut_rule`);
-- nothing about which address is the pool manager. The user has to know that for the chain;
-- nothing about forks before Prague or about Amsterdam;
-- nothing about calldata of 2^256 bytes or more. No such calldata exists. The model's
-  CALLDATASIZE wraps at 2^256, so without the bound such calldata is read as short calldata,
-  which the tree named above does not turn away.
-
-`rules/ManagerOnlyEntrySanity.lean` proves that the rule is neither empty nor trivial:
-
-- `beforeInitialize_eq` to `afterDonate_eq`: each selector in the rule is the first four
-  bytes of the Keccak-256 of its signature. The kernel computes the hash with the model's
-  Keccak-256;
-- `entry_exists`: for any code, any caller and any value there is a frame that meets every
-  hypothesis, and it has an execution;
-- `open_not_rule`: the rule fails for the contract `00`, a lone STOP, for every manager;
-- `shut_rule`: the rule holds for the contract `fd`, a lone REVERT, for every manager;
-- `unique_of_live`: when some call of a callback succeeds, the rule holds for one number at most.
-
-The statements the rule was weighed against are in
-`unported/rules/ManagerOnlyEntryCandidates.lean`, with the relations in
-`unported/rules/ManagerOnlyEntrySanity.lean`. Both files are for the older model and were not
-rebuilt:
-
-| Statement | Relation | Difference |
-| --- | --- | --- |
-| `Rejects` | equivalent (`rejects_iff`) | Speaks about every outcome: another caller gets an error. |
-| `WithUnlock` | stronger (`rule_of_withUnlock`) | Covers `unlockCallback(bytes)` too. |
-| `FromFreshState` | stronger (`rule_of_fresh`) | Starts from any state with an empty stack and no memory. |
-| `Unnamed` | weaker (`unnamed_of_rule`) | Some address is the only successful caller. It is not named. |
-| `Named` | the rule for the pool manager of mainnet and `manager = mainnetManager` (`named_iff`) | Has an input and compares it with the address in the rule. |
-| `Marked` | stronger (`rule_of_marked`) | Has an input and compares it with a pattern in the bytes. |
-
-Two more, `Clean` and `Sketch`, were about a field of the older model that recorded an error. The
-present model has no such field. The second file also has `guard_iff`: for `guard`, 29 bytes that
-compare the caller with one address and revert for any other, the rule holds for that address and
-fails for every other number.
-
-### The manager and the checker
-
-This was worked out on the older model. The theorems it names are in
-`unported/rules/ManagerOnlyEntryCandidates.lean` and `unported/rules/ManagerOnlyEntrySanity.lean`.
-
-`ethotype check` knows a rule without an input, proved by a theorem `Rule code` or
-`¬ Rule code`, and a rule with inputs. That one is proved by an evaluator with both directions,
-`∀ x, Rule code x ↔ evaluate x = true`, or with one, `∀ x, evaluate x = true → Rule code x`. With one direction the
-answer is PASS or UNKNOWN and never FAIL. Four ways to give this rule to it were worked out when both directions were
-needed. In the files named above, `ManagerOnlyEntryMainnet` is the rule for the pool manager of mainnet, without an input.
-
-| | Statement | Proof for PASS | What it costs |
-| --- | --- | --- | --- |
-| 1 | `ManagerOnlyEntry code manager`, the manager as input | `ManagerOnlyEntry code m` and `Live code`: one successful call of a callback (`iff_of_live`) | A successful call must be built for each hook. Hard when the only callbacks that succeed make external calls. Impossible for a hook whose callbacks all revert: the rule then holds for every input (`all_of_not_live`). |
-| 2 | `ManagerOnlyEntryMainnet code`, no input | `ManagerOnlyEntry code mainnetManager` | One rule for each chain. The address is in the text of the rule. |
-| 3 | `Unnamed code`, no input | `ManagerOnlyEntry code m` for any `m` | Says less: a hook that takes orders from its author's account satisfies it (`guard_unnamed`). |
-| 4 | `Named code manager`, the manager as input, compared with the address in the rule | `ManagerOnlyEntryMainnet code` (`named_iff_input`) | Has the form of a rule with an input and the content of 2. Still one rule for each chain. |
-
-**Way 1 is used here, with one direction.** The theorem `ManagerOnlyEntry code mainnetManager` is the core of all four,
-and one direction asks for nothing else. There is one rule for all chains. For another address than the pool manager of
-mainnet the proof says nothing, and the answer is UNKNOWN.
-
-A FAIL for another address needs the other direction. For WETHHook it can be done. In a small interpreter
-in Python, `beforeInitialize`, called by the manager for a pool of ether and WETH, returns
-after 234 instructions with no hash, no storage and no external call. On the older model
-Lean's kernel could not compute that execution: the attempt passed 4 GB after 75 seconds, and so
-did 120 single steps, because the model's test of a jump destination was slow far into the code.
-This was not tried on the present model. The kernel computes seven steps and a CALL of it in
-`QuietTransfer.loud_calls`, in a contract of nine bytes.
-
-A fifth way was examined and is not recommended: `Marked code manager` conjoins the rule with
-a fact that an evaluator can decide from the bytes, here "the code holds `PUSH32 c AND CALLER
-SUB` for `c = manager` and for no other `c`". Both directions then need no successful call
-(`marked_iff_input`). But the fact is about how one compiler writes one comparison. `guard`
-satisfies the rule for its address and fails `Marked` for every input (`guard_not_marked`).
-In WETHHook the scan finds seven of the eight comparisons: `beforeSwap` has two more
-instructions between AND and CALLER. A FAIL would not mean that a callback is open.
-
-## WETHHook satisfies manager-only-entry
-
-```lean
-theorem Wethhook.manager_only_entry (manager : Nat) (mainnet : manager = mainnetManager) :
-    ManagerOnlyEntry Wethhook.code manager
-```
-
-`'Wethhook.manager_only_entry' depends on axioms: [propext, Classical.choice, Quot.sound]`
-
-Every successful call of one of the ten callbacks of these 6,257 bytes has
-`0x000000000004444c5dc75cB358380D2e3dE08A90` as caller.
-
-The code, read from the certificate. The dispatcher is entry 0. It sends calldata shorter
-than four bytes to entry 1, which stops on empty calldata and reverts otherwise. It compares
-the selector with sixteen constants. Each callback has a wrapper that checks the value and
-the size of the calldata, calls decoders, and then compares the caller with a constant:
-
-    PUSH20 ffffffffffffffffffffffffffffffffffffffff
-    PUSH32 000000000000000000000000000000000004444c5dc75cb358380d2e3de08a90
-    AND  CALLER  SUB  PUSH2 <NotPoolManager()>  JUMPI
-
-The comparison is not shared. The code holds eight copies of it for the ten callbacks:
-
-| Callback | Entry | CALLER at | Ends without an error |
-| --- | --- | --- | --- |
-| `beforeInitialize` | 53 | `0x219` | only for the manager |
-| `afterInitialize` | 47 | `0x8e2` | never |
-| `beforeAddLiquidity` | 43 | `0xfa1` | never |
-| `afterAddLiquidity` | 6 | `0x804` | never |
-| `beforeRemoveLiquidity` | 42 | `0x1019` | never |
-| `afterRemoveLiquidity` | 6 | `0x804` | never |
-| `beforeSwap` | 45 | `0xa52` | only for the manager |
-| `afterSwap` | 48 | `0x789` | never |
-| `beforeDonate` | 49 | `0x123` | never |
-| `afterDonate` | 0, a tree of the dispatcher | `0x123` | never |
-
-Which callbacks can succeed at all:
-
-- Eight cannot, for any caller: `afterInitialize`, `beforeAddLiquidity`, `afterAddLiquidity`,
-  `beforeRemoveLiquidity`, `afterRemoveLiquidity`, `afterSwap`, `beforeDonate` and
-  `afterDonate`. The trees they run hold no STOP, RETURN or SELFDESTRUCT. For them the rule
-  holds because no call succeeds, and the proof does not use their comparison of the caller.
-- Two are not ruled out: `beforeInitialize` and `beforeSwap`. Their trees lead to a RETURN
-  after the comparison. For them the proof goes through the comparison.
-
-That a call of one of these two does succeed is not proved here. It needs a successful
-execution built on the model, which is what way 1 above asks for. So the theorem alone does not
-show that the PASS is not empty. What was seen outside the kernel, and what the theorem does not
-rest on:
-
-- with `#eval` on the older model: `beforeInitialize` from the manager, for a pool of ether
-  and WETH, returns its selector and uses 926 gas; from another caller it reverts with
-  `NotPoolManager()`;
-- with a small interpreter in Python: that call takes 234 instructions; each of the ten
-  callbacks, called by another account with well-formed arguments, reverts with
-  `NotPoolManager()`.
-
-The proof carries one property along the walk through the trees, `Ends P` of `kit/Ends.lean`: if
-the frame ends without an error, then `P`. Here `P` is "the caller is the manager". The property
-goes from a point of an execution to the one before it over every instruction, because both
-belong to the same frame. So there is something to show only where the walk comes to a STOP or a
-RETURN.
-
-For any hook, in `kit/`:
-
-1. `Ends.dead`. A tree in a set of entries that hold no STOP, RETURN or SELFDESTRUCT and refer
-   only to each other cannot end the frame without an error, so the property holds there,
-   whatever `P` is. Lean's kernel computes that from the certificate.
-2. `Ends.cross`. A call of such an entry returns, or the property holds.
-3. `Selector.word_shr0` and `Selector.arrive`, as for WETH9.
-4. `Selector.size_not_short`. The test `CALLDATASIZE < 4` fails for calldata of four bytes or
-   more that is shorter than 2^256 bytes.
-
-For WETHHook, in `wethhook/ManagerOnlyEntry.lean`:
-
-5. Lean's kernel computes from the certificate: sixteen entries hold no STOP, RETURN or
-   SELFDESTRUCT and refer only to each other (`dead_closed`), and so do the trees that a wrong
-   caller, a call with value or malformed calldata is sent to (`dead_trees`); the comparisons send
-   the callbacks that never succeed to such trees (`dead_callbacks`).
-6. `at_comparisons` walks the 24 instructions of the dispatcher before the comparisons.
-7. `beforeInitialize_wrapper` and `beforeSwap_wrapper` walk the wrappers to the comparison of
-   the caller, two calls of decoders in each. Every side branch ends in `dead_trees`. The
-   branch for another caller does, too, and on the other branch `manager_of_sub` turns the
-   constant of the code into the address of the rule.
-8. `guarded` takes the ten selectors one by one, and `manager_only_entry` starts it at the
-   first instruction.
-
-The proof uses the bound on the calldata length, unlike the proof for WETH9: without it the
-model reads calldata of 2^256 bytes as empty, and WETHHook stops on empty calldata for any
-caller.
-
-The proof does not look at what `beforeSwap` does after the comparison. Its external calls
-come later.
-
-`wethhook/Audit.lean` walks everything the theorem depends on: 12,094 constants in 305
-modules, 18 of them in Blanc, 63 in Jaune and 67 in Mathlib.
-
-### Another hook
-
-A second hook reuses the rule, `kit/`, `build.py` and the audit as they are. It needs:
-
-- its bytes, and a certificate that the kernel accepts: one more entry in `LIFTS` in
-  `build.py`;
-- the walk through its own dispatcher up to the comparisons, as in `Wethhook.at_comparisons`;
-- the kernel facts of step 5 for its own entries;
-- for each callback that can succeed, the walk through its wrapper to the comparison of the
-  caller, as in `beforeSwap_wrapper`.
-
-A hook that reads the manager from storage fails the rule as stated.
-
-ArrakisPrivateHook, `0x192499a79cadb2e9ba221a252a3e3b7adc714880`, has not been examined on
-the model.
-
-## exact-transfer
-
-"After a successful `transfer`, the caller's balance is lower by exactly the amount, the
-recipient's balance is higher by exactly the amount when it has room for it, and nothing else
-in the world state has changed."
-
-```lean
-def ExactTransfer (code : ByteArray) : Prop :=
-  ∃ base : U256, Reads code base ∧ Moves code base
-
-def Reads (code : ByteArray) (base : U256) : Prop :=
-  ∀ (frame : Frame) (start : Frame.Running) (output : Bytes) (post : Frame.State)
-    (_ : Frame.Run start (.exit (.ok (.finished output post)))),
-    enter frame = .run start →
-    start.context.code = code → Covered start.context.block.fork →
-    start.context.calldata.length < 2 ^ 256 → start.context.calldata.take 4 = balanceOf →
-    output =
-      (start.state.storageValue start.context.recipient
-        (slot base (account start.context.calldata))).toBytes
-
-def Moves (code : ByteArray) (base : U256) : Prop :=
-  ∀ (frame : Frame) (start : Frame.Running) (output : Bytes) (post : Frame.State)
-    (_ : Frame.Run start (.exit (.ok (.finished output post)))),
-    enter frame = .run start →
-    start.context.code = code → Covered start.context.block.fork →
-    start.context.calldata.length < 2 ^ 256 → start.context.calldata.take 4 = transfer →
-    Paid base start post ∧ Untouched base start post
-
-structure Paid (base : U256) (start : Frame.Running) (post : Frame.State) : Prop where
-  apart : sender base start ≠ receiver base start →
-    after start post (sender base start) + amount start.context.calldata =
-      before start (sender base start) ∧
-    (before start (receiver base start) + amount start.context.calldata < 2 ^ 256 →
-      after start post (receiver base start) =
-        before start (receiver base start) + amount start.context.calldata)
-  same : sender base start = receiver base start →
-    amount start.context.calldata ≤ before start (sender base start) ∧
-    after start post (sender base start) = before start (sender base start)
-
-structure Untouched (base : U256) (start : Frame.Running) (post : Frame.State) : Prop where
-  rest : ∀ key, key ≠ sender base start → key ≠ receiver base start →
-    post.storageValue start.context.recipient key =
-      start.state.storageValue start.context.recipient key
-  foreign : ∀ owner key, owner ≠ start.context.recipient →
-    post.storageValue owner key = start.state.storageValue owner key
-  accounts : ∀ a, (post.account a).nonce = (start.state.account a).nonce ∧
-    (post.account a).balance = (start.state.account a).balance ∧
-    (post.account a).code = (start.state.account a).code
-  transient : post.world.transientStorage = start.state.world.transientStorage
-  deletions : post.selfDestructs = start.state.selfDestructs
-
-def slot (base : U256) (holder : Address) : U256 :=
-  (holder.toU256.toBytes ++ base.toBytes).keccak
-def argument (data : Bytes) (i : Nat) : U256 := Bytes.toU256 (data.sliceD i 32 0)
-def account (data : Bytes) : Address := (argument data 4).toAddress
-def amount (data : Bytes) : Nat := (argument data 36).toNat
-def sender (base : U256) (start : Frame.Running) : U256 := slot base start.context.caller
-def receiver (base : U256) (start : Frame.Running) : U256 :=
-  slot base (account start.context.calldata)
-def before (start : Frame.Running) (key : U256) : Nat :=
-  (start.state.storageValue start.context.recipient key).toNat
-def after (start : Frame.Running) (post : Frame.State) (key : U256) : Nat :=
-  (post.storageValue start.context.recipient key).toNat
-```
-
-`start.context.recipient` is the account the code runs for. The recipient of the transfer is
-`account start.context.calldata`.
-
-The token keeps its balances in a Solidity mapping from addresses to numbers at some slot
-`base`. The balance of a holder is the storage word at `slot base holder`: the Keccak-256 of
-the address as 32 bytes followed by `base`. The proof finds `base`. The rule does not name
-it.
-
-`Reads` says that `balanceOf` answers from that mapping: every successful call returns the 32
-bytes of the holder's word. This is what makes those words the balances that a market or a
-wallet reads.
-
-`Moves` says what `transfer` does. Take any frame that the machine starts to run for a message,
-with `code` as its code and with calldata that begins with `a9059cbb`. Take any execution of that
-frame that ends without an error. Then `Paid` and `Untouched` hold. Caller, value, gas, depth, the
-static flag, the account the code runs for, the world state and the block are arbitrary.
-"Successful" is what it is for `manager-only-entry` above.
-
-`Paid` has two cases, by storage keys and not by addresses.
-
-- The caller's word and the recipient's are two words. Then the caller's word is lower by
-  exactly the amount, as a number, with no condition: it was at least the amount. The
-  recipient's word is higher by exactly the amount, as a number, if the sum is below 2^256.
-  If the sum is 2^256 or more the rule says nothing about the recipient's word.
-- The two are one word. That is so when the caller is the recipient. Then the word is
-  unchanged, and it was at least the amount.
-
-`Untouched` says that nothing else in the world state has changed: no other word of the
-token's storage, which covers every other balance, the allowances and the total supply; no
-storage of another account; no nonce, ether balance or code of any account; no transient
-storage; and no account is marked for removal.
-
-### The choices in the statement
-
-The names of other statements in this section are those of
-`unported/rules/ExactTransferCandidates.lean`, which is for the older model.
-
-**What a balance is.** The rule could speak about storage words alone, about any map from
-addresses to keys, or about Solidity's map with the slot as an input. Words alone
-(`Words`) say nothing about what `balanceOf` answers: a contract that reports one mapping and
-moves numbers in another satisfies it. Any map (`Keyed`) admits a contract that keeps one
-word for all holders. With Solidity's map two addresses share a word only if Keccak-256 maps
-their 64 bytes to one value, and `Reads` ties the words to what a reader of `balanceOf`
-sees: `seen_sender` and `seen_receiver` in the candidates file say what three calls return,
-`balanceOf` before, `transfer`, `balanceOf` after. The slot is per contract, not per
-compiler: 3 in WETH9, 2 in DAI. A token with another layout, Vyper's or a library's, does
-not satisfy the rule as stated: it needs its own `slot`.
-
-**Wrap-around.** WETH9 adds without a check. From a state where the recipient's word is
-2^256 − 1, a transfer of 1 succeeds and leaves the recipient with 0. No transaction should
-reach such a state, if the balances of WETH9 add up to at most the ether it holds. That is a
-statement about all transactions and not about one frame, and it is not proved here. So the
-rule takes the condition "the sum is below 2^256" as a hypothesis for the recipient's word
-only. `Strict`
-drops the hypothesis: it is the rule plus "no frame succeeds without room"
-(`strictly_iff`). `Wrapping` says the word is the sum modulo 2^256. `Strict` implies
-`Wrapping`, and `Wrapping` implies the rule.
-
-**Keccak-256.** The model computes Keccak-256, and so can Lean's kernel. The rule assumes
-nothing about it. A statement that tells the cases apart by addresses, as the first sketch
-did, would need "two addresses never have one key". By the count of pairs of addresses that
-is more likely false than true, and nobody knows a pair. The rule tells the cases apart by
-keys instead, so it is true as it stands of a token whose two holders share a word.
-
-**What else moves.** `Untouched` is part of the rule, so the rule stands alone. It does not
-say that the frame starts no message: that is `quiet-transfer`. A frame that called another
-contract and came back with every account as it was would satisfy `exact-transfer` and not
-`quiet-transfer`.
-
-**The arguments.** The recipient is the low 160 bits of the calldata word at byte 4. The
-amount is the word at byte 36. Bytes after the end of the calldata count as zero, as
-CALLDATALOAD reads them. A token that rejects short calldata, or a recipient with bits above
-160, has no successful frame there and the rule holds for lack of one. A token that accepts
-them, as WETH9 does, has to move what the padded words say.
-
-**One function.** The rule is about `transfer`. `transferFrom` needs its own rule: its
-sender is an argument, and what happens to the allowance differs between tokens.
-
-What the rule does not say:
-
-- that `transfer` or `balanceOf` can succeed. A contract that reverts every call satisfies
-  the rule. `fd` is one (`shut_rule`);
-- what `transfer` returns. A token that ends a refused transfer without an error and answers
-  `false` does not satisfy the rule. `WhenAccepted` is the statement for such a token;
-- that the Transfer event is logged, or anything else about logs;
-- that a successful `transfer` carries no ether. The ether of a message has moved before the
-  frame starts. `Unpaid` is that statement;
-- anything about `transferFrom`, `approve`, minting or burning;
-- that the frame starts no message. `quiet-transfer` says that;
-- what the recipient's word is after a transfer without room;
-- that balances stay below 2^256 from one transaction to the next, or that they add up to
-  a supply;
-- anything about forks before Prague or about Amsterdam.
-
-The candidates, in `unported/rules/ExactTransferCandidates.lean`. The relations were proved on the
-older model and not again:
-
-| Statement | Relation to the rule | Difference |
-| --- | --- | --- |
-| `Words` | follows from it (`words_of_rule`) | Without `Reads`. |
-| `Keyed` | follows from it (`keyed_of_rule`) | Any map from addresses to storage keys. |
-| `Strict` | implies it (`rule_of_strict`) | The recipient's balance is exact in every successful frame. |
-| `Wrapping` | between the two (`wrapping_of_strict`, `rule_of_wrapping`) | The sum modulo 2^256 where the rule is silent. |
-| `Lenient` | follows from it (`lenient_of_rule`) | Paying oneself more than one has is allowed. |
-| `WhenAccepted` | follows from it (`whenAccepted_of_rule`) | Only frames that do not answer `false`. |
-| `Sketch` | follows from `Strict` if no two addresses have one key (`sketch_of_strictly`) | The first sketch. It says nothing about a transfer to oneself, other storage or ether. |
-| `Unpaid` | independent | A successful `transfer` carries no ether. |
-| `At` | the rule is "`At` for some slot" (`rule_iff_at`) | The slot is an input, a number. |
-
-A proof for a token shows `At` for its slot. A checker cannot be given `At` as "holds exactly
-for this slot": for another slot `At` is false only if some address has two different keys
-under the two slots, and for a slot that is not known that is a fact about Keccak-256
-without a proof. So the rule keeps the slot inside, and a checker proves it outright.
-
-The checks, in `rules/ExactTransferSanity.lean`:
-
-- `transfer_exists`, `balanceOf_exists`: for any code and any world there is a frame that meets
-  every hypothesis, and it has an execution.
-- `still_not_rule`: STOP does not satisfy the rule, whatever the slot. A transfer of one
-  unit in an empty world succeeds and no word changes.
-- `shut_rule`: REVERT satisfies the rule, because no call succeeds.
-
-The older model also had `tiny_rule`, in `unported/rules/ExactTransferSanity.lean`: a token of 164
-bytes written by hand satisfies the rule. It is not rebuilt. WETH9 and DAI below say more.
-
-## WETH9 satisfies exact-transfer
-
-```lean
-theorem Weth9.exact_transfer : ExactTransfer Weth9.code
-```
-
-`'Weth9.exact_transfer' depends on axioms: [propext, Classical.choice, Quot.sound]`
-
-The slot is 3. The theorem is `⟨balances, reads, moves⟩` with `balances` for 3:
-
-| Theorem | Says |
-| --- | --- |
-| `Weth9.reads : ExactTransfer.Reads Weth9.code balances` | `balanceOf` answers with the holder's word in the mapping at slot 3. |
-| `Weth9.moves : ExactTransfer.Moves Weth9.code balances` | A successful `transfer` lowers the caller's word by the amount, raises the recipient's by the amount, and leaves every other part of the world state. |
-
-The proof has a part for any token, in `kit/`, and a part for WETH9. Like the proof for WETHHook
-it carries `Ends P` along the walk: "if the frame ends without an error, then `P`". For `balanceOf`,
-`P` says which bytes the frame returns. For `transfer` it says what has become of the world.
-
-For any token:
-
-1. `kit/Ends.lean`. The arms that revert or run out of gas are done at once (`Ends.dead`,
-   `Ends.revert`). `Ends.enter` walks into a tree that is entered by an internal call and out
-   again. `Ends.sstore` is the one instruction on these paths that changes the world. Blanc's
-   walking lemmas say that the others leave it as it was.
-2. `kit/Stored.lean`. `Stored owner key value W W'`: the world `W'` is `W` with one word written,
-   and every other word, every nonce, balance and code, and the transient storage are as they
-   were. `stored_of_sstore` proves it for the model's SSTORE.
-3. `kit/Paid.lean`. `Moved`: the caller's word covers the amount, one `Stored` lowers it by the
-   amount, and one `Stored` raises the recipient's word, as read after the first write, by the
-   amount. `paid_of_moved` gives `Paid` and `Untouched` from it, for two keys and for one.
-4. `kit/Scratch.lean`. The hash of 64 bytes of memory that hold a holder and a slot is the rule's
-   `slot`, whatever the memory was: `slot_masked` for the sequence that solc writes in a function,
-   `slot_getter` for the one in a getter. `pointer_getter`, `pointer_answer` and `answer` follow
-   the free memory pointer to the bytes that RETURN gives back, for any pointer.
-5. `Quiet.same_deletions` in `kit/Certificate.lean`. A frame whose own instructions hold no call
-   and no SELFDESTRUCT marks no account for removal. For `transfer` this is known from
-   `quiet-transfer`.
-
-For WETH9, in `weth9/ExactTransfer.lean`:
-
-6. `Weth9.reads`. The walk of `balanceOf`: the dispatcher, entry 28, the getter of the mapping in
-   entry 14 with its KECCAK256 and SLOAD, and back in entry 28 the RETURN of 32 bytes from the
-   free memory pointer.
-7. `Weth9.entry5`. The tree that writes, for any source, recipient and amount on the stack:
-   KECCAK256, SLOAD, SUB, SSTORE for the source, then KECCAK256, SLOAD, ADD, SSTORE for the
-   recipient, then LOG3. It leaves `true` on the stack. `transferFrom` goes through the same tree.
-8. `Weth9.entry11`. The body of `transferFrom` with the caller as the source: the `require`
-   on the caller's word, the branch on `src != msg.sender` that goes to entry 4 with a zero,
-   and entry 4 that goes to entry 5. The two trees that read and lower the allowance are not
-   entered.
-9. `Weth9.entry17`. `transfer` pushes the caller as the source and calls entry 11.
-10. `Weth9.moves`. The dispatcher (`Weth9.dispatch`, from the proof of `quiet-transfer`), entry 30
-    up to its call of entry 17, and after the return the instructions that write `true` to memory
-    and RETURN. Then steps 3 and 5.
-
-A successful `transfer` passes six trees of the certificate:
-
-| Entry | What it does | Storage and hashes |
-| --- | --- | --- |
-| 0 | The dispatcher: calldata size, selector, nine comparisons. | |
-| 30 | Rejects ether, reads the two arguments, calls entry 17. After the return: writes `true` to memory and RETURNs. | |
-| 17 | Pushes the caller as the source, calls entry 11. | |
-| 11 | The body of `transferFrom`. Reverts if the source's balance is below the amount. Jumps to entry 4 if the source is the caller. | KECCAK256, SLOAD |
-| 4 | Jumps to entry 5: the allowance is not looked at. | |
-| 5 | Lowers the source's balance, raises the recipient's, logs Transfer. | KECCAK256, SLOAD, SSTORE, KECCAK256, SLOAD, SSTORE, LOG3 |
-
-The proof uses the bound on the calldata length: with fewer than four bytes the dispatcher
-calls the fallback, which is `deposit` and can succeed.
-
-`weth9/ExactTransferAudit.lean` walks everything the theorem depends on: 13,157 constants in
-327 modules, 20 of them in Blanc, 64 in Jaune and 66 in Mathlib. The
-statement of the rule alone reaches 7,602.
-
-What is not a theorem here. `Strict Weth9.code` was false by a run of the older model in Lean's
-evaluator, outside the kernel: the caller's word is 1, the recipient's is 2^256 − 1, the
-amount is 1; the frame succeeds and both words are 0. On the same state DAI's code ended with
-an error, by the same kind of run. A kernel proof that `Strict` fails for WETH9 needs a
-successful execution. That a `transfer` of WETH9 can succeed at all is not proved either, for the
-same reason.
-
-### Another token
-
-DAI is the second token: see [DAI satisfies exact-transfer](#dai-satisfies-exact-transfer).
-It uses the rule, `kit/` and the audit as they are. A further token needs what DAI needed:
-
-- its bytes, and a certificate that the kernel accepts: one more entry in `LIFTS` in
-  `build.py`;
-- its proof of `quiet-transfer`, or another proof that the frame marks no account for removal;
-- the walk through `balanceOf` to the RETURN, as in `Weth9.reads` and `Dai.reads`;
-- the walk of `transfer` with one lemma for each tree entered by an internal call, as in
-  `Weth9.entry5`, `entry11` and `entry17` and in `Dai.entry36`, `entry37`, `entry5`,
-  `entry34` and `entry10`, ending in a `Moved`.
-
-`kit/Scratch.lean` knows two ways to put a key and a slot into memory. A compiler that has a third
-needs its own lemma there.
-
-## DAI satisfies exact-transfer
-
-```lean
-theorem Dai.exact_transfer : ExactTransfer Dai.code
-```
-
-`'Dai.exact_transfer' depends on axioms: [propext, Classical.choice, Quot.sound]`
-
-The slot is 2. The theorem is `⟨balances, reads, moves⟩` with `balances` for 2:
-
-| Theorem | Says |
-| --- | --- |
-| `Dai.reads : ExactTransfer.Reads Dai.code balances` | `balanceOf` answers with the holder's word in the mapping at slot 2. |
-| `Dai.moves : ExactTransfer.Moves Dai.code balances` | A successful `transfer` lowers the caller's word by the amount, raises the recipient's by the amount, and leaves every other part of the world state. |
-
-The part for any token is steps 1 to 5 of the proof for WETH9, with no change.
-
-For DAI, in `dai/ExactTransfer.lean`:
-
-6. `Dai.reads`. The walk of `balanceOf`: the dispatcher, entry 54, which rejects calldata without
-   room for the argument, and entry 29, the getter of the mapping, with its KECCAK256 and SLOAD.
-   Back in entry 54 the word goes to memory at the free memory pointer, 0x80, and RETURN
-   gives 32 bytes from there.
-7. `Dai.entry36` and `Dai.entry37`. DAI's `sub` and `add`, each a tree of its own that is entered
-   by an internal call. They leave the difference, or the sum, modulo 2^256, and change nothing
-   else. Each reverts when the result wraps around. The proof does not use that.
-8. `Dai.entry5`. The tree that writes, for any source, recipient and amount on the stack:
-   KECCAK256, SLOAD, the call of `sub`, KECCAK256, SSTORE for the source, then the same with
-   `add` for the recipient, then LOG3. It leaves `true` on the stack. `transferFrom` goes
-   through the same tree.
-9. `Dai.entry34`. The body of `transferFrom` with the caller as the source: the `require`
-   on the caller's word, the branch on `src != msg.sender` that goes to entry 4 with a zero,
-   and entry 4 that goes to entry 5. The two trees that read and lower the allowance are
-   not entered.
-10. `Dai.entry10`. `transfer` pushes the caller as the source and calls entry 34.
-11. `Dai.moves`. The dispatcher (`Dai.dispatch`), entry 38 up to its call of entry 10, and after
-    the return the instructions that write `true` to memory and RETURN. Then steps 3 and 5.
-
-A successful `transfer` passes eight trees of the certificate:
-
-| Entry | What it does | Storage and hashes |
-| --- | --- | --- |
-| 0 | The dispatcher: rejects ether, calldata size, selector, the comparisons. | |
-| 38 | Rejects calldata without room for two arguments, reads them, calls entry 10. After the return: writes `true` to memory and RETURNs. | |
-| 10 | Pushes the caller as the source, calls entry 34. | |
-| 34 | The body of `transferFrom`. Reverts if the source's balance is below the amount. Jumps to entry 4 if the source is the caller. | KECCAK256, SLOAD |
-| 4 | Jumps to entry 5: the allowance is not looked at. | |
-| 5 | Lowers the source's balance, raises the recipient's, logs Transfer. Calls entries 36 and 37 for the two results. | KECCAK256, SLOAD, KECCAK256, SSTORE, KECCAK256, SLOAD, KECCAK256, SSTORE, LOG3 |
-| 36 | `sub`. Reverts if the difference is above what it was taken from. | |
-| 37 | `add`. Reverts if the sum is below what it was added to. | |
-
-The proof does not use the bound on the calldata length. DAI has no fallback: calldata
-shorter than four bytes ends with REVERT, whatever the size word is.
-
-`dai/ExactTransferAudit.lean` walks everything the theorem depends on: 13,438 constants in
-326 modules, 20 of them in Blanc, 63 in Jaune and 66 in Mathlib.
-`Dai.quiet_transfer` and `Dai.exact_transfer` together reach 13,483.
-
-What the theorem leaves open about DAI:
-
-- `Strict Dai.code`. DAI adds with a check, so a `transfer` into a word without room should
-  revert, and the recipient's balance should be exact in every successful frame. The walk
-  passes that check in entry 37 and drops what it gives. `Strict` for DAI is not proved
-  here.
-- `transferFrom`. It runs entries 34, 4 and 5 too, with the source as an argument, and when
-  the source is not the caller it goes through the tree that reads the allowance. The rule
-  is about `transfer`. Nothing here says what `transferFrom` leaves, and nothing says how
-  an allowance changes.
-- the other ways a balance of DAI changes. By its source, DAI has `mint` for the addresses
-  its `wards` admit, `burn`, and `push`, `pull` and `move`, which are `transferFrom` under
-  other names: in the certificate, entries 11, 12 and 15 refer to entry 34 as entry 10
-  does. `Untouched` says that one frame of `transfer` changes no word but the two. It does
-  not say that a balance stays what it is between two transactions.
-- that a `transfer` of DAI can succeed. As for WETH9, that needs an execution.
-
-## AdaptiveCurveIrm has a certificate and no rule
-
-`irm/irm.hex` holds the runtime code of AdaptiveCurveIrm, the rate model of Morpho's lending
-markets, at `0x870aC11D48B15DB9a138Cf899d20F13F79Ba00BC` on Ethereum mainnet: 2,717 bytes
-with SHA-256 `bf55155ac66f5485cbebe3a3739b3928aef70955256a22fed95802541e72d7ea`.
-
-The older Blanc could not lift these bytes. The instruction at `0x0636` is SAR, `0x1d`, the shift
-that keeps the sign. It is the last shift of `wExp`, on the path for a negative argument, and
-Blanc's checker had no case for it. Blanc now has the case. Its lifter, unchanged, reports 50
-entries, 1,825 nodes, 1 loop and no external call, and Lean's kernel accepts the certificate
-(`irm/Check.lean`). `irm/Lifted.lean` has the same three facts as for the other contracts.
-
-No rule is proved for this contract, and none is stated here that would be about a rate model.
-`export.py` writes a library with its certificate all the same, to see that it fits on the general library:
-see [How it is cut](#how-it-is-cut).
-
-## The certificate for the account
-
-The account is a single-signer account written by hand in EVM instructions, not compiled. It
-is `SOLE_CODE` in `examples/recovery/account.py`, where each group of instructions has its
-comment. `account/account.hex` holds its runtime: 117 bytes with SHA-256
-`21f1259e0255fe972db477894d213bb7ef2ad4912c0c971f5a9b95893746c9bc`. To check, join `PREFIX`,
-`SINGLE` and `SUFFIX` of that file and hash them.
-
-As far as we know, the account is not deployed on a public network. The tests of
-`examples/recovery` and of `experiments/evm-lift` deploy it on a local chain.
-
-What the bytes do, read as instructions:
-
-| At | What happens |
-| --- | --- |
-| `0x00` | Calldata of 160 bytes goes on at `0x12`. Empty calldata ends with STOP at `0x10`. Any other length ends with REVERT at `0x0c`. Every later test that fails ends there too. |
-| `0x12` | Writes to memory from byte 10: `0x19`, `0x00`, the address of the account, the chain id, the word of storage slot 2, and the first 64 bytes of the calldata. Hashes these 150 bytes with KECCAK256 and writes the hash at byte 0. Copies the calldata bytes 64 to 159 behind the hash. |
-| `0x39` | STATICCALL to address 1 with the gas that is left, the 128 bytes from byte 0 as input and 32 bytes of output at byte 160. Reverts if the call fails. |
-| `0x48` | Reads the word at byte 160. Reverts if it is zero. |
-| `0x50` | Compares the word with storage slot 0. Reverts if they differ. |
-| `0x57` | Adds one to the word of slot 2 and stores the sum. Reverts if the sum is zero. |
-| `0x65` | CALL with the gas that is left to the address in the first calldata word, with the second calldata word as value and no calldata. Reverts if the call fails. Then STOP at `0x74`. |
-
-`build.py --lift` runs the lifter with the command shown for WETH9, with `account` in place
-of `weth9`, `Account` in place of `Weth9`, and this hash. The lifter reports 1 entry, 108
-nodes, no loop and 2 external calls: the STATICCALL and the CALL. The entry has ten trees, one
-for each stretch of the code between two jumps. `experiments/evm-lift` makes its certificate
-with the same lifter when it is built. A copy from such a build held the same ten trees.
-
-`account/Lifted.lean` states `Account.cert_check`, `Account.lifted` and
-`Account.lifted_prefix`, the same three facts as for WETH9. All three depend on `propext`,
-`Classical.choice` and `Quot.sound` and on nothing else. `account/Audit.lean` walks everything they
-depend on: 10,129 constants in 257 modules, 7 of them in Blanc, 58 in Jaune and 57 in Mathlib.
-
-## signer-only-payment
-
-"Every successful call with calldata carries a signature by the signer in storage slot 0 over
-this account, this chain, the nonce, a recipient and an amount, and ends in the world that a
-message with that amount to that recipient has left."
-
-A wallet holds a key and is given an address that is said to be the user's account. Before it
-shows the account as the user's own, it asks: is my key the one that this account obeys? Does
-every call with calldata that the account accepts carry a signature by my key over this
-account, this chain, the nonce, the recipient and the amount?
+### signer-only-payment
 
 ```lean
 def SignerOnlyPayment (code : ByteArray) (primary expected : Nat) : Prop :=
@@ -1528,397 +174,89 @@ def SignerOnlyPayment (code : ByteArray) (primary expected : Nat) : Prop :=
     (signer start).toNat = primary → Direct start →
     if start.context.calldata.length = 0 then post.state = start.state.state
     else Authorized start post
-
-def Authorized (start : Frame.Running) (post : Frame.State) : Prop :=
-  start.context.calldata.length = 160 ∧ signer start ≠ 0 ∧
-    recovered (request start) = (signer start).toBytes ∧ Sent start post
-
-def Sent (start : Frame.Running) (post : Frame.State) : Prop :=
-  ∃ (parent : Frame.State) (gas : Nat) (codeAddress : Address) (code : ByteArray)
-      (noPrecompiles : Bool) (output : Bytes) (gasLeft : Nat) (meter : StateGasMeter)
-      (world : World) (substate : Substate) (trail : Trail),
-    (parent.storageValue start.context.recipient 2).toNat = (nonce start).toNat + 1 ∧
-    Processed
-      ⟨callMessage start.context gas (word start.context.calldata 32) start.context.recipient
-        (word start.context.calldata 0).toAddress codeAddress true false [] code noPrecompiles,
-        parent⟩
-      (.ok (.success output gasLeft meter world substate trail)) ∧
-    post.state = world.state
-
-def Processed (frame : Frame) (result : Except Fault Frame.Result) : Prop :=
-  match enter frame with
-  | .done answer => result = answer
-  | .run running =>
-    ∃ raw, Nonempty (Frame.Run running (.exit raw)) ∧ result = raw >>= settle frame
-
-def signer (start : Frame.Running) : U256 := start.state.storageValue start.context.recipient 0
-def nonce (start : Frame.Running) : U256 := start.state.storageValue start.context.recipient 2
-def word (data : Bytes) (i : Nat) : U256 := Bytes.toU256 (data.sliceD i 32 0)
-def message (start : Frame.Running) : Bytes :=
-  [0x19, 0x00] ++ start.context.recipient.toBytes ++
-    start.context.block.chainId.toU256.toBytes ++ (nonce start).toBytes ++
-    (word start.context.calldata 0).toBytes ++ (word start.context.calldata 32).toBytes
-def request (start : Frame.Running) : Bytes :=
-  (message start).keccak.toBytes ++ start.context.calldata.sliceD 64 96 0
-def recovered (input : Bytes) : Bytes :=
-  match Precompile.ecrecover { calldata := input, gasLeft := Gas.ecrecover, fork := .prague } with
-  | .ok _ output => output
-  | .error _ _ => []
-def Direct (start : Frame.Running) : Prop := getDelegatedCodeAddress (start.state.code 1) = none
-def Covered (fork : Fork) : Prop :=
-  fork = .prague ∨ fork = .osaka ∨ fork = .bpo1 ∨ fork = .bpo2
 ```
 
-The rule says three things. The signer is not zero. Storage slot 0 of the account holds it.
-And the third part, about the code: take any frame that the machine starts to run for a message,
-with `code` as its code, for an account whose slot 0 holds that word when the frame starts, in a
-world where address 1 holds no delegation. Take any execution of that frame that ends without an
-error. If the calldata is empty, the accounts of the world are at the end what they were when
-the frame started. If the calldata is not empty, the call is `Authorized`. Caller, value, gas,
-depth, the static flag, the block and the rest of the world state are arbitrary. "Successful"
-is what it is for `manager-only-entry` above.
+`primary` is what storage slot 0 of the account holds when the check is made, and `expected` is the signer that the user names with `--input signer=ADDRESS`. A successful call with empty calldata changes no account. One with calldata is `Authorized`: the calldata has 160 bytes (recipient, amount, `v`, `r`, `s`), and ECRECOVER gives the word of slot 0 for a signature over `0x19 0x00`, the account, the chain id, the nonce in slot 2, the recipient and the amount.
 
-Empty calldata is a deposit. The ether of a message has moved before the frame starts, so
-"the accounts are what they were" means that the account keeps what it was sent and nothing
-else happens.
+The proof answers for all values: PASS if slot 0 holds the signer and it is not zero, and FAIL otherwise. A FAIL says nothing about the bytes.
 
-`Authorized` has four parts.
+- **What a payment does is said only in part.** `Sent` says that the accounts at the end are those that a successful message of this amount to this recipient leaves, from *some* state in which slot 2 holds the next nonce. It does not say that the account was in that state, or that nothing else has changed before.
+- `Direct` is a hypothesis about the world: address 1 holds no EIP-7702 delegation, which would run other code in place of ECRECOVER. The checker does not look at address 1.
+- The rule does not say that slot 0 keeps its word after the check, or that a payment can be made at all.
+- The layout is part of the rule. An account that keeps its signer elsewhere, or signs typed data, needs a rule of its own.
 
-1. The calldata has exactly 160 bytes: five words, the recipient, the amount, and `v`, `r`
-   and `s` of a signature.
-2. The signer is not zero. The signer is the word in slot 0 of the account when the frame
-   starts.
-3. ECRECOVER, given the request, answers with exactly the 32 bytes of the signer's word.
-4. `Sent`: the world at the end is the world that the payment message left.
+## How the proofs work
 
-`message` is the 150 bytes that are signed: `0x19`, `0x00`, the 20 bytes of the account, the
-chain id as a word, the nonce, the recipient word and the amount word. That is the form of
-EIP-191 with version byte 0 and the account as the validator. The nonce is the word in slot 2
-of the account when the frame starts. The whole recipient word is signed, also the twelve
-bytes above the address. `message_length` in the sanity file proves the 150.
+Every proof goes the same way.
 
-`request` is the 128 bytes that go to ECRECOVER: the Keccak-256 of the message, then the
-calldata bytes 64 to 159, which hold `v`, `r` and `s`.
+1. **Lift.** Blanc's lifter reads the bytes and writes a program of trees, one for each part of the code that is jumped to. Nobody has to trust it. `Cert.check code cert = true` says that the trees describe the bytes, and the kernel computes that in `Check.lean` in one step. `kit/CheckNat.lean` has the form of this check that is fast in the kernel, and a proof that it accepts nothing that Blanc's own check refuses.
+2. **From an execution to a walk.** `lifted_prefix` in `Lifted.lean` says that every execution of the bytes, whatever its outcome, is a walk through these trees. The theorem behind it is Blanc's `lift_prefix_spine`.
+3. **Carry a property along the walk**, from one instruction to the next, with Blanc's lemma for each instruction. The rest is particular to the rule.
 
-`recovered input` is what the model's precompiled contract at address 1 answers for `input`
-when its charge of 3,000 gas is paid: the recovered address as a word of 32 bytes, or no
-bytes. It answers no bytes when `v` is neither 27 nor 28, when `r` or `s` is zero or not
-below the order of the curve, and when no key fits. The model's `Precompile.ecrecover` takes the
-input, the gas it may spend and the fork, and it does not read the fork: on any fork, with
-enough gas, it answers `recovered` (`Calls.recovered_of_run`).
+| Part of `kit/` | What it gives |
+| --- | --- |
+| `Selector`, `Route` | The word that a solc dispatcher compares is the first four bytes of the calldata, for both ways to compute it. The kernel follows the comparisons to the tree for a selector. |
+| `Region`, `Certificate`, `OwnChain` | A set of trees that refer only to each other and have no call instruction starts no message. The kernel computes that from the certificate. |
+| `Ends`, `Walk`, `Steps` | "If the frame ends successfully, then P", carried backwards over every instruction, and a tactic that walks many of them. Trees that can only revert are done at once. |
+| `Scratch`, `Stored`, `Paid` | The hash of a mapping key as solc computes it in memory, what an SSTORE leaves, and `Paid` and `Untouched` from two writes. |
+| `Calls`, `Signed` | What a CALL with value and a STATICCALL to ECRECOVER leave, and the test for the values of `signer-only-payment`. |
 
-`Sent` is the part about the payment. There is a machine state `parent` in which slot 2 of
-the account holds the nonce plus one, as a number. From `parent` the machine processed a message
-from the account to the address in the first calldata word, with the second calldata word as
-value, with no calldata, and with the value to be moved. The result is a success. And the world
-state at the end of the frame is the world state that this message left. The address is the low
-160 bits of the first calldata word. `Processed` moves the value from the caller to the target,
-which fails when the caller's balance is too small. Then a precompiled contract answers, or the
-code of the message runs. The model has a name for the first step (`enter`) and for the last
-(`settle`), and the rule joins them.
-[What Sent leaves unsaid](#what-sent-leaves-unsaid) is a section of its own below.
+- **quiet-transfer** needs no walk through the body of a transfer. The dispatcher sends the two selectors to trees that lie in a set without a call instruction. The only call of WETH9 is in `withdraw`, and the only one of DAI is in `permit`.
+- **exact-transfer** walks `balanceOf` to its RETURN and `transfer` through every tree on its way. `transfer` runs the body of `transferFrom` with the caller as the source, so the trees for the allowance are not entered. The mapping is at slot 3 in WETH9 and at slot 2 in DAI. DAI reverts when a sum wraps around. The proof passes that check and does not use it.
+- **manager-only-entry** has P = "the caller is the manager". Eight callbacks end in trees that never succeed. For `beforeInitialize` and `beforeSwap` the walk goes to the comparison of the caller with a constant in the code.
+- **signer-only-payment** walks all 108 instructions of the account. The bytes in memory that are hashed are the rule's `message`, and those that go to address 1 are its `request`.
 
-The rule covers a frame at any depth: the first frame of a transaction, and a call from a
-contract that submits the payment for the signer. It covers a DELEGATECALL into
-the code, with the storage and the balance of the account that made it.
+## Write another one
 
-### The two inputs
+**The same rule for another contract.** Put the bytes into `NAME/NAME.hex`, add a line to `CONTRACTS` in `lift.py`, and run it:
 
-`primary` is the word that storage slot 0 of the checked account holds, as a number. Its
-source for the checker is `storage:0`. `expected` is the wallet's signer as a number. Its
-source is `wallet:signer`.
-
-The first two parts of the rule compare the inputs. The third part names `primary` only: it
-speaks about the frames of an account that holds that word in slot 0.
-
-A proof for an account gives the checker an evaluator and both directions:
-
-```lean
-def SignerOnlyPayment.evaluate (primary expected : Nat) : Bool :=
-  decide (expected ≠ 0 ∧ primary = expected)
+```sh
+python3 lift.py --write    # NAME/Code.lean, Cert.lean and Check.lean
+python3 lift.py            # the same again, to compare all of them
 ```
 
-So PASS means: the rule holds for this code and for the word that slot 0 holds now. FAIL
-means: slot 0 does not hold the wallet's signer, or the signer is zero. The rule fails for
-such inputs whatever the code is (`not_rule_of_refused`), so a FAIL says nothing about the
-bytes. The word in slot 0 is read when the check is made. The rule does not say that it
-stays.
+Some contracts need an option of the lifter, such as `--fold` for USDT, which goes next to the hash. Then copy `Lifted.lean` from another contract, change the names in it, and write the proof next to it. What a proof needs beside `kit/`:
 
-The evaluator knows numbers, and two kinds of numbers are no signer:
+- For a token and `quiet-transfer`: the walk through its dispatcher to the comparisons, as in `Weth9.dispatch`, and the entries for the two selectors. If the trees behind them have a call instruction, this way ends there.
+- For a token and `exact-transfer`: also the walk through `balanceOf`, as in `Dai.reads`, and one lemma for each tree of `transfer`, as in `Dai.entry5`. `kit/Scratch.lean` knows two ways to put a key and a slot into memory. Another compiler can need a third.
+- For a hook: the walk to the comparison of the caller for each callback that can succeed, as in `beforeSwap_wrapper`.
+- For an account with this layout: the walk of its own code, as in `Account.good`.
 
-- A number of 2^160 or more is no address, and ECRECOVER answers with an address or with
-  nothing. When the rule holds for such a signer, no call with calldata succeeds.
-- No storage word is 2^256 or more. For such a number as both inputs the third part speaks
-  about no frame, and the rule holds for any code. A checker reads `primary`
-  from storage and never asks that.
+Then add the contract to `ethotype.toml`:
 
-What writing this rule for the checker showed about the tool, on the older model:
-
-- **The proof needs `smartUnfolding false`.** This is the first rule here whose term has a
-  `match`: its own in `recovered`, and Jaune's in `Xlot.Filled` and in `RunFrame`, which
-  `ProcessMessage` is. A table writes a `match` out as the `casesOn` or `rec` of its type.
-  When the elaborator compares a theorem about the rule with the term of the table, it does
-  not unfold the rule's matches to that form, and it reports a type mismatch. With
-  `set_option smartUnfolding false` beside `maxRecDepth 100000` the comparison passes. In a
-  scratch folder, with the table as `Target.property` and the bytes as `Target.runtime`, this
-  compiled and depends on the three axioms:
-
-  ```lean
-  theorem certificate (primary expected : Nat) :
-      Target.property Target.runtime primary expected ↔ evaluate primary expected = true :=
-    Account.signer_only_payment primary expected
-  ```
-
-  The kernel has no smart unfolding, so this is about the elaborator's comparison and not
-  about the theorem.
-- **A table cannot hold a projection with an index above 8**, unless the projection function is
-  among the definitions of the published model. A first form of the rule had two such
-  projections of a structure of the older model, and the checker refused the table: "invalid
-  predicate table". The present form of the rule has not been written as a table.
-- **The evaluator knows only `=` and `≠` between inputs and zero**, joined by `∧` and `∨`. A
-  bound such as `expected < 2 ^ 160` cannot be in it. So it cannot be in the rule either, if
-  the rule is to hold for exactly the inputs that the evaluator accepts. That is why the rule
-  admits the two kinds of numbers above.
-
-### The hypotheses
-
-- `start.context.code = code`. The rule is about the bytes that run.
-- `Covered start.context.block.fork`: Prague, Osaka, BPO1 or BPO2. The proof uses that these four
-  forks have no state gas, which Amsterdam brings. The rule says nothing about forks before Prague
-  or about Amsterdam.
-- `start.context.calldata.length < 2 ^ 256`. All calldata is shorter. The model's CALLDATASIZE
-  wraps at 2^256. Without the bound, calldata of 2^256 bytes would be read as empty by the account
-  and end with STOP, and the rule asks 160 bytes and a signature of every calldata that is not
-  empty. The proof uses the bound.
-- `(signer start).toNat = primary`. The frames the rule speaks about are those of an account
-  whose slot 0 holds the first input.
-- `Direct start`: when the frame starts, the account at address 1 holds no delegation of
-  EIP-7702. With such a delegation the machine runs the code that address 1 delegates to in
-  place of ECRECOVER, and that code can answer with any address. Setting one takes a
-  signature by a key whose address is 1. This is a hypothesis about the world and not about
-  the bytes. The checker does not look at address 1. A wallet that wants it checked has to
-  read the code of address 1 itself.
-
-### What Sent leaves unsaid
-
-`Sent` says less than a reader may expect about `parent`, and about the code and the gas of the
-message.
-
-**The state at the hand-over.** `parent` is the machine state from whose world the payment
-message is processed. The rule says one thing about it: slot 2 of the account holds the nonce
-plus one. It does not say how `parent` comes from the start of the frame. It does not even
-say that the frame was ever in that state.
-
-So the rule does not say that the balances, the code and the other storage words are at the
-hand-over what they were when the frame started. Nothing in the rule excludes an account that
-pays a third address before the signed hand-over, or that writes slot 0 before it. Such an
-account still needs the signature for every call with calldata that succeeds. What the rule
-lacks is "and nothing else has happened before the payment".
-
-**The code of the message.** The rule names the caller, the target, the value and the
-calldata of the message. Its code, the address the code was taken from, its gas and whether
-precompiled contracts were switched off for it are "some". In the model a CALL runs the code
-of the target, or the code that the target delegates to. The rule does not say that this is
-the code that ran.
-
-Read as a statement about the start and the end of a frame, `Sent` therefore says: the world
-at the end is a world that the machine reaches by processing a message of that value to that
-address, with some code, from some world in which the nonce is raised. That is less than "the
-account sent the payment and did nothing else". How much less, for which end states, was not
-worked out.
-
-`Tied` in `unported/rules/SignerOnlyPaymentCandidates.lean`, written for the older model, closes the
-first of the two. It adds that every account has in `parent` the nonce, the balance and the code it
-had when the frame started, and every storage word but slot 2 of the account is what it was.
-With it, the world at the end of a successful call is the world at the start with the nonce
-raised and one message processed. `Tied` implies the rule. It is not proved for the account.
-
-It has come closer. On the older model a proof of `Tied` lacked a fact about the STATICCALL to
-address 1: that it leaves every account as it was. `Calls.asked` now says that the call leaves the
-whole world as it was. In the proof below, the world of `parent` is the world after the one SSTORE,
-and that is `Stored`: slot 2 written and nothing else changed. The proof of `pays` has both in
-hand where it gives `Sent`, and drops them because the rule does not ask for them. So a proof of
-`Tied` would be the same walk with one line more at the end. This was seen while the proof was
-written. It has not been tried.
-
-`Calls.called` also names the code of the message as "some". To say that it is the code of the
-target, or of the address the target delegates to, that lemma would have to keep what the model's
-definition of CALL says about it. `Tied` leaves this open, as the rule does.
-
-A rule that closes the gap is another statement with another table. It would be a rule of
-its own beside this one.
-
-### The choices in the statement
-
-The names of other statements in this section are those of
-`unported/rules/SignerOnlyPaymentCandidates.lean`, which is for the older model.
-
-**A message, not any frame.** The rule came from a statement in `experiments/evm-lift`. That one
-speaks about any fixed part and any machine state with an empty stack and no memory. Return
-data, logs, the refund counter, the recorded error and the gas may hold anything there, and no
-message starts a frame so. The rule speaks about the frame that the machine starts for a
-message, as the other three rules do. `FromFrame` is that statement in the rule's own names. It
-implies the rule.
-
-**Two inputs.** The part about the code is `Guarded code primary`, and `Bare code` is
-`Guarded` for every word. `Bare` has no input, and it is what a proof for an account shows
-(`Account.good`). A wallet that asked `Bare` would have to read slot 0 and compare it with
-its signer itself, and a PASS would say nothing about the state of the account. With the two
-inputs the comparison is part of the rule, and the checker makes it from the storage it has
-authenticated. For code that satisfies `Bare`, the rule holds for exactly the inputs that the
-evaluator accepts.
-
-**Which word is compared.** The rule compares the answer of ECRECOVER with the word in slot
-0, and its second part equates that word with the wallet's signer. `Named` compares the
-answer with `expected`. The two say the same (`named_iff`).
-
-**The answer as 32 bytes.** The rule asks that ECRECOVER answers with exactly the 32 bytes of
-the signer's word. The account compares words: it reads 32 bytes of memory where the answer
-was written. For a bad signature ECRECOVER answers no bytes, the memory there is still zero,
-and the account turns zero away. So the rule also says that the signer is not zero, and it
-fails for the input zero instead of holding for an account that nobody can use.
-
-**The layout is in the rule.** The signer in slot 0, the nonce in slot 2, the 150 bytes of
-the message, 160 bytes of calldata, one CALL without calldata. An account that keeps its
-signer elsewhere, signs typed data of EIP-712 or takes a batch of calls is not what the rule
-describes and needs a rule of its own.
-
-**Address 1.** `Unconditional` is the rule without `Direct`. It is stronger
-(`rule_of_unconditional`). An account that asks address 1 who signed is not expected to
-satisfy it. That is not proved.
-
-**Every outcome or the successful ones.** `Rejects` says that a call with calldata that is
-not 160 bytes with a signature of the signer ends with an error. It follows from the rule
-(`rejects_of_rule`) and says less: nothing about what a signed call pays, and nothing about
-empty calldata.
-
-What the rule does not say:
-
-- that a payment can be made. A contract that reverts every call satisfies the rule for
-  exactly the same inputs as the account (`shut_iff`);
-- what the world is at the hand-over, beyond the nonce, and which code runs for the message.
-  See above;
-- what the recipient does. The world at the end of the frame is the world the message left,
-  with everything its code did. A recipient with code can call the account again. That call
-  is a frame of its own, and the rule holds of it;
-- how much gas the message gets;
-- that the recipient's balance is higher by the amount at the end, or the account's lower.
-  The rule says that a message with that value was processed without an error, from a state
-  it does not tie to the start;
-- that slot 0 keeps its word, or that the nonce is never lowered;
-- anything about a world where address 1 holds a delegation;
-- anything about forks before Prague or about Amsterdam;
-- anything about calldata of 2^256 bytes or more. No such calldata exists.
-
-The candidates, in `unported/rules/SignerOnlyPaymentCandidates.lean`. The relations were proved on
-the older model and not again:
-
-| Statement | Relation to the rule | Difference |
-| --- | --- | --- |
-| `FromFrame` | implies it (`rule_of_frame`) | Starts from any state with an empty stack and no memory. |
-| `Guarded` | the rule is the comparison of the inputs and `Guarded` (`rule_iff_guarded`) | The part about the code, for one word in slot 0. |
-| `Bare` | gives the rule for exactly the inputs the evaluator accepts (`iff_of_bare`) | No input: `Guarded` for every word. |
-| `Named` | equivalent (`named_iff`) | Compares the answer of ECRECOVER with the wallet's signer. |
-| `Rejects` | follows from it (`rejects_of_rule`) | Only that calls without the signature end with an error. |
-| `Unconditional` | implies it (`rule_of_unconditional`) | Without the hypothesis about address 1. |
-| `Tied` | implies it (`rule_of_tied`) | The state at the hand-over is the start of the frame with the nonce raised. Not proved for any account. |
-
-The checks, in `rules/SignerOnlyPaymentSanity.lean`:
-
-- `message_length`, `request_length`: the signed message has 150 bytes and the request 128.
-- `evaluate_same`, `evaluate_other`, `evaluate_zero`: the evaluator accepts 7 and 7, and
-  refuses 7 and 8, and 0 and 0.
-- `not_rule_of_refused`: for inputs that the evaluator refuses, the rule fails for any code.
-- `entry_exists`: for any code, any word in slot 0 and any calldata there is a frame that
-  meets every hypothesis, and it has an execution.
-- `open_not_rule`: the rule fails for the contract `00`, a lone STOP, for every pair of
-  inputs with a signer below 2^256. A call with one byte of calldata succeeds.
-- `shut_iff`: for the contract `fd`, a lone REVERT, the rule holds for exactly the inputs
-  that the evaluator accepts, because no call succeeds.
-
-No theorem in the sanity file shows a successful payment. That takes a signature, and the
-kernel would have to recover an address from it.
-
-## The account satisfies signer-only-payment
-
-```lean
-theorem Account.signer_only_payment (primary expected : Nat) :
-    SignerOnlyPayment Account.code primary expected ↔
-      SignerOnlyPayment.evaluate primary expected = true
+```toml
+[contracts.name]
+code = "name/name.hex"
+proofs = ["name/QuietTransfer.lean"]
 ```
 
-`'Account.signer_only_payment' depends on axioms: [propext, Classical.choice, Quot.sound]`
+and `NAME.+` to the `globs` in `lakefile.toml`. `ethotype build` compiles and checks what is new. The CIDs of the model, of the library and of the other proofs stay as they are, as long as you change no file of `kit/`.
 
-For these 117 bytes the rule holds exactly when storage slot 0 holds the wallet's signer and
-the signer is not zero.
+**Another rule.** Import `Jaune.FrameRun.Views` and state it as `def NAME (code : ByteArray) : Prop`, with a `Nat` for each [input](../../docs/authoring.md#add-deployment-or-wallet-inputs). Add it to `[properties]`. `ethotype build` shows it as a wallet reads it and says what the model lacks. A rule that uses `2 ^ 256` or another notation can mean one thing in the project and another one for a wallet, which has no Mathlib. `build` compares the two and refuses the rule if they differ. Also write the sanity file. `kit/Start.lean` has the frames for it.
 
-On the older model this proof was a copy of the one in `experiments/evm-lift`, for another
-statement, with a step from that statement to the rule. It is now a proof of the rule itself, and
-nothing is taken from `experiments/evm-lift`. Like the proofs for WETHHook and the tokens it
-carries `Ends P` along one walk. `P` is `Account.Good`, what the rule asks at the end of a frame.
+## The blocks
 
-For any account, in `kit/Calls.lean`, from the model's definition of the two instructions:
+**Not published yet.** These CIDs come from the files here, and `tests/full-model` compares the first one. They change with every change of a rule, the model or the format until a release fixes them.
 
-1. `Calls.asked`. A STATICCALL to address 1 that finds no delegation there leaves the flag 0, or
-   the flag 1 with the answer of ECRECOVER in memory, and the world as it was.
-2. `Calls.called`. A CALL leaves the flag 0, or the flag 1, and then the machine has `Processed`
-   the message that the stack describes, with success, and the calling frame goes on in the world
-   that the message left.
-3. `Calls.recovered_of_run` and `Calls.recovered_length`. What ECRECOVER answers is the rule's
-   `recovered`, and that is 32 bytes or none.
+| What | CID | Text | Compressed | Steps of the kernel |
+| --- | --- | --- | --- | --- |
+| Catalog | `bafkreick24nishgqd3xviexruf7hfi6hiu4u5pb2g6men77xdoftnu2dta` | | | |
+| Index of the proofs | `bafyreidf36ywzyzrbcrlrxjvqq5cxf5v3pzva6xbhifllgemtvxvokocfa` | | | |
+| Rule `quiet-transfer` | `bafyreiep2fzcoz7hr2ljh4kb6kqmuiv4xifvnywt6di6qdihiq6svfvcca` | 2,459 bytes | | |
+| Rule `exact-transfer` | `bafyreid3i7mbv4mq6qp6jdb4ypfswc5ve4w4ssqfbp6bbztng332htkghy` | 5,488 bytes | | |
+| Rule `manager-only-entry` | `bafyreicydwcoieddc65xd53gels4eqdrmoumpdy7owdehl473j2zdhephu` | 4,076 bytes | | |
+| Rule `signer-only-payment` | `bafyreifcgdxacndgz6pujwrsrlreggumjwyfeqy3mkwn2j5bceysoo7pxe` | 6,227 bytes | | |
+| Model | `bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq` | 9.0 MB in 9 blocks | 1.3 MB | 2,095,040 |
+| Library for all contracts | `bafyreifgh3brwryqyohhw5huu7trgouafzitsgatm2p6gnvbdmoiv5un2m` | 58.4 MB in 14 blocks | 8.9 MB | 19,113,280 |
+| Library for WETH9 | `bafyreiclbl4pcgryoj4uhjfhilgjdrtwisfej3qyofcopb4kujmztljwxm` | 1.7 MB in 2 blocks | 278 KB | 817,600 |
+| Library for DAI | `bafyreiggtvlodgoyvckllhffb6skeygpo4duvw7xfyi3ufc6fx6cuphc24` | 2.6 MB in 3 blocks | 411 KB | 1,525,376 |
+| Library for WETHHook | `bafyreidxxcelghgkmbu5nzucw2vgbt3vjisxln2an25gidjca72fe5566e` | 1.3 MB in 2 blocks | 216 KB | 1,363,840 |
+| Library for the account | `bafyreiff4npmucolay7i7klkxrtge27bz2iyipuhe5l6fgmlxrx4ebymri` | 0.9 MB in 1 block | 147 KB | 308,832 |
 
-For the account:
+With six proofs of 171 to 526 bytes that makes 53 blocks and 11.4 MB. The first check takes a wallet about 50 seconds and 1.1 GB of memory, because the kernel goes through the model and the libraries once. After that a check takes about 4 seconds.
 
-4. `Account.signed` and `Account.asked`, in `account/Message.lean`. The 150 bytes of memory that
-   are hashed are the rule's `message`, and the 128 bytes that go to address 1 are its `request`.
-5. `Account.answered`. The word that the account reads at byte 160 after the call is zero, or it is
-   the answer as a word, and its 32 bytes are the answer.
-6. `Account.keeps`, in `account/SignerOnlyPayment.lean`. Calldata that is not 160 bytes long is
-   empty, or the frame reverts. On empty calldata it stops in the world it started in.
-7. `Account.pays`. The walk for calldata of 160 bytes, through all 108 nodes but those of step 6:
-   the message, ECRECOVER, the comparison with zero and with slot 0, the new nonce, the CALL, the
-   STOP. Five times the account goes on only if a word is not zero (`checked`).
-   `raised`: the sum that is stored in slot 2 is the nonce plus one as a number, because the walk
-   goes on only if it is not zero.
-8. `Account.good`. Every frame of the account that ends without an error is as the rule wants,
-   whatever word slot 0 holds. `signer_only_payment` joins this with the comparison of the inputs.
+The library for all contracts has what a proof about the next contract needs too: `kit/` and Blanc's lemmas for single instructions. So a proof for a further contract adds one library of a few hundred kilobytes and one small table. The certificate of a contract costs the kernel 140 to 240 steps for each byte.
 
-What is not proved here:
+## What is published
 
-- that `Authorized` can be satisfied: that some call with calldata succeeds. The experiment
-  has a theorem for it on the older model, in `Proofs/Withdrawal/Liveness.lean`. It takes a
-  signature that recovers the signer as a hypothesis, and it is not copied. So the theorem alone
-  does not show that the PASS is not empty;
-- `Tied` for the account, or any other statement that ties the hand-over to the start of the
-  frame. See above;
-- that the account fails `Unconditional`.
-
-The tests of `examples/recovery` and `experiments/evm-lift` make payments from this account
-on a local chain. That is outside the kernel, and nothing here rests on it.
-
-`account/Audit.lean` walks everything the theorem depends on: 11,748 constants in 296
-modules, 15 of them in Blanc, 60 in Jaune and 61 in Mathlib. The statement of the
-rule alone reaches 7,600 constants in 197 modules, none of them in Blanc.
-
-### Another account
-
-The rule fixes the layout of the account. An account with this layout and other bytes, for
-instance from a compiler, reuses the rule, `kit/`, `build.py` and the audit as
-they are. It needs:
-
-- its bytes, and a certificate that the kernel accepts: one more entry in `LIFTS` in
-  `build.py`;
-- the walk of its own code, as in `Account.good`. The steps are the same: the tests of the
-  calldata size; that the bytes it hashes are `message` and the bytes it gives to address 1 are
-  `request`; that the word it reads back is ECRECOVER's answer; the comparison with slot
-  0; the write of the nonce; and the CALL. `kit/Calls.lean` has the two calls.
-
-Code from a compiler has a dispatcher and decodes its arguments before any of this, and it
-keeps its memory in another place. The lemmas of `account/Message.lean` are about the memory
-of these bytes.
-
-The account with two signers, `SHARED_CODE` in `examples/recovery/account.py`, is not lifted
-here. It is not expected to satisfy the rule for any input: the rule speaks about every state
-in which slot 0 holds the signer, also about those in which slot 1 holds another signer, whose
-signature that account accepts. A rule for it needs the word of slot 1 as an input. Nothing
-about it is proved here.
+The catalog `bafkreic6wbnjd4s6sqeu7u3k32oh24s6yv2kmnd626ilpxm6hdfhs36gym` has the four rules and six proofs of an older model, in formats that no release reads and that this version does not read either. [`published.json`](published.json) lists its CIDs, and [`catalog.toml`](catalog.toml) is its source. Its files, and how to check it, are in this folder at commit `ef762d3`. `ethotype publish` sends the blocks above and will replace it.

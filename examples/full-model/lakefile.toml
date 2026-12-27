@@ -1,4 +1,6 @@
 name = "evm-rules"
+# lake build compiles every file here, also those that no block needs.
+defaultTargets = ["Rules"]
 # Mathlib has the new module system of Lean, and these files do not. Lake warns about that without this line.
 allowNonModules = true
 

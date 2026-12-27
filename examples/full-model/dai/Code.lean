@@ -1,4 +1,4 @@
-/-! GENERATED from the hex file beside it by examples/full-model/build.py --lift. Do not edit. -/
+/-! GENERATED from the hex file beside it by examples/full-model/lift.py. Do not edit. -/
 
 namespace Dai
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -IB
 """The proofs of examples/full-model, from the Lean files to what a wallet answers.
 
-  tests/full-model              build the project, then check
+  tests/full-model              build the project and the files that say something about its rules, then check
   tests/full-model --built      check what an earlier build has left in the project
   tests/full-model ... FOLDER   the same with a copy of the project
 
@@ -36,7 +36,7 @@ ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/
 PROOFS = {("account", "signer-only-payment"): "IFF", ("dai", "exact-transfer"): "PASS", ("dai", "quiet-transfer"): "PASS",
           ("weth9", "exact-transfer"): "PASS", ("weth9", "quiet-transfer"): "PASS", ("wethhook", "manager-only-entry"): "IF"}
 # Whoever changes a definition, a rule or the exporter gets other ones, and writes them here if that is meant.
-CATALOG = "bafkreice2wounvxgsl6ojcyoasooyeodbaglgx3wu3gbr7kvcmsjzctuja"
+CATALOG = "bafkreick24nishgqd3xviexruf7hfi6hiu4u5pb2g6men77xdoftnu2dta"
 MANAGER, OTHER = "0x000000000004444c5dc75cB358380D2e3dE08A90", "0x498581fF718922c3f8e6A244956aF099B2652b2b"
 SIGNER, THIEF = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8", "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"
 ACCOUNT, CHANGED = "0x00000000000000000000000000000000000acc01", "0x00000000000000000000000000000000000acc02"
@@ -110,6 +110,20 @@ def build(project):
     print(f"built in {time.monotonic() - started:.0f} s", flush=True)
 
 
+def compile_all(project):
+    """The files that no block needs: that each rule says something, and what the theorems rest on. Lake prints what
+    Lean has said about them, also for those that are built already."""
+    started = time.monotonic()
+    lake = Path(os.environ.get("ELAN_HOME", Path.home() / ".elan")) / "bin/lake"
+    done = subprocess.run([lake, "build"], cwd=project, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert done.returncode == 0, done.stdout[-4000:]
+    assert "declaration uses" not in done.stdout, done.stdout[-4000:]
+    said = re.findall(r"depends on axioms:\s*\[([^\]]*)\]", done.stdout)
+    others = {name.strip() for names in said for name in names.split(",")} - {"propext", "Classical.choice", "Quot.sound"}
+    assert said and not others, others
+    print(f"every file compiled in {time.monotonic() - started:.0f} s, {len(said)} theorems with the three axioms", flush=True)
+
+
 def changed(code):
     return code[:-1] + bytes([code[-1] ^ 1])
 
@@ -141,10 +155,11 @@ def other_library(blocks, folder, proof):
 def main(work, project, built):
     if not built:
         build(project)
+        compile_all(project)
     note = json.loads((project / ".ethotype/build.json").read_text())
     proofs = {(proof["contract"], proof["rule"]): proof for proof in note["proofs"]}
     assert {key: proof["claim"] for key, proof in proofs.items()} == PROOFS, proofs
-    assert note["rules"]["catalog"] == CATALOG, f"the catalog is {note['rules']['catalog']} and not {CATALOG}"
+    assert note["catalog"] == CATALOG, f"the catalog is {note['catalog']} and not {CATALOG}"
     contracts = tomllib.loads((project / "ethotype.toml").read_text())["contracts"]
     codes = {name: bytes.fromhex((project / spec["code"]).read_text().strip().removeprefix("0x"))
              for name, spec in contracts.items()}
