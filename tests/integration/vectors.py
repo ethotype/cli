@@ -292,10 +292,10 @@ def build():
     keys = [dag_cbor("lean") + dag_cbor("4.37.1"), dag_cbor("parts") + dag_cbor([Link(cid(part)) for part in whole_part]),
             dag_cbor("encoding") + dag_cbor("ethotype-ndjson-zlib-v1")]
     assert b"\xa3" + b"".join(keys) == model
-    modelled("a model with its keys in another order", "The keys are in the order lean, parts, encoding", "Unknown kind of Lean definitions",
+    modelled("a model with its keys in another order", "The keys are in the order lean, parts, encoding", "in a format that this version does not read",
              b"\xa3" + keys[2] + keys[0] + keys[1])
     modelled("a model for another Lean", "Another Lean has another Init and Std", "need Lean 4.36.0", model_block(whole_part, "4.36.0"))
-    modelled("a model in another encoding", "There is one encoding", "Unknown kind of Lean definitions",
+    modelled("a model in another encoding", "There is one encoding", "in a format that this version does not read",
              model_block(whole_part, encoding="ethotype-ndjson-zlib-v2"))
     first = own.index(b"\n") + 1
     pieces = [zlib.compress(own[:first], 9), zlib.compress(own[first:], 9)]

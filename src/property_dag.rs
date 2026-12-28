@@ -117,7 +117,13 @@ pub fn read(get: Get, key: &str) -> Result<Rule> {
     let rule = if plain(&linked) {
         Rule::plain(data)
     } else {
-        let parts = model(&get(&linked, MAX_INDEX)?)?.ok_or_else(|| invalid!("Unknown kind of Lean definitions"))?;
+        // Whoever has saved the ID of a rule reads this after the formats have changed.
+        let parts = model(&get(&linked, MAX_INDEX)?)?.ok_or_else(|| {
+            invalid!(
+                "The rule {key} is in a format that this version does not read. If its publisher has published it again, \
+                 it has a new ID, which ethotype list DOMAIN shows"
+            )
+        })?;
         Rule::new(data, Arc::new(fetch_text(get, &parts)?))
     };
     need!(predicate(&rule)? == raw, "Mismatched predicate or model");
@@ -242,7 +248,11 @@ mod tests {
         // Links to something that is no list of definitions.
         for bad in [&b"other"[..], &identity::model(rule.model())[..80], &[0xa2; 200]] {
             let forged = world.block(&root(&world.block(bad, Codec::Dag), &expression), Codec::Dag);
-            assert_eq!(read(&get(&world), &forged).unwrap_err().text, "Unknown kind of Lean definitions");
+            let text = read(&get(&world), &forged).unwrap_err().text;
+            assert!(
+                text.starts_with(&format!("The rule {forged} is in a format that this version does not read")),
+                "{text}"
+            );
         }
     }
 
@@ -336,7 +346,11 @@ mod tests {
             let world = Fake::new();
             publish(&world, &rule);
             let key = world.block(&root(&world.block(&bad, Codec::Dag), &world.block(TERM, Codec::Raw)), Codec::Dag);
-            assert_eq!(read(&get(&world), &key).unwrap_err().text, "Unknown kind of Lean definitions");
+            let text = read(&get(&world), &key).unwrap_err().text;
+            assert!(
+                text.starts_with(&format!("The rule {key} is in a format that this version does not read")),
+                "{text}"
+            );
         }
     }
 
