@@ -6,7 +6,7 @@ use crate::{
     error::{Error, Kind, Result},
     ethereum::Snapshot,
     inputs::{self, Wallet},
-    invalid, limits,
+    invalid, ipfs, limits,
     models::Rule,
     need, property_dag,
     uint::U256,
@@ -20,12 +20,19 @@ use std::{
     rc::Rc,
 };
 
-/// As many proofs as four documents list about the same rule and contract.
+/// Proofs about the same rule and contract that a search takes from one source: those of its document and of three pages.
+/// Each source has its own number, so nobody can use up the tries of somebody else.
 const MAX_OFFERS: usize = 4 * document::TRIES;
-/// Proofs of one premise. They multiply with those of the others.
+/// Proofs of one premise from one source. They multiply with those of the others.
 const MAX_PREMISE: usize = 4;
+/// Work for one proof with everything that can show its premises.
 const MAX_STEPS: usize = 256;
+/// Sets of a proof and those of its premises that Lean gets to see, for each way to take them from the sources. For the
+/// proofs of one source that need others, there are at most `MAX_OFFERS` sets in all.
 pub const MAX_REPLAYS: usize = 4;
+
+/// The source of what is in this directory or was chosen by the user. No other one has a name with a space.
+const HERE: &str = "this directory";
 
 /// A proof that the user has chosen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,29 +45,31 @@ pub enum Proof {
 /// Receives one item after the other and returns false to stop. Nothing is fetched ahead.
 type Visit<'a, T> = &'a mut dyn FnMut(T) -> Result<bool>;
 
-/// Published proof blocks for one property and runtime, or only the chosen one.
+/// The proof that the user has chosen.
+fn chosen(world: &dyn World, proof: &Proof) -> Result<Vec<u8>> {
+    match proof {
+        Proof::Block(block) => Ok(block.clone()),
+        Proof::Cid(key) => {
+            let block = world.get(key, limits::BLOCK);
+            block.map_err(|err| Error::new(err.kind, format!("Fetching proof {key} failed. {err}")))
+        }
+    }
+}
+
+/// The proofs for one property and runtime that one source lists, each with its CID. None for a block that nobody has.
+/// Returns why a part of the list could not be read.
 fn offers(
     world: &dyn World,
+    source: &str,
     prop: &str,
     code: &[u8],
-    chosen: Option<&Proof>,
     left: &Left,
-    visit: Visit<Vec<u8>>,
-) -> Result {
-    match chosen {
-        Some(Proof::Block(block)) => visit(block.clone()).map(|_| ()),
-        Some(Proof::Cid(key)) => {
-            let block = world.get(key, limits::BLOCK);
-            visit(block.map_err(|err| Error::new(err.kind, format!("Fetching proof {key} failed. {err}")))?).map(|_| ())
-        }
-        None => world.discover(prop, &hex(&sha256(code)), &mut |key| match world.get(&key, limits::BLOCK) {
-            Ok(block) => visit(block),
-            Err(err) => {
-                left.add(world, err);
-                Ok(true)
-            }
-        }),
-    }
+    visit: Visit<(String, Option<Vec<u8>>)>,
+) -> Result<Option<Error>> {
+    world.discover(source, prop, &hex(&sha256(code)), &mut |key| {
+        let block = world.get(&key, limits::BLOCK).map_err(|err| left.add(world, err)).ok();
+        visit((key, block))
+    })
 }
 
 /// Why listed proofs could not be used. "Nothing found" alone would hide that.
@@ -77,12 +86,21 @@ impl Left {
     }
 }
 
-/// Compressed proofs that many facts can share.
-type Blocks = Rc<Vec<Vec<u8>>>;
+/// Compressed proofs that many facts can share, and why the list that has them could not be read in full.
+type Blocks = Rc<(Vec<Vec<u8>>, Option<Error>)>;
 /// A fact is identified by its property and ordered positions in the wallet's observations.
 type Fact = (String, Vec<usize>);
-/// Evidence with its facts, children before parents.
-type Plan = Vec<(Fact, Evidence)>;
+
+/// Evidence for a fact, and who lists it.
+#[derive(Clone)]
+struct Part {
+    fact: Fact,
+    source: String,
+    evidence: Evidence,
+}
+
+/// Children before parents.
+type Plan = Vec<Part>;
 type Extend<'a> = &'a mut dyn FnMut(&mut Search, Plan) -> Result<bool>;
 
 struct Search<'a> {
@@ -90,8 +108,14 @@ struct Search<'a> {
     target: Fact,
     codes: &'a [Vec<u8>],
     rules: BTreeMap<String, Rule>,
-    /// Proofs by property and code: those in this directory, and published ones.
-    cache: HashMap<(String, Vec<u8>, bool), Blocks>,
+    /// Proofs by property, code and source.
+    cache: HashMap<(String, Vec<u8>, String), Blocks>,
+    /// Where to look for a proof of a premise, the first one first.
+    sources: Rc<Vec<String>>,
+    /// Whether there are more sources than these.
+    more: bool,
+    /// Whether the last proof has a premise.
+    linked: bool,
     steps: usize,
     left: &'a Left,
     /// Whether the user has chosen the proof that answers the question. Then they learn why its library fails.
@@ -114,61 +138,73 @@ impl Search<'_> {
         Ok(found)
     }
 
-    /// Blocks for a premise, from this directory or published ones. Many facts can share them.
-    fn blocks(&mut self, prop: &str, code: &[u8], published: bool) -> Result<Blocks> {
-        let key = (prop.to_string(), code.to_vec(), published);
+    /// Blocks for a premise from one source. Many facts can share them.
+    fn blocks(&mut self, prop: &str, code: &[u8], source: &str) -> Result<Blocks> {
+        let key = (prop.to_string(), code.to_vec(), source.to_string());
         if let Some(blocks) = self.cache.get(&key) {
             return Ok(blocks.clone());
         }
-        let mut blocks = vec![];
-        if published {
-            let own = self.blocks(prop, code, false)?;
+        let (mut blocks, mut unread) = (vec![], None);
+        if source == HERE {
+            blocks.extend(self.world.saved(prop, code).into_iter().take(MAX_PREMISE).map(|(_, block)| block));
+        } else {
             // One that says something only under a condition answers no premise, so it must not take the place of another.
-            let usable = |block: &[u8]| {
+            let usable = |block: &Vec<u8>| {
                 let header = composition::unpack(block).and_then(|raw| Header::read(&raw, prop, code));
                 header.is_ok_and(|header| header.claim == Claim::Pass)
             };
-            let mut fetched = 0;
-            let found = offers(self.world, prop, code, None, self.left, &mut |block| {
-                fetched += 1;
-                if usable(&block) && !own.contains(&block) {
-                    blocks.push(block);
-                }
-                Ok(blocks.len() < MAX_PREMISE && fetched < MAX_OFFERS)
-            });
-            // Then nobody knows whether there is one. The next proof can do without this premise.
-            match found {
-                Err(err) if !self.chosen => self.left.add(self.world, err),
-                found => found?,
-            }
-        } else {
-            blocks.extend(self.world.saved(prop, code).into_iter().take(MAX_PREMISE).map(|(_, block)| block));
+            let mut asked = 0;
+            unread = offers(self.world, source, prop, code, self.left, &mut |(_, block)| {
+                asked += 1;
+                blocks.extend(block.filter(usable));
+                Ok(blocks.len() < MAX_PREMISE && asked < MAX_OFFERS)
+            })?;
         }
-        Ok(self.cache.entry(key).or_insert(Rc::new(blocks)).clone())
+        Ok(self.cache.entry(key).or_insert(Rc::new((blocks, unread))).clone())
     }
 
     /// Visit plans with children before parents. Backtrack on bad providers within a work budget.
     fn plans(&mut self, fact: &Fact, active: &[Fact], plan: Plan, visit: Extend) -> Result<bool> {
-        if plan.iter().any(|(known, _)| known == fact) {
+        self.linked = true;
+        if plan.iter().any(|known| known.fact == *fact) {
             return visit(self, plan);
         }
         if active.contains(fact) || active.len() + plan.len() >= limits::NODES || self.steps >= MAX_STEPS {
             return Ok(true);
         }
         let code = &self.codes[fact.1[0]];
+        let (mut seen, mut unread) = (BTreeSet::new(), None);
         // Nothing is looked up as long as the proofs of this project are enough.
-        for published in [false, true] {
-            for block in self.blocks(&fact.0, code, published)?.iter() {
-                if !self.offer(fact, active, &plan, block, visit)? {
+        for source in self.sources.clone().iter() {
+            let blocks = self.blocks(&fact.0, code, source)?;
+            unread = blocks.1.clone().or(unread);
+            for block in &blocks.0 {
+                if seen.insert(sha256(block)) && !self.offer(fact, active, &plan, source, block, visit)? {
                     return Ok(false);
                 }
             }
         }
-        Ok(true)
+        // Then nobody knows whether there is one. The next proof can do without this premise.
+        match unread.filter(|_| seen.is_empty() && !self.more) {
+            Some(err) if self.chosen => Err(ipfs::unread(err)),
+            Some(err) => {
+                self.left.add(self.world, ipfs::unread(err));
+                Ok(true)
+            }
+            None => Ok(true),
+        }
     }
 
     /// All plans that end with this block.
-    fn offer(&mut self, fact: &Fact, active: &[Fact], plan: &Plan, block: &[u8], visit: Extend) -> Result<bool> {
+    fn offer(
+        &mut self,
+        fact: &Fact,
+        active: &[Fact],
+        plan: &Plan,
+        source: &str,
+        block: &[u8],
+        visit: Extend,
+    ) -> Result<bool> {
         if self.steps >= MAX_STEPS {
             return Ok(true);
         }
@@ -213,7 +249,7 @@ impl Search<'_> {
         self.extend(&needed, &active, plan.clone(), &mut |search, mut extended| {
             let (positions, rule) = (fact.1.clone(), search.rules[&fact.0].clone());
             let evidence = Evidence { positions, rule, proof: block.to_vec(), libraries: libraries.clone() };
-            extended.push((fact.clone(), evidence));
+            extended.push(Part { fact: fact.clone(), source: source.into(), evidence });
             visit(search, extended)
         })
     }
@@ -225,13 +261,35 @@ impl Search<'_> {
                 .plans(first, active, plan, &mut |search, extended| search.extend(rest, active, extended, &mut *visit)),
         }
     }
+
+    /// All plans for the question that end with this block. Whoever lists a proof has first of all to show its premises
+    /// too. Only then others can help, so their proofs take nothing from a source that has everything.
+    fn answer(&mut self, source: &str, block: &[u8], visit: Extend) -> Result<bool> {
+        let target = self.target.clone();
+        let mut near = vec![HERE.to_string()];
+        near.extend((source != HERE).then(|| source.to_string()));
+        for all in [false, true] {
+            let mut sources = near.clone();
+            if all {
+                sources.extend(self.world.searched()?.into_iter().filter(|other| !near.contains(other)));
+            }
+            (self.sources, self.more, self.linked, self.steps) = (Rc::new(sources), !all, false, 0);
+            if !self.offer(&target, &[], &vec![], source, block, visit)? {
+                return Ok(false);
+            }
+            if !self.linked {
+                break;
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// What earlier searches for the same answer have tried. A later one asks more places and meets these proofs again. They
 /// use up none of its budget then, and nobody sees the same evidence twice.
 #[derive(Default)]
 pub struct Tried {
-    offers: BTreeSet<[u8; 32]>,
+    offers: BTreeSet<String>,
     evidence: BTreeSet<Vec<[u8; 32]>>,
     /// Only those of the last search. A later one can have found what an earlier one lacked.
     left: Left,
@@ -262,48 +320,77 @@ pub fn resolve(
     before: &mut Tried,
     visit: Visit<Vec<Evidence>>,
 ) -> Result {
-    let (paths, _) = inputs::split(&inputs::names(rule)?);
     let target = (prop.to_string(), (0..codes.len()).collect());
     let Tried { offers: known, evidence: seen, left, lacking } = before;
     left.0.borrow_mut().clear();
     let left = &*left;
     let mut search = Search {
         world,
-        target: target.clone(),
+        target,
         codes,
         rules: BTreeMap::from([(prop.to_string(), rule.clone())]),
         cache: HashMap::new(),
+        sources: Rc::default(),
+        more: false,
+        linked: false,
         steps: 0,
         left,
         chosen: proof.is_some(),
     };
-    let (mut tried, mut replays, mut stopped) = (0, 0, None);
-    let result = offers(world, prop, &codes[0], proof, left, &mut |block| {
-        tried += usize::from(known.insert(sha256(&block)));
-        let more = search.offer(&target, &[], &vec![], &block, &mut |_, plan| {
-            let linked = plan.len() > 1;
-            if linked && replays == MAX_REPLAYS {
-                return Ok(true);
+    let (mut replays, mut helped, mut stopped) = (BTreeMap::new(), BTreeMap::new(), None);
+    let mut show = |plan: Plan| {
+        let linked = plan.len() > 1;
+        let from: Vec<String> = plan.iter().map(|part| part.source.clone()).collect();
+        let lister = from.last().cloned().unwrap_or_default();
+        let mixed = from.iter().any(|source| *source != lister && source != HERE);
+        let (tries, others) = (replays.entry(from).or_insert(0), helped.entry(lister).or_insert(0));
+        if linked && (*tries == MAX_REPLAYS || mixed && *others == MAX_OFFERS) {
+            return Ok(true);
+        }
+        let evidence: Vec<_> = plan.into_iter().map(|part| part.evidence).collect();
+        if !seen.insert(evidence.iter().map(|part| sha256(&part.proof)).collect()) {
+            return Ok(true);
+        }
+        // One check loads one chain of libraries. Another proof of a premise can still fit.
+        if let Err(err) = verifier::libraries(&evidence) {
+            world.progress(&format!("Leaving out a proof. {err}"));
+            return Ok(true);
+        }
+        // Only what Lean gets to see.
+        *tries += usize::from(linked);
+        *others += usize::from(mixed);
+        // An error of the receiver is no failed search. Keep it apart.
+        Ok(visit(evidence).unwrap_or_else(|err| {
+            stopped = Some(err);
+            false
+        }))
+    };
+    let mut look = || {
+        if let Some(proof) = proof {
+            search.answer(HERE, &chosen(world, proof)?, &mut |_, plan| show(plan))?;
+            return Ok(());
+        }
+        let (mut nothing, mut unread) = (true, None);
+        for source in world.searched()? {
+            let (mut tried, mut more) = (0, true);
+            let failed = offers(world, &source, prop, &codes[0], left, &mut |(key, block)| {
+                nothing = false;
+                tried += usize::from(!known.contains(&key));
+                if let Some(block) = block {
+                    known.insert(key);
+                    more = search.answer(&source, &block, &mut |_, plan| show(plan))?;
+                }
+                Ok(more && tried < MAX_OFFERS)
+            })?;
+            if !more {
+                return Ok(());
             }
-            let evidence: Vec<_> = plan.into_iter().map(|(_, evidence)| evidence).collect();
-            if !seen.insert(evidence.iter().map(|part| sha256(&part.proof)).collect()) {
-                return Ok(true);
-            }
-            // One check loads one chain of libraries. Another proof of a premise can still fit.
-            if let Err(err) = verifier::libraries(&evidence) {
-                world.progress(&format!("Leaving out a proof. {err}"));
-                return Ok(true);
-            }
-            replays += usize::from(linked); // Only what Lean gets to see.
-            // An error of the receiver is no failed search. Keep it apart.
-            let more = visit(evidence).unwrap_or_else(|err| {
-                stopped = Some(err);
-                false
-            });
-            Ok(more && (paths.is_empty() || replays < MAX_REPLAYS))
-        })?;
-        Ok(more && search.steps < MAX_STEPS && (paths.is_empty() || tried < MAX_OFFERS))
-    });
+            unread = failed.or(unread);
+        }
+        // No proof is no answer if a list could not be read.
+        unread.filter(|_| nothing).map_or(Ok(()), |err| Err(ipfs::unread(err)))
+    };
+    let result: Result = look();
     *lacking |= !left.0.borrow().is_empty() || result.as_ref().is_err_and(|err| err.kind == Kind::Ipfs);
     match (stopped, result) {
         (Some(err), _) => Err(err),
@@ -523,10 +610,85 @@ mod tests {
         assert_eq!(candidates(&world, &[PROXY], 99).len(), MAX_REPLAYS);
         assert_eq!(world.called("get"), 1 + MAX_PREMISE);
         // A provider of many proofs without an end.
-        for index in 0..MAX_STEPS + 50 {
+        for index in 0..MAX_OFFERS + 50 {
             offer(&mut world, "target", IMPL, &[], &index.to_string());
         }
-        assert_eq!(candidates(&world, &[IMPL], usize::MAX).len(), MAX_STEPS);
+        assert_eq!(candidates(&world, &[IMPL], usize::MAX).len(), MAX_OFFERS);
+    }
+
+    /// Junk of one source, however much, leaves every other one all of its tries.
+    #[test]
+    fn nobody_uses_up_the_tries_of_others() {
+        const JUNK: &str = "junk.example";
+        let world = || {
+            let mut world = world();
+            world.chosen = Some(format!("{JUNK},good.example,more.example"));
+            world
+        };
+        let list = |world: &mut Fake, source: &str, name: &str, premises: &[&str], extra: &str| {
+            let premises = premises.iter().map(|name| (vec![0], key(name))).collect();
+            let header = Header { premises, ..Header::new(Claim::Pass) };
+            world.list(source, &key(name), PROXY, &proof_of(&key(name), PROXY, &header, extra))
+        };
+        // Lean refuses everything, so each search shows all that it would try.
+        let all = |world: &Fake| candidates(world, &[PROXY], usize::MAX);
+        let set = |proofs: &[&String]| proofs.iter().map(|&proof| (proof.clone(), vec![0])).collect::<Vec<_>>();
+
+        // Proofs without premises, and blocks that are no proofs or that nobody has.
+        let mut plain = world();
+        for index in 0..MAX_OFFERS + 9 {
+            list(&mut plain, JUNK, "target", &[], &index.to_string());
+        }
+        let good = list(&mut plain, "good.example", "target", &[], "good");
+        let found = all(&plain);
+        assert_eq!((found.len(), found.last().unwrap()), (MAX_OFFERS + 1, &set(&[&good])));
+        for gone in [false, true] {
+            let mut waste = world();
+            for index in 0..MAX_STEPS + 9 {
+                let block = waste.list(JUNK, &key("target"), PROXY, format!("waste {index}").as_bytes());
+                if gone {
+                    waste.blocks.borrow_mut().remove(&block);
+                }
+            }
+            let good = list(&mut waste, "good.example", "target", &[], "good");
+            waste.calls.take();
+            assert_eq!((all(&waste), waste.called("get")), (vec![set(&[&good])], MAX_OFFERS + 1));
+        }
+
+        // Junk about the premise, and more proofs that need it. A source that shows it too needs nobody else.
+        let mut linked = world();
+        for index in 0..MAX_OFFERS {
+            list(&mut linked, JUNK, "root", &[], &index.to_string());
+            list(&mut linked, JUNK, "target", &["root"], &index.to_string());
+        }
+        let top = list(&mut linked, "good.example", "target", &["root"], "good");
+        let root = list(&mut linked, "good.example", "root", &[], "good");
+        let found = all(&linked);
+        let at = found.iter().position(|proofs| *proofs == set(&[&root, &top])).unwrap();
+        // Before it, the junk was tried alone and with the good proof of the premise. After it, the good one with junk.
+        assert_eq!((at, found.len()), (2 * MAX_REPLAYS, 3 * MAX_REPLAYS + 1));
+
+        // The proof of the premise is from a third one.
+        let mut third = world();
+        for index in 0..MAX_OFFERS {
+            list(&mut third, JUNK, "root", &[], &index.to_string());
+        }
+        let top = list(&mut third, "good.example", "target", &["root"], "good");
+        let root = list(&mut third, "more.example", "root", &[], "good");
+        let found = all(&third);
+        assert_eq!((found.len(), found.last().unwrap()), (MAX_REPLAYS + 1, &set(&[&root, &top])));
+
+        // Whoever lists a proof that many others could help cannot keep a check busy with it.
+        let mut busy = world();
+        let names: Vec<_> = (0..9).map(|index| format!("s{index}.example")).collect();
+        busy.chosen = Some([&[JUNK.to_string()], &names[..], &["good.example".into()]].concat().join(","));
+        list(&mut busy, JUNK, "target", &["root", "right"], "");
+        for (name, premise) in names.iter().flat_map(|name| [(name, "root"), (name, "right")]) {
+            list(&mut busy, name, premise, &[], name);
+        }
+        let good = list(&mut busy, "good.example", "target", &[], "good");
+        let found = all(&busy);
+        assert_eq!((found.len(), found.last().unwrap()), (MAX_OFFERS + 1, &set(&[&good])));
     }
 
     /// A document can list four proofs about one question. If they are of no use, that is no reason to miss a good one.

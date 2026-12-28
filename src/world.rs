@@ -99,14 +99,25 @@ pub trait World {
         property_dag::read(&|key, limit| self.get(key, limit), key)
     }
 
-    /// CIDs of published proofs, until visit returns false.
-    fn discover(&self, prop: &str, digest: &str, visit: &mut dyn FnMut(String) -> Result<bool>) -> Result {
-        ipfs::discover(prop, digest, &library::sources(), visit)
+    /// CIDs of the proofs that one source lists, until visit returns false. Returns why a part of it could not be read.
+    fn discover(
+        &self,
+        source: &str,
+        prop: &str,
+        digest: &str,
+        visit: &mut dyn FnMut(String) -> Result<bool>,
+    ) -> Result<Option<Error>> {
+        ipfs::discover(source, &ipfs::listing, prop, digest, visit)
     }
 
-    /// Who discover asks now. The user, a publisher that was read or ethotype.eth names them.
+    /// Who a search asks now. The user, a publisher that was read or ethotype.eth names them.
     fn sources(&self) -> Result<Vec<String>> {
         ipfs::sources(&library::sources())
+    }
+
+    /// The same. A test can also have proofs without saying who lists them.
+    fn searched(&self) -> Result<Vec<String>> {
+        self.sources()
     }
 
     /// Whether a check can ask services that the user has not named. Whoever has chosen a node, turns the gateways off or
@@ -121,7 +132,7 @@ pub trait World {
         ipfs::listing(source)
     }
 
-    /// Whether discover has an index to ask.
+    /// Whether a search has a source to ask.
     fn indexed(&self) -> Result<bool> {
         Ok(!self.sources()?.is_empty())
     }
@@ -266,6 +277,9 @@ pub mod fake {
             &self.0
         }
     }
+
+    /// Stands in for whoever lists the proofs of `offer`.
+    const NOBODY: &str = "nobody in particular";
 
     /// Fixed answers instead of network, Lean and the real cache. What it does not know fails.
     #[derive(Default)]
@@ -552,18 +566,30 @@ pub mod fake {
             self.rules.get(key).cloned().map_or_else(read, Ok)
         }
 
-        fn discover(&self, prop: &str, digest: &str, visit: &mut dyn FnMut(String) -> Result<bool>) -> Result {
+        fn discover(
+            &self,
+            source: &str,
+            prop: &str,
+            digest: &str,
+            visit: &mut dyn FnMut(String) -> Result<bool>,
+        ) -> Result<Option<Error>> {
+            let direct = self.proofs.get(&(prop.to_string(), digest.to_string()));
+            if source != NOBODY {
+                // The real search, unless this world has a proof without saying who lists it.
+                let ask = |source: &str| self.listing(source);
+                return if direct.is_some() { Ok(None) } else { ipfs::discover(source, &ask, prop, digest, visit) };
+            }
             self.call(format!("discover {prop}"));
-            let wanted = (prop.to_string(), digest.to_string());
-            for key in self.proofs.get(&wanted).into_iter().flatten() {
+            for key in direct.into_iter().flatten() {
                 if !visit(key.clone())? {
-                    return Ok(());
+                    break;
                 }
             }
-            // The real search, unless this world has a proof without saying who lists it.
-            let ask = |source: &str| self.listing(source);
-            let sources = if self.proofs.contains_key(&wanted) { vec![] } else { self.sources()? };
-            ipfs::discover_with(&sources, &ask, prop, digest, visit)
+            Ok(None)
+        }
+
+        fn searched(&self) -> Result<Vec<String>> {
+            Ok([vec![NOBODY.into()], self.sources()?].concat())
         }
 
         fn sources(&self) -> Result<Vec<String>> {

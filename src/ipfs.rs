@@ -313,31 +313,22 @@ fn indexer_with(folder: Option<&Path>, filename: &str, ask: Newer) -> Result<Doc
     }
 }
 
-/// Who discover asks. No address comes with the program, so without a publisher it finds nothing.
+/// Who a search asks. No address comes with the program, so without a publisher it finds nothing.
 pub fn sources(sources: &Sources) -> Result<Vec<String>> {
     indexes(sys::setting("INDEXES").as_deref(), sources).map_err(ours)
 }
 
-/// CIDs of proofs about this rule and contract, one after the other, until visit returns false. Only the verifier accepts
-/// a proof.
+/// CIDs of proofs about this rule and contract that one source and its pages list, one after the other, until visit
+/// returns false. Only the verifier accepts a proof. Returns why a part of the list could not be read.
 pub fn discover(
-    property: &str,
-    digest: &str,
-    known: &Sources,
-    visit: &mut dyn FnMut(String) -> Result<bool>,
-) -> Result {
-    discover_with(&sources(known)?, &listing, property, digest, visit)
-}
-
-pub fn discover_with(
-    sources: &[String],
+    source: &str,
     ask: &dyn Fn(&str) -> Result<Listing>,
     property: &str,
     digest: &str,
     visit: &mut dyn FnMut(String) -> Result<bool>,
-) -> Result {
+) -> Result<Option<Error>> {
     let mut seen = vec![];
-    let failed = each(sources, ask, &mut |listing| {
+    each(&[source.to_string()], ask, &mut |listing| {
         for proof in listing.about(property, digest) {
             if !seen.contains(&proof) {
                 seen.push(proof.clone());
@@ -347,13 +338,12 @@ pub fn discover_with(
             }
         }
         Ok(true)
-    })?;
-    unread(failed.filter(|_| seen.is_empty()))
+    })
 }
 
-/// No proof is no answer if a list could not be read.
-fn unread(failed: Option<Error>) -> Result {
-    failed.map_or(Ok(()), |err| Err(Error::new(Kind::Ipfs, format!("Could not read a list of proofs. {err}"))))
+/// No proof is no answer if a list could not be read for this reason.
+pub fn unread(why: Error) -> Error {
+    Error::new(Kind::Ipfs, format!("Could not read a list of proofs. {why}"))
 }
 
 /// Read one source after the other, each followed by what else its publisher has, until visit returns false. One that
@@ -571,8 +561,7 @@ mod tests {
         // What goes wrong with a proof is something else than a list that cannot be read.
         let stopped = each(&strings(&["a"]), &|_| lists(&one, &[]), &mut |_| Err(invalid!("stop"))).unwrap_err();
         assert_eq!((stopped.kind, &*stopped.text), (Kind::Invalid, "stop"));
-        assert!(unread(None).is_ok());
-        let err = unread(Some(invalid!("timeout"))).unwrap_err();
+        let err = unread(invalid!("timeout"));
         assert_eq!((err.kind, &*err.text), (Kind::Ipfs, "Could not read a list of proofs. timeout"));
     }
 
