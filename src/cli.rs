@@ -202,8 +202,8 @@ impl<'a> Question<'a> {
         Ok(done)
     }
 
-    /// Unverified evidence. Proofs in this directory come first, then published ones. Returns the source of a saved choice
-    /// if its document was needed to find proofs and could not be read.
+    /// Unverified evidence. Proofs in this directory come first, then published ones. Returns a sentence about what could
+    /// not be read: the document of a saved choice if it was needed to find proofs, or the list of a default indexer.
     fn candidates(
         &self,
         codes: &[Vec<u8>],
@@ -233,6 +233,7 @@ impl<'a> Question<'a> {
             Some(source) => self.source(source, &asked, first, &mut again),
             None => (first, None),
         };
+        let unread = unread.map(|source| format!(" The document of {source} could not be read."));
         match found {
             Ok(true) => return Ok(None),
             Err(err) if err.kind != Kind::Ipfs => return Err(err),
@@ -254,7 +255,11 @@ impl<'a> Question<'a> {
             (Err(err), _) if err.kind != Kind::Ipfs => Err(err),
             // What failed before has failed again.
             (_, Err(err)) => Err(err),
-            (Err(err), Ok(_)) if unread.is_none() => Err(err),
+            // The user has not chosen these services. So one that is down leaves the answer as it is without it.
+            (Err(_), Ok(_)) => {
+                let lost = format!(" The list of {} could not be read.", new.join(", "));
+                Ok(Some(unread.unwrap_or_default() + &lost))
+            }
             _ => Ok(unread),
         }
     }
@@ -346,7 +351,7 @@ impl<'a> Question<'a> {
         });
         let answered = results.iter().any(Option::is_some);
         let unread = match searched {
-            Ok(unread) => unread.map(|source| format!(" The document of {source} could not be read.")),
+            Ok(unread) => unread,
             // What is known about other targets stays.
             Err(err) if answered => Some(format!(" The search for another one failed. {err}")),
             Err(err) if uncovered[0] => {
@@ -1981,10 +1986,23 @@ mod tests {
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, err) = run(&world, &["check", &top, &code]);
         assert!(status == 0 && out.contains(&format!("components={leaf}")) && err.contains(&asking), "{out}{err}");
-        // One that does not answer is no answer.
+        // One that is down leaves the answer as it is without it, with a word about the service.
         library::start(None);
         world.saved = vec![];
         world.broken.push(INDEXER.into());
+        let (status, out, _) = run(&world, &["check", &prop, &code]);
+        let nothing = "UNKNOWN source=runtime No published proof found for this contract and rule.";
+        let lost = format!("The list of {INDEXER} could not be read.");
+        assert!(status == 2 && out.starts_with(&format!("{nothing} {lost}")), "{out}");
+        // The user hears of the source of a saved choice too.
+        library::start(None);
+        world.file(catalog::FILE, format!("[properties]\nmine = {{ cid = \"{prop}\", source = \"gone.example\" }}\n"));
+        let (status, out, _) = run(&world, &["check", "mine", &code]);
+        let gone = "The document of gone.example could not be read.";
+        assert!(status == 2 && out.contains(&format!("{gone} {lost}")), "{out}");
+        // Whoever names a service wants its answer.
+        library::start(None);
+        world.chosen = Some(INDEXER.into());
         let (status, out, _) = run(&world, &["check", &prop, &code]);
         assert!(status == 2 && out.starts_with("UNKNOWN IPFS proof discovery failed."), "{out}");
     }
