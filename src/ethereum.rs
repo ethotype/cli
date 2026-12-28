@@ -58,10 +58,12 @@ pub fn public() -> Result<&'static str> {
 }
 
 fn first<'a>(urls: &[&'a str], ask: impl Fn(&str, &str, Value) -> Result<Value>) -> Result<&'a str> {
-    urls.iter().find(|url| ask(url, "eth_chainId", json!([])).is_ok_and(|chain| chain == "0x1")).copied().ok_or_else(
-        || invalid!("No public Ethereum service answered. Try again or set ETH_RPC_URL to your own RPC endpoint"),
-    )
+    urls.iter().find(|url| ask(url, CHAIN_ID, json!([])).is_ok_and(|chain| chain == "0x1")).copied().ok_or_else(|| {
+        invalid!("No public Ethereum service answered. Try again or set ETH_RPC_URL to your own RPC endpoint")
+    })
 }
+
+const CHAIN_ID: &str = "eth_chainId";
 
 /// The chain ID of Ethereum mainnet.
 const MAINNET: U256 = {
@@ -242,11 +244,11 @@ fn behind(method: &str, said: &str) -> bool {
     matches!(method, "eth_getCode" | "eth_getStorageAt") && lost
 }
 
-/// The time that one command has for a service whose machines are out of step.
+/// The time that one command has for questions that a service has to be asked again.
 struct Waiting {
     pause: Duration,
     patience: Duration,
-    /// When the service first said that it does not have a block.
+    /// When the first of these questions had to be asked again.
     since: OnceLock<Instant>,
 }
 
@@ -269,20 +271,26 @@ impl Waiting {
 type Call<'a> = &'a dyn Fn(&str, Value) -> Result<Value>;
 
 /// One request. If the service does not have the block there, the same request is sent again after a pause, a
-/// few times. So an answer is always about the block that was asked for.
+/// few times. So an answer is always about the block that was asked for. The chain ID is asked for again after any
+/// failure. A notice about a model needs it after Lean has run, and one lost answer must not cost that run.
 fn patient(call: Call, waiting: &Waiting, method: &str, params: Value) -> Result<Value> {
     let mut left = AGAIN;
     loop {
         match call(method, params.clone()) {
-            Err(err) if err.kind == Kind::Behind && left > 0 && waiting.pause() => left -= 1,
+            Err(err) if (err.kind == Kind::Behind || method == CHAIN_ID) && left > 0 && waiting.pause() => left -= 1,
             answer => return answer,
         }
     }
 }
 
 fn chain(method: &str, params: Value) -> Result<Value> {
-    static WAITING: Waiting = Waiting::new(PAUSE, PATIENCE);
-    patient(&|method, params| rpc(method, params), &WAITING, method, params)
+    static BLOCKS: Waiting = Waiting::new(PAUSE, PATIENCE);
+    static CHAIN: Waiting = Waiting::new(PAUSE, PATIENCE);
+    if method == CHAIN_ID && endpoint("ETH_RPC_URL").is_none() {
+        // A public service was chosen because it has named mainnet. Nothing else can come out of asking it again.
+        return public().map(|_| json!("0x1"));
+    }
+    patient(&|method, params| rpc(method, params), if method == CHAIN_ID { &CHAIN } else { &BLOCKS }, method, params)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -326,7 +334,7 @@ impl Snapshot {
         let value = if source == "address" {
             number(address).ok_or_else(|| invalid!("Expected a 20-byte contract address"))?
         } else if source == "chainid" {
-            let raw = call("eth_chainId", json!([]))?;
+            let raw = call(CHAIN_ID, json!([]))?;
             raw.as_str().filter(|raw| quantity(raw)).and_then(number).ok_or_else(|| invalid!("Invalid RPC chain ID"))?
         } else if let Some(slot) = source.strip_prefix("storage:") {
             let at = U256::decimal(slot)?.hex();
@@ -828,6 +836,25 @@ mod tests {
         assert_eq!(read(1, &none), (Err(Kind::Behind), 1));
         // The real one: three more questions for a read, and three seconds for a command.
         assert_eq!((AGAIN, PAUSE * AGAIN < PATIENCE, PATIENCE), (3, true, Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn the_chain_is_asked_for_again_after_any_failure() {
+        let count = Cell::new(0);
+        let ask = |failures: u32| {
+            count.set(0);
+            let call = |method: &str, _| {
+                count.set(count.get() + 1);
+                if count.get() > failures { Ok(json!("0x1")) } else { Err(invalid!("{method} got no answer")) }
+            };
+            let answer = patient(&call, &waiting(), CHAIN_ID, json!([]));
+            (answer.map_err(|err| err.text), count.get())
+        };
+        for (failures, asks) in [(0, 1), (1, 2), (3, 4)] {
+            assert_eq!(ask(failures), (Ok(json!("0x1")), asks));
+        }
+        // A service that never names its chain gets no other name for it.
+        assert_eq!(ask(99), (Err("eth_chainId got no answer".into()), 4));
     }
 
     #[test]
