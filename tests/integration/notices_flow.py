@@ -186,14 +186,18 @@ def run_flow():
         covers = place(chain, 0, model) + place(chain, until, reason="The next fork changes the EVM.")
         # What it says about another chain with a time long ago has nothing to do with this one.
         elsewhere = place(chain + 1, 0, model) + place(chain + 1, 1, reason="Another chain.")
-        # Nothing goes out if the present document cannot be read, whatever the publisher says about it. Only the block of
-        # the last one shows that it is a rule.
-        for said, reason in ((None, "No validated DNS response"), (f"unsigned {first}", "is not signed and may be forged"),
-                             (f"signed {prop}", "Nothing was published")):
+        # Nothing goes out if the present document cannot be read, whatever the publisher says about it.
+        for said, reason in ((None, "No validated DNS response"), (f"unsigned {first}", "is not signed and may be forged")):
             lab.answer(DOMAIN, said)
             for options in ((), ("--first",)):
                 out, err = lab.publish(covers, DOMAIN, *options, status=2)
                 assert not out and "Nothing was published" in err and reason in err and "dnslink=" not in err, err
+        # A record that names a rule has no warnings to lose. The publisher still has to say that this is meant.
+        lab.answer(DOMAIN, f"signed {prop}")
+        out, err = lab.publish(covers, DOMAIN, status=2)
+        assert not out and "names no document that this version can read. Begin with --first" in err and "dnslink=" not in err, err
+        out, err = lab.publish(covers, DOMAIN, "--first")
+        assert "A new document:\n" in err and "rules" not in lab.document(out), err
         lab.answer(DOMAIN, f"signed {first}")
         assert f"has a document already, {first}" in lab.publish(covers, DOMAIN, "--first", status=2)[1]
         key, err = lab.publish(covers + elsewhere)

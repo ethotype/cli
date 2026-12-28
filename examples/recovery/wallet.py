@@ -6,7 +6,7 @@ from .rule import ask
 from .state import EMPTY_TRIE, data, require, verify
 
 # Chosen by the wallet, before consulting a directory, developer or RPC.
-PROPERTY = "bafyreicwpwjh3lhtgqlo7ps77gacpmfcrrucnizbdteqipbbyaoapctrju"
+PROPERTY = "bafyreidkm2s55yfcsyr4i524555p2hmrc52qij743u7gfr4mffbimxc474"
 
 
 @dataclass(frozen=True)
