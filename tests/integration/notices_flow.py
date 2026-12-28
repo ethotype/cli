@@ -199,7 +199,7 @@ def run_flow():
         key, err = lab.publish(covers + elsewhere)
         date = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(until))
         assert f'{record(DOMAIN)} IN TXT "dnslink=/ipfs/{key}"' in err.splitlines(), err
-        assert f"Compared with {first}:\n" in err and f"  From {date} on, {model} no longer describes eip155:{chain}.\n" in err, err
+        assert f"Compared with {first}:\n" in err and f"  From {date} on, the list does not name {model} for eip155:{chain}.\n" in err, err
         before, after = lab.document(first), lab.document(key)
         assert after.pop("places") and after == before, (before, after)
         lab.answer(DOMAIN, f"signed {key}")

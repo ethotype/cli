@@ -1,7 +1,10 @@
 # Source of ethotype.eth, which every check reads. Publish it with
 #   ethotype publish catalog catalogs/ethotype.eth.toml --domain ethotype.eth
-# This name has no rules and no proofs. It says which model describes a chain from when on, and warns about models and
+# This name has no rules and no proofs. It says which model describes which fork of a chain, and warns about models and
 # about versions of the checker. Every list that knows a model has to agree before a verdict about a chain counts.
+
+# Who else is asked for a proof, after the publisher of the rule and all others that a machine knows.
+indexers = ["https://ethoindex.winterlock.app"]
 
 # The model of the four full-model rules: Prague, Osaka, BPO1 and BPO2. A mainnet node reports the last two rows with
 # eth_config. Each ID follows from the one before it and the time (EIP-2124), and publish warns if one does not.

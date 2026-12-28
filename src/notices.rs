@@ -815,19 +815,21 @@ fn covered(list: &[Place], row: &Place, end: Option<&Place>) -> (String, Value) 
     let never = list.iter().find(empty).filter(|_| row.from == LAST_TIME);
     let (from, end) = if never.is_some() { (0, never) } else { (row.from, end) };
     let mut fields = json!({"chain": row.chain, "from": from, "kind": "covers"});
-    let mut text = format!("The model describes {}", row.chain);
-    if from > 0 {
-        text += &format!(" from {} on", utc(from));
-    }
-    if let Some(fork) = &row.fork {
-        text += &format!(" with the fork {fork}");
+    let mut text = if let Some(fork) = &row.fork {
+        // That stays true. Another fork takes the place of this one.
         fields["fork"] = json!(fork);
-    }
+        let next = end.map(|end| format!(" The chain has another fork from {} on.", utc(end.from)));
+        let began = if from > 0 { format!(", which began at {}", utc(from)) } else { String::new() };
+        format!("The model describes the fork {fork} of {}{began}.{}", row.chain, next.unwrap_or_default())
+    } else {
+        let start = if from > 0 { format!(" from {} on", utc(from)) } else { String::new() };
+        let and = if from > 0 { ", and" } else { "" };
+        let end = end.map(|end| format!("{and} only before {}", utc(end.from)));
+        format!("The model describes {}{start}{}.", row.chain, end.unwrap_or_default())
+    };
     if let Some(end) = end {
-        text += &format!("{} only before {}", if from > 0 || row.fork.is_some() { ", and" } else { "" }, utc(end.from));
         fields["until"] = json!(end.from);
     }
-    text.push('.');
     let reasons: Vec<&str> = [Some(row), end].into_iter().flatten().filter_map(|row| row.reason.as_deref()).collect();
     if !reasons.is_empty() {
         text += &format!(" {}", reasons.join(" "));
@@ -2358,9 +2360,9 @@ mod tests {
             [
                 "example.org: The rule is known to be wrong. SSTORE refunds are wrong.",
                 "ethotype.eth: The model is outdated. SSTORE refunds are wrong.",
-                "example.org: The model describes eip155:1 from 1970-01-01T00:00:05Z on with the fork 0x5167e2a6.",
-                "example.org: The model describes eip155:1 from 1970-01-01T00:00:09Z on with the fork 0x07c9462e, and \
-                 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.",
+                "example.org: The model describes the fork 0x5167e2a6 of eip155:1, which began at 1970-01-01T00:00:05Z.",
+                "example.org: The model describes the fork 0x07c9462e of eip155:1, which began at 1970-01-01T00:00:09Z. \
+                 The chain has another fork from 2027-01-26T00:00:00Z on. Amsterdam changes the EVM.",
                 "example.org and ethotype.eth: The model describes eip155:8453.",
                 &format!("ethotype.eth: The program {lean} is known to be wrong. SSTORE refunds are wrong."),
             ]

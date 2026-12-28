@@ -248,7 +248,7 @@ fn place(new: &mut Document, before: &Document, part: &Part, said: &mut Vec<Stri
     // A row can end the model of somebody who does not expect that.
     let known = document::ended(&before.places);
     for ended in document::ended(&new.places).into_iter().filter(|ended| !known.contains(ended)) {
-        said.push(format!("From {} on, {} no longer describes {}.", utc(ended.from), ended.model, ended.chain));
+        said.push(format!("From {} on, the list does not name {} for {}.", utc(ended.from), ended.model, ended.chain));
     }
     said.extend(gaps(&new.places));
     Ok(())
@@ -504,7 +504,7 @@ mod tests {
         // A fork that nobody has described ends every model before it, and the user reads that.
         let ends = put(&old, &say(false, &[place(30, None, None)]));
         assert_eq!(ends.document.places.len(), 3);
-        assert_eq!(ends.said.iter().filter(|line| line.contains("no longer describes eip155:1")).count(), 2);
+        assert_eq!(ends.said.iter().filter(|line| line.ends_with(" for eip155:1.")).count(), 2);
         assert!(put(&ends.document, &say(false, &[place(30, None, None)])).said.is_empty());
         // Without that row, the models before it would count again. Only the whole list can take it away.
         let later = put(&ends.document, &say(false, &[place(40, None, None)])).document;

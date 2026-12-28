@@ -164,7 +164,7 @@ fork = "0xb58019c7"
 reason = "Amsterdam changes the EVM."
 ```
 
-A row counts from its time on, until a later row for the same chain. A row without a model ends all models of this chain in your list. So write a fork down as soon as its date is known. Checks after that time answer UNKNOWN until a new model describes it. `publish` names the models that end, and warns if the ID of a fork does not follow from the one before it.
+A row is a statement about one fork, and it stays true for good. The next fork has a row of its own, which takes its place for blocks from that time on. So write a fork down as soon as its date is known, also without a model. Checks of later blocks then answer UNKNOWN until a model describes that fork. `publish` names each model that a later row leaves out, and warns if the ID of a fork does not follow from the one before it.
 
 A rule that uses nothing but the bytes needs no place, and neither does a check of a file.
 
