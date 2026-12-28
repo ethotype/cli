@@ -816,11 +816,17 @@ fn covered(list: &[Place], row: &Place, end: Option<&Place>) -> (String, Value) 
     let (from, end) = if never.is_some() { (0, never) } else { (row.from, end) };
     let mut fields = json!({"chain": row.chain, "from": from, "kind": "covers"});
     let mut text = if let Some(fork) = &row.fork {
-        // That stays true. Another fork takes the place of this one.
+        // That stays true, so the text has no end for it. The fork can be a future one, and the model can also describe
+        // the forks between this one and `end`.
         fields["fork"] = json!(fork);
-        let next = end.map(|end| format!(" The chain has another fork from {} on.", utc(end.from)));
-        let began = if from > 0 { format!(", which began at {}", utc(from)) } else { String::new() };
-        format!("The model describes the fork {fork} of {}{began}.{}", row.chain, next.unwrap_or_default())
+        let start = if from > 0 { format!(" (from {} on)", utc(from)) } else { String::new() };
+        let end = end.map(|end| match &end.fork {
+            Some(next) if next != fork => {
+                format!(" It is not listed for the fork {next} (from {} on).", utc(end.from))
+            }
+            _ => format!(" It is not listed from {} on.", utc(end.from)),
+        });
+        format!("The model describes the fork {fork} of {}{start}.{}", row.chain, end.unwrap_or_default())
     } else {
         let start = if from > 0 { format!(" from {} on", utc(from)) } else { String::new() };
         let and = if from > 0 { ", and" } else { "" };
@@ -2332,6 +2338,29 @@ mod tests {
     }
 
     #[test]
+    fn a_fork_is_named_without_an_end_and_with_the_first_fork_that_lacks_the_model() {
+        let (ours, other) = (model(), another());
+        let row = |from, fork: Option<&str>, model| Place { fork: fork.map(Into::into), ..place(1, from, model) };
+        let first = row(5, Some("0x5167e2a6"), Some(&ours));
+        let says = |next: &[Place]| {
+            let list = [std::slice::from_ref(&first), next].concat();
+            covered(&list, &first, end(&list, &first)).0
+        };
+        let start = "The model describes the fork 0x5167e2a6 of eip155:1 (from 1970-01-01T00:00:05Z on).";
+        assert_eq!(says(&[]), start);
+        // The next fork keeps the model, so the text is about the one after it.
+        let kept = row(9, Some("0x07c9462e"), Some(&ours));
+        let gone = row(20, Some("0xb58019c7"), None);
+        let end = "It is not listed for the fork 0xb58019c7 (from 1970-01-01T00:00:20Z on).";
+        assert_eq!(says(&[kept, gone]), format!("{start} {end}"));
+        // Another model for the same fork, or a row without one, is no new fork.
+        for fork in [Some("0x5167e2a6"), None] {
+            let end = "It is not listed from 1970-01-01T00:00:09Z on.";
+            assert_eq!(says(&[row(9, fork, Some(&other))]), format!("{start} {end}"));
+        }
+    }
+
+    #[test]
     fn show_prints_every_row_about_a_rule_its_model_and_the_programs() {
         let (mut world, _folder) = world(&[]);
         let ours = model();
@@ -2360,9 +2389,10 @@ mod tests {
             [
                 "example.org: The rule is known to be wrong. SSTORE refunds are wrong.",
                 "ethotype.eth: The model is outdated. SSTORE refunds are wrong.",
-                "example.org: The model describes the fork 0x5167e2a6 of eip155:1, which began at 1970-01-01T00:00:05Z.",
-                "example.org: The model describes the fork 0x07c9462e of eip155:1, which began at 1970-01-01T00:00:09Z. \
-                 The chain has another fork from 2027-01-26T00:00:00Z on. Amsterdam changes the EVM.",
+                "example.org: The model describes the fork 0x5167e2a6 of eip155:1 (from 1970-01-01T00:00:05Z on).",
+                "example.org: The model describes the fork 0x07c9462e of eip155:1 (from 1970-01-01T00:00:09Z on). \
+                 It is not listed for the fork 0xb58019c7 (from 2027-01-26T00:00:00Z on). Amsterdam changes \
+                 the EVM.",
                 "example.org and ethotype.eth: The model describes eip155:8453.",
                 &format!("ethotype.eth: The program {lean} is known to be wrong. SSTORE refunds are wrong."),
             ]
