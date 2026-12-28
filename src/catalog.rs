@@ -157,6 +157,11 @@ pub fn load(world: &dyn World, source: Option<&str>, browse: bool) -> Result<Cat
         library::saw(FILE, Some(&result), &extras(&path)?.1.proofs);
         return Ok(result);
     };
+    current(world, source, browse)?.ok_or_else(|| invalid!("{source} publishes no rules"))
+}
+
+/// The rules of a domain or of a publisher that is named by a CID. None if it has none any more. It can still have notices.
+pub fn current(world: &dyn World, source: &str, browse: bool) -> Result<Option<Catalog>> {
     let found = root::load(world, source, browse)?;
     let rules = match &found.publisher {
         Publisher::Document(document) => Some(Catalog::of(document)).filter(|rules| !rules.entries.is_empty()),
@@ -165,12 +170,11 @@ pub fn load(world: &dyn World, source: Option<&str>, browse: bool) -> Result<Cat
             root.rules.as_ref().map(read).transpose()?
         }
     };
-    let Some(result) = rules else { return Err(invalid!("{source} publishes no rules")) };
-    library::saw(source, Some(&result), &found.proofs());
+    library::saw(source, rules.as_ref(), &found.proofs());
     if !root::is_key(source) {
-        library::remember(source, &found, Some(&result))?;
+        library::remember(source, &found, rules.as_ref())?;
     }
-    Ok(result)
+    Ok(rules)
 }
 
 /// Where a domain or the publisher with this CID says that proofs are, for a choice that was saved from it. The rules

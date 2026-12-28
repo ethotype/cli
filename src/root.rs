@@ -166,7 +166,7 @@ pub fn load(world: &dyn World, source: &str, browse: bool) -> Result<Found> {
     let publisher = Publisher::decode(&key, &raw)?;
     if let Publisher::Document(document) = &publisher {
         gateway::bring(&document.blocks);
-        notices::heard(source, at, document, proved);
+        notices::heard(source, at, world.now(), document, proved);
     }
     Ok(Found { key, raw, publisher })
 }

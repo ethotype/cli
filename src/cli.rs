@@ -153,6 +153,53 @@ impl<'a> Question<'a> {
         Ok(())
     }
 
+    /// Whether one of the proofs in this directory gave an answer. Their libraries and premises are fetched like those of
+    /// any other proof, so with more places to ask it can be worth to try them `again`.
+    fn saved(
+        &self,
+        codes: &[Vec<u8>],
+        again: bool,
+        tried: &mut Tried,
+        visit: &mut dyn FnMut(Vec<Evidence>) -> Result<bool>,
+    ) -> Result<bool> {
+        for (path, proof) in self.world.saved(self.given.reference.unwrap_or(self.prop), &codes[0]) {
+            let name = display::filename(&path);
+            let mut more = Ok(true);
+            let mut ask = |evidence| {
+                self.world.progress(&format!("Checking {name} with Lean…"));
+                more = visit(evidence);
+                Ok(matches!(more, Ok(true)))
+            };
+            let proof = Proof::Block(proof);
+            let found = resolver::resolve(self.world, self.prop, &self.rule, codes, Some(&proof), tried, &mut ask);
+            if !more? {
+                return Ok(true);
+            }
+            if let Err(err) = found
+                && !again
+            {
+                self.world.progress(&format!("Leaving out {name}. {err}"));
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether one of the published proofs gave an answer, or the one that the user has chosen.
+    fn published(
+        &self,
+        codes: &[Vec<u8>],
+        tried: &mut Tried,
+        visit: &mut dyn FnMut(Vec<Evidence>) -> Result<bool>,
+    ) -> Result<bool> {
+        let mut done = false;
+        resolver::resolve(self.world, self.prop, &self.rule, codes, self.given.proof, tried, &mut |evidence| {
+            self.world.progress("Checking the proof with Lean…");
+            done = !visit(evidence)?;
+            Ok(!done)
+        })?;
+        Ok(done)
+    }
+
     /// Unverified evidence. Proofs in this directory come first, then published ones. Returns the source of a saved choice
     /// if its document was needed to find proofs and could not be read.
     fn candidates(
@@ -164,50 +211,24 @@ impl<'a> Question<'a> {
     ) -> Result<Option<String>> {
         // Another rule of this command can have needed them. Here all others come first again.
         library::ask_too(vec![]);
-        if self.given.proof.is_none() {
-            for (path, proof) in self.world.saved(self.given.reference.unwrap_or(self.prop), &codes[0]) {
-                let name = display::filename(&path);
-                let mut more = Ok(true);
-                let mut ask = |evidence| {
-                    self.world.progress(&format!("Checking {name} with Lean…"));
-                    more = visit(evidence);
-                    Ok(matches!(more, Ok(true)))
-                };
-                // The libraries and the premises of a proof here are fetched like those of any other.
-                let proof = Proof::Block(proof);
-                let tried = &mut Tried::default();
-                let found = resolver::resolve(self.world, self.prop, &self.rule, codes, Some(&proof), tried, &mut ask);
-                if !more? {
-                    return Ok(None);
-                }
-                if let Err(err) = found {
-                    self.world.progress(&format!("Leaving out {name}. {err}"));
-                }
-            }
+        let mut here = Tried::default();
+        if self.given.proof.is_none() && self.saved(codes, false, &mut here, visit)? {
+            return Ok(None);
         }
         match self.given.proof {
             Some(Proof::Block(_)) => {}
             Some(Proof::Cid(_)) => self.world.progress("Fetching this proof from IPFS…"),
             None => self.world.progress("Looking for a published proof…"),
         }
-        // Whether one of the published proofs gave an answer.
-        let mut published = || {
-            let mut done = false;
-            resolver::resolve(self.world, self.prop, &self.rule, codes, self.given.proof, tried, &mut |evidence| {
-                self.world.progress("Checking the proof with Lean…");
-                done = !visit(evidence)?;
-                Ok(!done)
-            })?;
-            Ok::<_, Error>(done)
-        };
         // What this search asks. With the user's own choice or many publishers, that is not every remembered one.
         let asked = self.world.sources();
-        let first = published();
+        let first = self.published(codes, tried, visit);
         if self.given.proof.is_some() {
             return first.map(|_| None);
         }
+        let mut again = || Ok(self.saved(codes, true, &mut here, visit)? || self.published(codes, tried, visit)?);
         let (found, unread) = match self.given.source {
-            Some(source) => self.source(source, &asked, first, &mut published),
+            Some(source) => self.source(source, &asked, first, &mut again),
             None => (first, None),
         };
         match found {
@@ -226,7 +247,7 @@ impl<'a> Question<'a> {
             return found.map(|_| unread);
         }
         self.world.progress(&format!("Asking {} for its proofs…", new.join(", ")));
-        match (published(), found) {
+        match (again(), found) {
             (Ok(true), _) => Ok(None),
             (Err(err), _) if err.kind != Kind::Ipfs => Err(err),
             // What failed before has failed again.
@@ -244,7 +265,7 @@ impl<'a> Question<'a> {
         source: &str,
         asked: &Result<Vec<String>>,
         first: Result<bool>,
-        published: &mut dyn FnMut() -> Result<bool>,
+        again: &mut dyn FnMut() -> Result<bool>,
     ) -> (Result<bool>, Option<String>) {
         // A list that cannot be read is no answer yet, if the source of this choice names another one.
         let failed = match (first, asked) {
@@ -257,7 +278,7 @@ impl<'a> Question<'a> {
         let read = catalog::indexes(self.world, source);
         let news = read.as_ref().is_ok_and(|named| named.iter().any(|index| !asked.contains(index)));
         match (failed, read) {
-            (_, Ok(_)) if news => (published(), None),
+            (_, Ok(_)) if news => (again(), None),
             (Some(err), _) => (Err(err), None),
             (None, Ok(_)) => (Ok(false), None),
             (None, Err(_)) => (Ok(false), Some(source.into())),
@@ -1233,7 +1254,7 @@ fn outdated(world: &dyn World) -> Result {
     // What a fixed root says never changes.
     for (label, domain) in sources.iter().filter(|(_, source)| !root::is_key(source)) {
         if !snapshots.contains_key(domain) {
-            snapshots.insert(domain, catalog::load(world, Some(domain), false)?.entries);
+            snapshots.insert(domain, catalog::current(world, domain, false)?.unwrap_or_default().entries);
         }
         let (old, new) = (&entries[label], snapshots[domain].get(label));
         remark(world, Some(domain), label, old);
@@ -1938,8 +1959,19 @@ mod tests {
         let (_, out, err) = run(&world, &["check", DOMAIN, &code]);
         assert!(out.contains(&format!("b PASS source=runtime proof={first} ")), "{out}{err}");
         assert_eq!((world.verified.take().len(), err.matches("Asking").count()), (1, 1), "{err}");
+        // A proof in this folder can need a premise that only the indexer has.
+        library::start(None);
+        let (top, leaf) = (Rule::plain(TERM.replace("True", "Prop")), Rule::plain(TERM.replace("True", "Type")));
+        let (top, leaf) = (world.publish(&top), world.publish(&leaf));
+        let link = Header { premises: vec![(vec![0], leaf.clone())], ..Header::new(Claim::Pass) };
+        world.saved = vec![(format!("a.{top}.pcc").into(), proof_of(&top, &link, b"\0", ""))];
+        let leaf = world.list(INDEXER, &leaf, b"\0", &made(&leaf, b"\0", ""));
+        world.verdicts.borrow_mut().push_back(Pass);
+        let (status, out, err) = run(&world, &["check", &top, &code]);
+        assert!(status == 0 && out.contains(&format!("components={leaf}")) && err.contains(&asking), "{out}{err}");
         // One that does not answer is no answer.
         library::start(None);
+        world.saved = vec![];
         world.broken.push(INDEXER.into());
         let (status, out, _) = run(&world, &["check", &prop, &code]);
         assert!(status == 2 && out.starts_with("UNKNOWN IPFS proof discovery failed."), "{out}");

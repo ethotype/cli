@@ -125,12 +125,13 @@ pub fn holds(key: &str) -> bool {
 
 /// Read one raw or DAG-CBOR block and check it against its CID.
 pub fn get(key: &str, limit: usize) -> Result<Vec<u8>> {
-    let block = fetch(key, limit)?;
+    let block = fetch(key, limit, 75)?;
     gateway::follow(key, &block);
     Ok(block)
 }
 
-fn fetch(key: &str, limit: usize) -> Result<Vec<u8>> {
+/// The same. An own node has so many seconds to find the block somewhere.
+fn fetch(key: &str, limit: usize, patience: u64) -> Result<Vec<u8>> {
     let gateway = |codec, limit| gateway::read(key, codec, limit);
     let folder = |codec, limit| gateway::given(key, codec, limit);
     // An indexer that the user has named beside a node can have a proof that nobody else has yet. It hears of nothing
@@ -145,7 +146,8 @@ fn fetch(key: &str, limit: usize) -> Result<Vec<u8>> {
             return Ok(block);
         }
     }
-    get_with(key, limit, &folder, if use_kubo() { None } else { Some(&gateway) }, &kubo).map_err(ours)
+    let gateway: Option<Gateway> = if use_kubo() { None } else { Some(&gateway) };
+    get_with(key, limit, &folder, gateway, &|args, data, _| kubo(args, data, patience)).map_err(ours)
 }
 
 /// Asks the folder of ETHOTYPE_BLOCKS and then the public gateways for one block of this codec and size.
@@ -238,18 +240,15 @@ fn read(source: &str) -> Result<Listing> {
         return indexer(source).map_err(|err| ours(invalid!("{source} has no answer. {}", err.text)));
     }
     let source = &if root::is_key(source) { source.into() } else { domains::resolve(source, false)?.0 };
-    let listed = gateway::is_listed(source);
-    let raw = if use_kubo() && !listed {
-        let folder = |codec, limit| gateway::given(source, codec, limit);
-        get_with(source, limits::BLOCK, &folder, None, &|args, data, _| kubo(args, data, 15)).map_err(ours)?
-    } else {
-        get(source, limits::BLOCK)?
-    };
+    // There can be many lists, so nobody waits long for one.
+    let raw = fetch(source, limits::BLOCK, 15)?;
     if valid(source, Codec::Raw) {
         return Listing::raw(&raw);
     }
     // A page of an indexer.
-    if listed && let Ok(page) = document::Page::decode(&raw) {
+    if gateway::is_listed(source)
+        && let Ok(page) = document::Page::decode(&raw)
+    {
         gateway::lists(blocks(&page.proofs));
     }
     if document::is_one(&raw) {

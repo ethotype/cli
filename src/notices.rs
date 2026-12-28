@@ -389,13 +389,14 @@ pub fn begin() {
     HEARD.with_borrow_mut(Vec::clear);
 }
 
-/// Note what this command has read from a domain or behind a CID, and keep it for the next one.
-pub fn heard(source: &str, at: u64, Document { replaced, places, indexers, .. }: &Document, proved: bool) {
+/// Note what this command has read from a domain or behind a CID, and keep it for the next one. The domain named it at
+/// the time `at`, and it is `now` by now, because its block took a while.
+pub fn heard(source: &str, at: u64, now: u64, Document { replaced, places, indexers, .. }: &Document, proved: bool) {
     let (replaced, places, indexers) = (replaced.clone(), places.clone(), indexers.clone());
     let said = Published::Document(Box::new(Document { replaced, places, indexers, ..Document::default() }));
     let source = Source::new(source);
     if proved {
-        take(&source, &Kept::default(), Answer { at, said: Ok(said.clone()) }, at, false);
+        take(&source, &Kept::default(), Answer { at, said: Ok(said.clone()) }, now, false);
     }
     HEARD.with_borrow_mut(|heard| heard.push(Heard { source, at, said, proved }));
 }
@@ -1134,16 +1135,18 @@ impl Scope<'_> {
     pub fn lines(&self, prop: &str, rule: &Rule) -> Result<Vec<String>> {
         let (mut voices, _) = self.heard();
         // Without a signature, what the document of the rule says is only more to read.
-        let named = |heard: &&Heard| !heard.proved && self.from.iter().any(|name| Source::new(name) == heard.source);
+        let counted = sources(self.watch.chosen.clone(), self.from);
+        let named = |heard: &&Heard| {
+            let author = self.from.iter().any(|name| Source::new(name) == heard.source);
+            !heard.proved && author && counted.contains(&heard.source)
+        };
         let voice = |Heard { source, said, .. }: &Heard| Voice {
             source: source.to_string(),
             author: true,
             home: source.is_default(),
             said: Rc::new(said.said()),
         };
-        if !self.is_nobody_asked() {
-            voices.extend(HEARD.with_borrow(|heard| heard.iter().filter(named).map(voice).collect::<Vec<_>>()));
-        }
+        voices.extend(HEARD.with_borrow(|heard| heard.iter().filter(named).map(voice).collect::<Vec<_>>()));
         let model = identity::model_cid(rule.model());
         let used = [Used::Rule(prop), Used::Model(&model)];
         let mut told: Vec<Told> = used.into_iter().flat_map(|used| replacements(&voices, used)).collect();
@@ -2038,6 +2041,25 @@ mod tests {
         // The copy has the time of the answer and not the time at which a command came to it.
         later(&world, FRESH - 60);
         assert_eq!(shown(&world, Some(ORG)).2, 2);
+    }
+
+    /// The block of a document can be slow, and another command can read a newer one meanwhile.
+    #[test]
+    fn a_document_that_took_a_while_replaces_no_newer_copy() {
+        let (_world, _folder) = world(&[]);
+        let newer = Published::document(document(&[wrong_row(&prop())], &[]));
+        let copy = |at: u64, published: &Published| Kept {
+            asked: Some(at),
+            read: Some(Read { at: Some(at), published: published.clone() }),
+            slow: 0,
+        };
+        store(ORG, &copy(105, &newer));
+        heard(ORG, 100, 110, &document(&[], &[]), true);
+        assert_eq!(load(ORG, 110), Some(copy(105, &newer)));
+        // It is the newer one if the other was read before.
+        heard(ORG, 106, 110, &document(&[], &[]), true);
+        assert_eq!(load(ORG, 110), Some(copy(106, &Published::document(document(&[], &[])))));
+        begin();
     }
 
     #[test]
@@ -3471,7 +3493,16 @@ mod tests {
                 assert!(run(&world, command).2.contains(&line), "{command:?}");
             }
             let (exit, out, err) = run(&world, &["outdated"]);
-            assert!(exit == 0 && err.matches(&line.replace("/rule:", "/mine:")).count() == 1, "{out}{err}");
+            let about_mine = line.replace("/rule:", "/mine:");
+            assert!(exit == 0 && err.matches(&about_mine).count() == 1, "{out}{err}");
+            // Also if the publisher has no rule any more.
+            let before = world.domains[DOMAIN].clone();
+            let nothing = published(&world, &document(&[wrong_row(&prop)], &[]));
+            world.domains.insert(DOMAIN.into(), nothing);
+            let (exit, out, err) = run(&world, &["outdated"]);
+            assert!(exit == 0 && err.contains(&about_mine), "{out}{err}");
+            assert!(out.contains(&format!("{DOMAIN}/mine {prop} -> removed\n")), "{out}");
+            world.domains.insert(DOMAIN.into(), before);
             // It takes the place of the copy, so a command that reads no document knows it too. Any command that reads the
             // document does that.
             publish(&mut world, &[], &[]);
@@ -3510,6 +3541,8 @@ mod tests {
             assert!(run(&world, &["show", &rule]).1.contains(&wrong));
             answers(&world, "mine", true);
             // Whoever leaves the publisher out has said so.
+            world.notices = Some(DEFAULT.into());
+            assert!(!run(&world, &["show", &rule]).1.contains(&wrong));
             world.unsigned.clear();
             publish(&mut world, &[wrong_row(&prop)], &[]);
             world.notices = Some("none".into());
