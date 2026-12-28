@@ -255,6 +255,16 @@ def container(image, home, env):
          image, "sleep", "3600"], text=True).strip()
 
 
+# What these publishers have published, with a rule of each. A trial asks for the documents themselves, so a new record of
+# a domain changes nothing about it.
+PUBLISHED = {
+    "wallet.winterlock.app": ("bafyreia7q2o6tqdtvbfkrcvbxvl6fsujya72fn3k563uxojflg3ek3ey5m", "sole-exit-permission-48h"),
+    "lending.winterlock.app": ("bafyreibu6vbkjdjbt4z2muyi7i473mrs7c2p63hnyfh3riac57anwgiiyu", "exact-transfer"),
+    "dex.winterlock.app": ("bafyreibdf57ads5psxhrfeulkzjupno35cnrwhlwkpcv56u7ue3uazqudu", "manager-only-entry"),
+    "johba37.eth": ("bafyreibkx2zycxdi6osihtg37vy473pdfcphlqaxgtdkwuv4pwrskfakvq", "sole-exit-permission-48h"),
+}
+
+
 def trial(image=None):
     """What a new user does, with nothing but Node.js and a network. Set ELAN_HOME or XDG_DATA_HOME to reuse Lean."""
     with tempfile.TemporaryDirectory() as temp:
@@ -272,11 +282,11 @@ def trial(image=None):
             box = container(image, home, env)
             inside = ["docker", "exec", f"--workdir={home / 'work'}", box]
 
-        def run(status, expected, *command):
+        def run(status, expected, *command, other=None):
             started = time.monotonic()
             done = subprocess.run([*inside, *command], env=None if inside else env, cwd=home / "work", stdin=subprocess.DEVNULL,
                                   timeout=1200, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            ok = done.returncode == status and expected in done.stdout
+            ok = done.returncode == status and expected in done.stdout or other is not None and other in done.stdout
             print(f"{'ok    ' if ok else 'FAILED'} {' '.join(command)}  {time.monotonic() - started:.0f}s", flush=True)
             if not ok:
                 message = f"Expected status {status} and {expected!r}, got {done.returncode}\n{done.stdout[-3000:]}"
@@ -292,18 +302,19 @@ def trial(image=None):
             # The page that npm shows is the README of the package. Its links must not need files beside it.
             run(0, f"/blob/v{version()}/docs/install.md", "sh", "-c",
                 'page="$(npm root -g)/ethotype/README.md"; ! grep "](docs/" "$page" && grep "docs/install.md" "$page"')
-            run(0, "wallet.winterlock.app/sole-exit-permission-48h", "ethotype", "list", "wallet.winterlock.app")
-            run(0, "lending.winterlock.app/exact-transfer", "ethotype", "list", "lending.winterlock.app")
-            run(0, "dex.winterlock.app/manager-only-entry", "ethotype", "list", "dex.winterlock.app")
-            run(0, "johba37.eth/sole-exit-permission-48h", "ethotype", "list", "johba37.eth")
+            for name, (key, rule) in PUBLISHED.items():
+                run(0, f"{key}/{rule}", "ethotype", "list", key)
+                # The record of a domain can name something older than this version. Then it was found and read too.
+                run(0, f"{name}/{rule}", "ethotype", "list", name, other=f"The record of {name} names no document")
+            exit_rule = "/".join(PUBLISHED["wallet.winterlock.app"])
             example = str(ROOT / "tests/contracts/runtime/ImmediateExit.hex")
             if image and "alpine" in image:
                 # Lean needs glibc. Say so instead of downloading it.
-                run(2, "glibc", "ethotype", "check", "wallet.winterlock.app/sole-exit-permission-48h", example)
+                run(2, "glibc", "ethotype", "check", exit_rule, example)
                 return
             # The first check installs Lean by itself.
             for name, status, verdict in (("ImmediateExit", 0, "PASS"), ("VendorVeto", 1, "FAIL"), ("Backdoor", 2, "UNKNOWN")):
-                run(status, f"\n{verdict} ", "ethotype", "check", "wallet.winterlock.app/sole-exit-permission-48h",
+                run(status, f"\n{verdict} ", "ethotype", "check", exit_rule,
                     str(ROOT / f"tests/contracts/runtime/{name}.hex"))
             run(0, "Ethotype is ready", "ethotype", "setup")
             run(0, "Created ethotype.toml", "ethotype", "init")
