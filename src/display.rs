@@ -46,11 +46,11 @@ fn digest() -> String {
         pin,
         include_bytes!("limits.rs"),
         include_bytes!("lean/layers.rs"),
-        lean_source!("PccLimits.lean"),
+        lean_source!("EthotypeLimits.lean"),
         lean_source!("Verify.lean"),
-        lean_source!("PccNames.lean"),
-        lean_source!("PccCodec.lean"),
-        lean_source!("PccModel.lean"),
+        lean_source!("EthotypeNames.lean"),
+        lean_source!("EthotypeCodec.lean"),
+        lean_source!("EthotypeModel.lean"),
         lean_source!("Predicate.lean"),
     ];
     hex(&sha256(&files.map(sha256).concat()))[..12].into()
@@ -315,9 +315,9 @@ pub fn library_overview(data: &Overview) -> String {
 mod tests {
     #[test]
     fn file_names_stay_in_their_line() {
-        assert_eq!(filename(Path::new("a b.pcc")), "a b.pcc");
-        assert_eq!(filename(Path::new("a\nPASS \u{1b}[2J.pcc")), "'a\\nPASS \\x1b[2J.pcc'");
-        assert_eq!(filename(Path::new("\u{202e}.pcc")), "'\\u202e.pcc'");
+        assert_eq!(filename(Path::new("a b.proof")), "a b.proof");
+        assert_eq!(filename(Path::new("a\nPASS \u{1b}[2J.proof")), "'a\\nPASS \\x1b[2J.proof'");
+        assert_eq!(filename(Path::new("\u{202e}.proof")), "'\\u202e.proof'");
     }
 
     use super::*;

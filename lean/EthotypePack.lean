@@ -1,9 +1,9 @@
-import PccCodec
+import EthotypeCodec
 import Lean.Environment
 import Lean.Util.Sorry
 
 open Lean
-namespace PCC
+namespace Ethotype.Checker
 
 /- A proof is written with types that its author declared, under names that the author chose, and the checker has the
    types of the rule under the names of their shapes. These functions find the author's types for those of a rule. -/
@@ -13,7 +13,7 @@ private def shipped (env : Environment) (n : Name) : Bool :=
   match env.getModuleIdxFor? n with
   | some i => (env.header.moduleNames[i.toNat]?).any fun module =>
       [`Init, `Std, `Lean].contains module.getRoot ||
-        (verifierModules ++ [`PccPack, `PccExport, `PccText, `PccStated]).contains module
+        (verifierModules ++ [`EthotypePack, `EthotypeExport, `EthotypeText, `EthotypeStated]).contains module
   | none => false
 
 /-- A term of the author with other names for some of its constants, like `renamed`, also inside the author's own
@@ -112,9 +112,9 @@ def ownTypes (env : Environment) (checker : Kernel.Environment) (brought : Array
           | none => authors := authors.insert shape author
   return (shapes, authors)
 
-end PCC
+end Ethotype.Checker
 
-namespace PCC.Producer
+namespace Ethotype.Checker.Producer
 /- Offline producer. Close the rule or proof, inline every
    producer-only definition and lemma, and preserve sharing via back references.
    Binder names and pretty-printing metadata have no kernel significance. -/
@@ -210,13 +210,13 @@ partial def pack (base producer : Environment) (contract : Expr) (e : Expr) : Pa
   return i
 
 /- The types that a rule brings. A type has no body that a table could write out, so the table declares it, and
-   under a name that its author did not choose: `PCC.Family.names` gives it the name of its shape. The shape is
+   under a name that its author did not choose: `Ethotype.Checker.Family.names` gives it the name of its shape. The shape is
    the type as the checker gets it. A definition of the author is written out in it, as in the term of a rule,
    another type of the author has the name of its own shape, and a constant of the model keeps its name. -/
 structure Shapes where
   shaped : NameMap Name := {}
   /-- The rows `t` of the rule, each after the types that it uses. -/
-  brought : Array PCC.Brought := #[]
+  brought : Array Ethotype.Checker.Brought := #[]
   /-- For each of them the types of the author, by the names that he gave them. -/
   authors : Array (List Name) := #[]
   /-- Definitions of the author, written out. -/
@@ -288,7 +288,7 @@ partial def canonical (base producer : Environment) (n : Name) : Shape Name := d
       return (ctor, ← canon base producer members info.type)
     return (member, v.numIndices, ← canon base producer members v.type, ctors)
   let (types, _) ← write.run {}
-  let names ← match PCC.Family.names { params := first.numParams, types } with
+  let names ← match Ethotype.Checker.Family.names { params := first.numParams, types } with
     | .ok names => pure names
     | .error reason => throw <| refused s!"it uses {reason}"
   let named := (members.zip names).foldl (fun map (member, name) => map.insert member name) ({} : NameMap Name)
@@ -299,8 +299,8 @@ partial def canonical (base producer : Environment) (n : Name) : Shape Name := d
     let mut written := #[]
     for (ctor, type) in ctors, k in List.range ctors.length do
       shaped := shaped.insert ctor (.str name s!"c{k}")
-      written := written.push (Constructor.mk (.str name s!"c{k}") (PCC.renamed named type))
-    rows := rows.push (InductiveType.mk name (PCC.renamed named type) written.toList)
+      written := written.push (Constructor.mk (.str name s!"c{k}") (Ethotype.Checker.renamed named type))
+    rows := rows.push (InductiveType.mk name (Ethotype.Checker.renamed named type) written.toList)
   -- A type that uses itself inside another type has further recursors, which the kernel names after the first type.
   for i in [1:first.numNested + 1] do
     shaped := shaped.insert (.str first.name s!"rec_{i}") (.str (names.headD first.name) s!"rec_{i}")
@@ -321,4 +321,4 @@ def closed (base producer : Environment) (rule : Name) : IO (Shapes × Expr) := 
   let ((body, _), shapes) ← ((canon base producer [] (mkConst rule)).run {}).run {}
   return (shapes, body)
 
-end PCC.Producer
+end Ethotype.Checker.Producer

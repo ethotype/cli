@@ -313,8 +313,8 @@ def build():
              Text().define("Own.limit", NAT, ("n", 3)).define("id", NAT, ("n", 3))),
             ("a model with a name twice", "A layer declares only new names", "is declared twice",
              Text().define("Own.limit", NAT, ("n", 3)).define("Own.limit", NAT, ("n", 4))),
-            ("a model with a name of the checker", "No text has a name that begins with _pcc", "is a name of the checker",
-             Text().define("Own.limit", NAT, ("n", 3)).define("_pcc.proof", NAT, ("n", 3))),
+            ("a model with a name of the checker", "No text has a name that begins with _ethotype", "is a name of the checker",
+             Text().define("Own.limit", NAT, ("n", 3)).define("_ethotype.proof", NAT, ("n", 3))),
             ("a model with a wrong definition", "The kernel checks every declaration", "the kernel rejected Own.limit",
              Text().define("Own.limit", NAT, c("Bool.true")))):
         parts = text_blocks(text.data())
@@ -560,7 +560,7 @@ def documents(v, found, rules, names):
     pairs = [(key, dag_cbor(ordered[key])) for key in sorted(ordered, key=lambda key: (len(key), key))]
     assert good == document_block(**whole) == mapped(*pairs) == changed()
     for name, because, data in (
-            ("a document of another format", "The format is pcc-root-v2", changed(format="pcc-root-v3")),
+            ("a document of another format", "The format is ethotype-document-v1", changed(format="ethotype-document-v2")),
             ("a document without a format", "The first question is what a block is", dag_cbor(whole)),
             ("a document with its keys in another order", "Shorter keys come first", mapped(*reversed(pairs))),
             ("a document with a key twice", "A key is there once", mapped(*pairs, pairs[-1])),
@@ -596,7 +596,7 @@ def documents(v, found, rules, names):
         v.list("document", name, data, because, DAG)
     page = undag(older)
     for name, because, data in (
-            ("a page of another format", "The format is pcc-page-v1", dag_cbor({**page, "format": "pcc-page-v2"})),
+            ("a page of another format", "The format is ethotype-page-v1", dag_cbor({**page, "format": "ethotype-page-v2"})),
             ("a page with proofs in another order", "The proofs are sorted by rule, contract and proof",
              dag_cbor({**page, "proofs": page["proofs"][::-1]})),
             ("a page with a byte more", "Nothing follows the block", older + b"\0")):

@@ -262,13 +262,13 @@ def open_for(folder, code, proof, *values):
 
 
 def named(work, name, proof, library, code=None, claim=None):
-    """The rows of a proof for another library, contract or claim, as NAME.pcc. Returns the block as a file."""
+    """The rows of a proof for another library, contract or claim, as NAME.proof. Returns the block as a file."""
     head, *rows = proof.decode().split("\n")
     version, old, rule, size, digest, _, *rest = head.split(" ")
     if code is not None:
         size, digest = len(code), sha256(code).hexdigest()
     text = "\n".join([" ".join([version, claim or old, rule, str(size), digest, library or "-", *rest]), *rows])
-    (work / f"{name}.pcc").write_text(text)
+    (work / f"{name}.proof").write_text(text)
     path = work / f"{name}.zlib"
     path.write_bytes(zlib.compress(text.encode(), 9))
     return path
@@ -328,7 +328,7 @@ def main(work):
     assert passes.split(b"\n")[0].decode() == proof_head(bytes.fromhex(CODES["three"]), "PASS", library=top.cid, rule=author.note["properties"]["three"]), passes
     files = {}
     for name, data in proofs.items():
-        (work / f"{name}.pcc").write_bytes(data)
+        (work / f"{name}.proof").write_bytes(data)
         files[name] = work / f"{name}.zlib"
         files[name].write_bytes(zlib.compress(data, 9))
 
@@ -380,7 +380,7 @@ def main(work):
 
 
 def refuse(work, world, name, reason, library=None, lean=None, code="three", table=None, wallet="", model="plain"):
-    """A proof that nobody may accept: NAME.pcc, and NAME.zlib as a wallet gets it.
+    """A proof that nobody may accept: NAME.proof, and NAME.zlib as a wallet gets it.
 
     With lean, the Lean checker gets these texts of libraries and must say the reason. With library, a wallet
     has these libraries beside its copy of the rule, and its answer must be UNKNOWN.
@@ -388,7 +388,7 @@ def refuse(work, world, name, reason, library=None, lean=None, code="three", tab
     if lean is not None:
         texts = [arg for path in lean for arg in ("--library", f"{path}.ndjson")]
         done = run("lean-check", "--model", f"{model}.ndjson", *texts, "verify", "three.expr", f"{code}.hex",
-                   f"{name}.pcc", cwd=work, status=(2,))
+                   f"{name}.proof", cwd=work, status=(2,))
         assert reason in done.stderr and not done.stdout, (name, reason, done.stdout, done.stderr[-600:])
     if library is not None:
         libraries = library if isinstance(library, list) else [library]
@@ -470,7 +470,7 @@ def meaning(work, world, table, text, low, top, proofs, **_):
         assert reason in done.stderr and not done.stdout, (args, done.stdout, done.stderr[-600:])
 
     jobs += [(tool, "The rule uses Lib.Small, but neither its model nor Init and Std", "--model", "plain.ndjson",
-              "--library", "mixed.ndjson", "verify", "small.expr", "three.hex", "small.pcc"),
+              "--library", "mixed.ndjson", "verify", "small.expr", "three.hex", "small.proof"),
              (refuse, work, world, "small", "", mixed, None, "three", small)]
     # A library declares only names that are new. One of the model, of Lean or of the checker is refused, with
     # the meaning that it has or with another one.
@@ -484,10 +484,10 @@ def meaning(work, world, table, text, low, top, proofs, **_):
         "again": ("Plain.Owned is declared below this layer already", text["plain"]),
         "model": ("Plain.Sized is declared below this layer already", defined("Plain.Sized")),
         "lean": ("Nat.succ_ne_zero is declared below this layer already", defined("Nat.succ_ne_zero")),
-        "ours": ("_pcc.predicate is a name of the checker", defined("_pcc.predicate")),
-        "answer": ("_pcc.answer.more is a name of the checker", defined("_pcc.answer.more")),
+        "ours": ("_ethotype.predicate is a name of the checker", defined("_ethotype.predicate")),
+        "answer": ("_ethotype.answer.more is a name of the checker", defined("_ethotype.answer.more")),
         # The checker has more than Init and Std. Its names keep their meaning too.
-        "checker": ("PCC.Limits.contract differs from the installed Lean", defined("PCC.Limits.contract")),
+        "checker": ("Ethotype.Checker.Limits.contract differs from the installed Lean", defined("Ethotype.Checker.Limits.contract")),
     }
     for name, (reason, changed) in cases.items():
         (work / f"{name}.ndjson").write_bytes(changed)
@@ -663,15 +663,15 @@ def chains(work, world, table, text, low, top, proofs, files, **_):
     plain = ("--model", "plain.ndjson", "--library", "lemmas.ndjson")
     for args, reason in (
             (("lean-check", *plain, "inspect", "three.expr"), "A rule never names a library"),
-            (("lean-check", "--library", "lemmas.ndjson", "verify", "three.expr", "three.hex", "single.pcc"),
+            (("lean-check", "--library", "lemmas.ndjson", "verify", "three.expr", "three.hex", "single.proof"),
              "neither its model nor Init and Std"),
             # The same text on another model is another library than the one that the proof names.
-            (("lean-check", "--library", "lemmas.ndjson", "verify", "short.expr", "three.hex", "single.pcc"),
+            (("lean-check", "--library", "lemmas.ndjson", "verify", "short.expr", "three.hex", "single.proof"),
              "No proof names the library"),
-            (("lean-check", "--library", "lemmas.ndjson", "verify", "short.expr", "three.hex", "stray.pcc"),
+            (("lean-check", "--library", "lemmas.ndjson", "verify", "short.expr", "three.hex", "stray.proof"),
              "the kernel rejected Lib."),
             (("lean-check", "--model", "plain.ndjson", *["--library", "lemmas.ndjson"] * 5, "verify", "three.expr",
-              "three.hex", "single.pcc"), "at most 4 libraries")):
+              "three.hex", "single.proof"), "at most 4 libraries")):
         done = run(*args, cwd=work, status=(2,))
         assert reason in done.stderr and not done.stdout, (args, done)
     return len(jobs) + 7

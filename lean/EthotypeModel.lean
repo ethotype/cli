@@ -1,4 +1,4 @@
-import PccCodec
+import EthotypeCodec
 import Lean.Data.Json
 
 /- Load the Lean definitions that a rule pins by its CID, and the libraries that a proof names. They arrive as data
@@ -9,7 +9,7 @@ import Lean.Data.Json
    only names that nothing below it has. A rule uses its model and the base and nothing else. So a rule means
    exactly what its pinned definitions say, whoever wrote them and whatever a library adds. -/
 open Lean
-namespace PCC.Model
+namespace Ethotype.Checker.Model
 
 structure Tables where
   names : Std.HashMap Nat Name := {(0, .anonymous)}
@@ -177,8 +177,8 @@ private def State.declare (state : State) (row : Json) : Parse State := do
   let mut shaped := false
   for part in parts do
     let name := (← t.constant part).name
-    -- The checker names its own declarations like this, such as _pcc.predicate and _pcc.proof.
-    if name.getRoot == `_pcc then throw s!"{name} is a name of the checker"
+    -- The checker names its own declarations like this, such as _ethotype.predicate and _ethotype.proof.
+    if name.getRoot == `_ethotype then throw s!"{name} is a name of the checker"
     if name.isAnonymous then throw "a declaration has no name"
     if declared.contains name then throw s!"{name} is declared twice"
     if (state.below.find? name).isSome then throw s!"{name} is declared below this layer already"
@@ -215,7 +215,7 @@ def spent (env : Kernel.Environment) : Nat := Id.run do
   let one := mkRawNatLit 1
   let type := mkApp3 (mkConst `Eq [.succ .zero]) (mkConst `Nat) one one
   let value := mkApp2 (mkConst `Eq.refl [.succ .zero]) (mkConst `Nat) one
-  let decl := Declaration.thmDecl { name := `_pcc.spent, levelParams := [], type, value }
+  let decl := Declaration.thmDecl { name := `_ethotype.spent, levelParams := [], type, value }
   let mut (low, high) := (0, 2 ^ 40)
   while high - low > 1 do
     let middle := (low + high) / 2
@@ -523,4 +523,4 @@ def Source.stack (source : Source) (base producer : Kernel.Environment)
     seen := { top := env, levels := seen.levels.push env, shapes }
   return seen
 
-end PCC.Model
+end Ethotype.Checker.Model

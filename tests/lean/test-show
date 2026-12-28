@@ -121,7 +121,7 @@ def suite(desk):
     shown("names", of_model, [unfolded + "\n\ndef Own.odd : Prop :=\nOwn.«a=b» = «term_∧»"], model, ["Own.odd"])
     cases.append(("a name that is none", "neither its model nor Init and Std of its Lean declare it",
                   partial(desk.inspect, rule_table(fun(BYTES, body=eq(c("Own.a=b"), ("n", 1)))), model=model)))
-    for name in ("Own", "Own.absent", "Nat.add_comm", "ByteArray.absent", "PCC.decode", "Lean.Expr", "T1.size.x"):
+    for name in ("Own", "Own.absent", "Nat.add_comm", "ByteArray.absent", "Ethotype.Checker.decode", "Lean.Expr", "T1.size.x"):
         cases.append((f"not in the model: {name}", "expected a definition or a type of the model",
                       partial(desk.inspect, rule_table(of_model), name, model=model)))
 

@@ -1,9 +1,9 @@
-//! Every limit of the formats and of a check. The numbers are in lean/PccLimits.lean, which the checker imports and
+//! Every limit of the formats and of a check. The numbers are in lean/EthotypeLimits.lean, which the checker imports and
 //! which this file reads when the program is built. docs/format.md has them as a table.
 
 /// The value of `def name := value` in that file. A name that it lacks is an error of the compiler.
 const fn limit(name: &str) -> u64 {
-    let (text, name) = (include_bytes!("../lean/PccLimits.lean"), name.as_bytes());
+    let (text, name) = (include_bytes!("../lean/EthotypeLimits.lean"), name.as_bytes());
     let (before, after) = (b"\ndef ", b" := ");
     let mut start = 0;
     while start + before.len() + name.len() + after.len() < text.len() {
@@ -103,7 +103,7 @@ mod tests {
             Some((cells.next()?.strip_suffix('`')?.into(), digits(cells.next()?)))
         };
         let table: Vec<_> = include_str!("../docs/format.md").lines().filter_map(row).collect();
-        let source = include_str!("../lean/PccLimits.lean");
+        let source = include_str!("../lean/EthotypeLimits.lean");
         let defs = source.lines().filter_map(|line| line.strip_prefix("def ")?.split_once(" := "));
         let defs: Vec<_> = defs.map(|(name, value)| (name.to_string(), value.to_string())).collect();
         assert!(defs.len() > 30);

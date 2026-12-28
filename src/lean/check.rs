@@ -57,7 +57,7 @@ impl Folder {
     pub fn add(&mut self, rule: &Rule, proof: &[u8], contracts: &[usize], premises: &[usize]) -> Result {
         let at = self.graph.lines().count();
         self.write(&format!("n{at}.expr"), rule)?;
-        self.write(&format!("n{at}.pcc"), proof)?;
+        self.write(&format!("n{at}.proof"), proof)?;
         let premises = if premises.is_empty() { "-".into() } else { composition::csv(premises) };
         let _ = writeln!(self.graph, "{} {premises}", composition::csv(contracts));
         Ok(())
@@ -111,7 +111,7 @@ pub fn ask(question: Question, log: &mut Log, limit: Limit) -> Result<String> {
     let kept = if again { None } else { checker.as_deref() };
     let (layers, staged) = below(work.path(), kept, model, libraries, true, log, limit)?;
     // Importing takes longest, so Lean imports everything once, for the compiled checker and for the kernel.
-    let program = b"import Verify\nexample := keepImports%\ndef main := PCC.main\n";
+    let program = b"import Verify\nexample := keepImports%\ndef main := Ethotype.Checker.main\n";
     let program = file("Check.lean", program)?;
     let mut command = toolchain::command("lean")?;
     super::imports(&mut command, &[work.path()])?;

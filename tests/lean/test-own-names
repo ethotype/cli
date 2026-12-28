@@ -26,18 +26,18 @@ def listed (env : Kernel.Environment) : Std.HashMap Name Nat := Id.run do
 
 def answer (env : Kernel.Environment) (name : Name) : IO String := do
   try
-    discard <| (PCC.audit env name).run {}
+    discard <| (Ethotype.Checker.audit env name).run {}
     return "accepted"
   catch err => return toString err
 
 #eval show IO Unit from do
   let env := (← importModules #[{ module := `Verify }] {}).toKernelEnv
-  let own := PCC.verifierModules
+  let own := Ethotype.Checker.verifierModules
   unless own.all env.header.moduleNames.contains do throw <| .userError "a module of the checker is missing"
   let mut refused := 0
   for (name, i) in listed env do
-    unless (PCC.declaredIn? env name).map (·.toNat) == some i do
-      throw <| .userError s!"{name} is of {env.header.moduleNames[i]!}, not {(PCC.declaredIn? env name).map (·.toNat)}"
+    unless (Ethotype.Checker.declaredIn? env name).map (·.toNat) == some i do
+      throw <| .userError s!"{name} is of {env.header.moduleNames[i]!}, not {(Ethotype.Checker.declaredIn? env name).map (·.toNat)}"
     -- The audit refuses the names of these modules and no other name for this reason.
     let module := env.header.moduleNames[i]!
     if own.contains module then
@@ -51,7 +51,7 @@ def answer (env : Kernel.Environment) (name : Name) : IO String := do
   let declaration := Declaration.defnDecl
     { name := `Added, levelParams := [], type := mkConst `Nat, value := mkRawNatLit 1, hints := .opaque, safety := .safe }
   let .ok added := env.addDeclCore 5000000 8192 declaration none | throw <| .userError "not added"
-  unless (PCC.declaredIn? added `Added).isNone && (PCC.declaredIn? added `Absent).isNone do
+  unless (Ethotype.Checker.declaredIn? added `Added).isNone && (Ethotype.Checker.declaredIn? added `Absent).isNone do
     throw <| .userError "a new name is of a module"
   unless (← answer added `Added) == "accepted" do throw <| .userError "a new name is refused"
   IO.println s!"all {(listed env).size} names agree"
@@ -73,8 +73,8 @@ def same (a b : ConstantInfo) : Bool :=
 
 #eval show IO Unit from do
   let env ← importModules #[{ module := `Verify }] {}
-  let shared := (← PCC.Model.Stack.base (← PCC.Model.shareBase env)).env
-  let read := (← PCC.Model.base).toKernelEnv
+  let shared := (← Ethotype.Checker.Model.Stack.base (← Ethotype.Checker.Model.shareBase env)).env
+  let read := (← Ethotype.Checker.Model.base).toKernelEnv
   unless shared.header.moduleNames == read.header.moduleNames do throw <| .userError "other modules"
   unless read.header.moduleNames.all fun name => [`Init, `Std].contains name.getRoot do throw <| .userError "a module of Lean"
   let mut count := 0
@@ -111,17 +111,17 @@ def work : Expr × Expr :=
     mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Nat) (mkRawNatLit 3000))
 
 /-- A type with 300 constructors, each with 20 arguments, under the name of its shape. -/
-def large : IO PCC.Brought := do
+def large : IO Ethotype.Checker.Brought := do
   let arrow := mkForall .anonymous .default (mkConst ``Nat)
   let made := fun (name : Name) =>
     let ctor := (List.range 20).foldl (fun e _ => arrow e) (mkConst name)
     InductiveType.mk name (.sort 1) ((List.range 300).map fun k => ⟨.str name s!"c{k}", ctor⟩)
-  let family : PCC.Family := { params := 0, types := [(`X, 0, .sort 1, (made `X).ctors.map fun c => (c.name, c.type))] }
+  let family : Ethotype.Checker.Family := { params := 0, types := [(`X, 0, .sort 1, (made `X).ctors.map fun c => (c.name, c.type))] }
   let [name] ← IO.ofExcept family.names | throw <| .userError "no name"
   return ⟨0, [made name]⟩
 
 #eval show IO Unit from do
-  let env := (← PCC.Model.base).toKernelEnv
+  let env := (← Ethotype.Checker.Model.base).toKernelEnv
   let start ← counted env
   -- What counting itself leaves is a little different each time.
   let step := 2 * ((← counted env) - start)
@@ -132,11 +132,11 @@ def large : IO PCC.Brought := do
   let mut next ← counted env
   unless next - last > 5 * step do throw <| .userError s!"only {next - last} steps"
   let types ← large
-  let rule : PCC.Rule := { term := work.1, inputs := ⟨0, 0⟩, env, brought := #[(types, #[])] }
+  let rule : Ethotype.Checker.Rule := { term := work.1, inputs := ⟨0, 0⟩, env, brought := #[(types, #[])] }
   IO.FS.writeFile "layer.ndjson" (← IO.FS.readFile "small.ndjson")
-  let jobs : List (String × IO Unit) := [("a proof", discard <| PCC.prove env "work" `work work.1 work.2),
-    ("a statement", PCC.fix env ⟨0, 0⟩ work.1), ("the types of a rule", discard <| PCC.meet env rule),
-    ("a model", discard <| PCC.Model.load env "layer.ndjson" .model)]
+  let jobs : List (String × IO Unit) := [("a proof", discard <| Ethotype.Checker.prove env "work" `work work.1 work.2),
+    ("a statement", Ethotype.Checker.fix env ⟨0, 0⟩ work.1), ("the types of a rule", discard <| Ethotype.Checker.meet env rule),
+    ("a model", discard <| Ethotype.Checker.Model.load env "layer.ndjson" .model)]
   for (what, job) in jobs do
     last ← counted env
     job

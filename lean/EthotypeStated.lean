@@ -1,9 +1,9 @@
-import PccExport
-import PccPack
+import EthotypeExport
+import EthotypePack
 import Predicate
-import PccNames
-import PccModel
-import PccText
+import EthotypeNames
+import EthotypeModel
+import EthotypeText
 import Lean.Meta.AppBuilder
 
 /- Offline producer. An author states a rule in a file and proves theorems about it in others. This reads both, and
@@ -12,8 +12,8 @@ import Lean.Meta.AppBuilder
    Nothing here is trusted. What it reads in a statement is a suggestion for a proof table. The checker writes the
    statement itself, from the rule, the contract and the first line of the table, and sees nothing of the author's
    modules. A mistake here gives a table that it refuses. -/
-open Lean Meta PCC.Producer
-namespace PCC.Stated
+open Lean Meta Ethotype.Checker.Producer
+namespace Ethotype.Checker.Stated
 
 /- Names for a rule -/
 
@@ -50,7 +50,7 @@ private def Origin.whole (origin : Origin) (n : Name) : String :=
 mutual
 
 /-- The row of a term of the author. A definition with a name is a row of its own, and one without a name is written
-    out. For the rest see `PCC.Producer.canon`, which writes the term for the rule. -/
+    out. For the rest see `Ethotype.Checker.Producer.canon`, which writes the term for the rule. -/
 private partial def spell (e : Expr) : Naming Nat := do
   if let some i := (← get).ids[(⟨e⟩ : Export.Exact)]? then return i
   let origin ← read
@@ -117,7 +117,7 @@ end
     type, and no variable but the contract under its usual name. -/
 private def names (env base : Environment) (shapes : Shapes) (value : Expr) : IO (Option (Array String)) := do
   let ours := (← imported.get).getD base
-  -- See `PCC.Names.declare`, which refuses the same.
+  -- See `Ethotype.Checker.Names.declare`, which refuses the same.
   let value? := fun (n : Name) => match env.find? n with
     | some info => !(info.type matches .forallE .. | .sort _)
     | none => false
@@ -205,7 +205,7 @@ def agrees (source : Model.Source) (module name : Name) (path : String) : IO Uni
   let body := respelled env shapes (mkConst name)
   let goal := mkApp3 (mkConst `Eq [.succ .zero]) info.type body term
   let proof := mkApp2 (mkConst `Eq.refl [.succ .zero]) info.type body
-  let decl := Declaration.thmDecl { name := `_pcc.same, levelParams := [], type := goal, value := proof }
+  let decl := Declaration.thmDecl { name := `_ethotype.same, levelParams := [], type := goal, value := proof }
   let same : Option Bool ← alone fun _ => do
     let mut kernel := env.toKernelEnv
     for types in brought do if let .ok (next, _) := bring kernel types then kernel := next
@@ -465,7 +465,7 @@ def proofs (source : Model.Source) (path out : String) : IO Unit := do
       rules[i]?.map fun rule => { rule := mkConst rule.name, contracts : Premise }
     let goal := withTest (← statement found.claim (mkConst rule.name) contract rule.inputs premises) found.evaluator
     let same := fun (type value : Expr) => alone fun _ => return (env.toKernelEnv.addDeclCore 0 Limits.depth.toUSize
-      (.thmDecl { name := `_pcc.stated, levelParams := [], type, value }) none).toOption.isSome
+      (.thmDecl { name := `_ethotype.stated, levelParams := [], type, value }) none).toOption.isSome
     if ← same goal found.proof then proved := proved.push found else
       let codes := mkApp3 (mkConst `Eq [.succ .zero]) (mkConst ``ByteArray) found.code contract
       problems := problems.push <| if ← same codes (mkApp2 (mkConst `Eq.refl [.succ .zero]) (mkConst ``ByteArray) contract) then
@@ -540,18 +540,18 @@ def count (source : Model.Source) (rule hex digest proof : String) (rest : List 
   let premises ← (named.zip table.premises).mapM fun (path, contracts) => do
     return { rule := (← readRule model path).term, contracts : Premise }
   let types ← meet model read
-  let (_, ruled) ← steps types (define `_pcc.rule read.inputs.rule read.term)
+  let (_, ruled) ← steps types (define `_ethotype.rule read.inputs.rule read.term)
   let goal := withTest (← statement table.claim read.term contract read.inputs premises) table.evaluator
   let env ← meet below.top read
-  let (_, stated) ← steps env (define `_pcc.goal (mkSort .zero) goal)
-  let (_, proved) ← steps env (.thmDecl { name := `_pcc.proof, levelParams := [], type := goal, value := table.term })
+  let (_, stated) ← steps env (define `_ethotype.goal (mkSort .zero) goal)
+  let (_, proved) ← steps env (.thmDecl { name := `_ethotype.proof, levelParams := [], type := goal, value := table.term })
   let row ← match table.evaluator, (rest.dropWhile (· != "/")).drop 1 with
     | some f, value :: values => do
       let test := mkAppN f ((value :: values).toArray.map fun v => mkRawNatLit v.toNat!)
       let result ← ofExcept (Kernel.whnf (Environment.ofKernelEnv env) {} test |>.mapError fun _ => IO.userError "no answer")
       let type := mkApp3 (mkConst `Eq [.succ .zero]) (mkConst `Bool) test result
       let value := mkApp2 (mkConst `Eq.refl [.succ .zero]) (mkConst `Bool) result
-      pure (toString (← steps env (.thmDecl { name := `_pcc.row, levelParams := [], type, value })).2)
+      pure (toString (← steps env (.thmDecl { name := `_ethotype.row, levelParams := [], type, value })).2)
     | _, _ => pure "-"
   IO.println s!"STEPS {ruled} {stated} {proved} {row}"
 
@@ -572,14 +572,14 @@ def cost (source : Model.Source) : IO Unit := do
       steps := steps.push (toString loaded.steps)
   IO.println s!"LAYERS {" ".intercalate steps.toList}"
 
-end PCC.Stated
+end Ethotype.Checker.Stated
 
-namespace PCC.Author
+namespace Ethotype.Checker.Author
 
 /-- The program for the files of an author. After the layers, one of
 
       text BELOW NAME KIND OUT TEXT…         a module with these texts, on the module BELOW or, for -, on Lean's own
-      model … and library …                  see `PCC.Export.main`
+      model … and library …                  see `Ethotype.Checker.Export.main`
       rule MODULE NAME HEADER OUT NAMES      the table of a rule, and its names
       agrees MODULE NAME TABLE               whether the project reads that rule alike
       missing MODULE NAME                    why there is no such table
@@ -603,4 +603,4 @@ unsafe def main (args : List String) : IO Unit := do
   | "count" :: rule :: hex :: digest :: proof :: rest => Stated.count source rule hex digest proof rest
   | _ => throw <| IO.userError "expected something to do"
 
-end PCC.Author
+end Ethotype.Checker.Author

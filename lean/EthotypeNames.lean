@@ -8,7 +8,7 @@ import Predicate
    again, and that has to be the table of the rule. So it can only choose names, and where to put a name in place of
    a part of the rule. -/
 open Lean
-namespace PCC
+namespace Ethotype.Checker
 
 /-- What a block of names declares, in its order. The types are still under the names of their shapes, and their terms
     have the names that are shown. -/
@@ -223,4 +223,4 @@ def declare (names : Names) (ours model : Kernel.Environment) : IO Kernel.Enviro
   if let some name := names.variables.find? firsts.contains then refuse s!"the variable {name} hides another name"
   return env
 
-end PCC.Names
+end Ethotype.Checker.Names

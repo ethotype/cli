@@ -296,7 +296,7 @@ def limits(desk):
 
 
 def names_rows():
-    text = (Path(__file__).resolve().parents[2] / "lean/PccLimits.lean").read_text()
+    text = (Path(__file__).resolve().parents[2] / "lean/EthotypeLimits.lean").read_text()
     return int(text.split("def namesRows := ")[1].split("\n")[0])
 
 

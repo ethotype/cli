@@ -193,7 +193,7 @@ def named(work, name, proof, library, code=None):
     if code is not None:
         size, digest = len(code), sha256(code).hexdigest()
     text = "\n".join([" ".join([version, claim, rule, str(size), digest, library.cid, *rest]), *rows])
-    (work / f"{name}.pcc").write_text(text)
+    (work / f"{name}.proof").write_text(text)
     path = work / f"{name}.zlib"
     path.write_bytes(zlib.compress(text.encode(), 9))
     return path
@@ -254,7 +254,7 @@ def main(work):
     above, proofs, files = {"lemmas": low, "top": top, "mixed": mixed}, {}, {}
     for name, (term, contract, library, *claim) in PROOFS.items():
         proofs[name] = proof(term, code[contract], *claim, library=above[library].cid if library else None)
-        (work / f"{name}.pcc").write_bytes(proofs[name])
+        (work / f"{name}.proof").write_bytes(proofs[name])
         files[name] = work / f"{name}.zlib"
         files[name].write_bytes(zlib.compress(proofs[name], 9))
     # What the tool of the checker reads.
@@ -309,7 +309,7 @@ def main(work):
     assert kept(home) == (set(modules), set())
     # A theorem that rests on sorryAx is refused when its library and its model are modules too.
     done = run(home, "lean-check", "--model", "plain.ndjson", "--library", "mixed.ndjson", "verify", "three.expr", "two.hex",
-               "cheat.pcc", cwd=work, status=(2,))
+               "cheat.proof", cwd=work, status=(2,))
     assert "forbidden axiom sorryAx" in done.stderr and not done.stdout, done
     # A proof with libraries and one without them on kept layers have the processor time of a check that replays the
     # texts, 150 and 60 seconds, and its memory with room for the modules. So a proof whose own check takes
@@ -323,7 +323,7 @@ def main(work):
     # The parts below have users of their own, so that they can run side by side.
     users = {name: user(work, name, home, cold) for name, cold in (
         ("failures", True), ("open", False), ("off", False), ("forged", False), ("unused", False))}
-    sorry_tool = ("lean-check", "--model", "plain.ndjson", "--library", "sorry.ndjson", "verify", "three.expr", "three.hex", "sorry.pcc")
+    sorry_tool = ("lean-check", "--model", "plain.ndjson", "--library", "sorry.ndjson", "verify", "three.expr", "three.hex", "sorry.proof")
     *counts, removed = together(
         (damage, home, stack, two_layers, three, files["pass"], cold[0]),
         (failures, work, users["failures"], world, low, top, table, copy, three, files, two_layers, answer_free),
@@ -367,7 +367,7 @@ def failures(work, home, world, low, top, table, copy, code, files, two_layers, 
     # A library that the kernel refuses: it names a theorem of the library that it should rest on. A model that
     # the kernel refuses: the text of a library. And a proof that is refused after its layers were replayed.
     lost = Layer(top.text, world)
-    cases = [(copy(table, world, lost), named(work, "lost", (work / "pass.pcc").read_bytes(), lost)),
+    cases = [(copy(table, world, lost), named(work, "lost", (work / "pass.proof").read_bytes(), lost)),
              (copy(table, Layer(low.text)), files["alone"]),
              (answer_free, files["sorry"])]
     together(*((check, home, folder, code, proof, "UNKNOWN") for folder, proof in cases))

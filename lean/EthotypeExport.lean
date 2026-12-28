@@ -1,12 +1,12 @@
-import PccPack
-import PccModel
+import EthotypePack
+import EthotypeModel
 import Predicate
 import Verify
 import Lean.Data.Json
 import Lean.Meta.Instances
 
 /- Offline producer. Write what the Lean modules of an author define, and what that needs, as data: the rows of
-   lean4export 3.1 that PCC.Model.load reads. Everything that the base declares is left out, because the checker has
+   lean4export 3.1 that Ethotype.Checker.Model.load reads. Everything that the base declares is left out, because the checker has
    the same base.
 
    A library is written the same way, with theorems and their proofs. It also leaves out what the model and the
@@ -17,8 +17,8 @@ import Lean.Meta.Instances
    written as them everywhere, with their constructors and their recursors. Everything else that Lean made for
    such a type of the author, like `casesOn` and the functions for its fields, is a definition like any other
    and keeps its name. -/
-open Lean PCC.Producer
-namespace PCC.Export
+open Lean Ethotype.Checker.Producer
+namespace Ethotype.Checker.Export
 
 /-- Import modules of an author. Lean cannot map a file of a module a second time, and would read all of it again. So
     what this program has imported itself is taken from there, see `keepImports%`. It takes the same modules as
@@ -113,7 +113,7 @@ private def binder : BinderInfo → Json
   | .strictImplicit => "strictImplicit"
   | .instImplicit => "instImplicit"
 
-/-- A term without metadata, see PCC.Model.bare. -/
+/-- A term without metadata, see Ethotype.Checker.Model.bare. -/
 partial def expr (e : Expr) : Export Nat := do
   if let some i := (← get).exprs[(⟨e⟩ : Exact)]? then return i
   let binding := fun key n type body info => do
@@ -147,8 +147,8 @@ private def levelParams (ns : List Name) : Export Json := do
 
 /-- A term as it is written: without metadata, and with the names of their shapes for the types that rules bring. -/
 def tidy (ctx : Context) (e : Expr) : Expr :=
-  let e := PCC.Model.bare e
-  if ctx.shaped.isEmpty then e else PCC.renamed ctx.shaped e
+  let e := Ethotype.Checker.Model.bare e
+  if ctx.shaped.isEmpty then e else Ethotype.Checker.renamed ctx.shaped e
 
 mutual
 
@@ -161,7 +161,7 @@ partial def constant (c : Name) : Export Unit := do
   let ctx ← read
   -- A type that a rule brings is written as the rule has it, not as the author declared it.
   if let some shape := ctx.shaped.find? c then return ← constant shape
-  if (PCC.shapeType? c).isSome then
+  if (Ethotype.Checker.shapeType? c).isSome then
     if (ctx.below.find? c).isSome then return
     match ctx.shapes.find? c with
     | some (.inductInfo v) => return ← family v ctx.shapes
@@ -300,20 +300,20 @@ def starts (env : Environment) (below : Kernel.Environment) (modules : List Name
 
 /-- Write what these names need to a file, on top of `below`. `brought` are the types of the rules that a library is for,
     and of the libraries below it. Returns the names that are written. -/
-def write (env base : Environment) (below : Kernel.Environment) (brought : Array PCC.Brought) (kind path : String)
+def write (env base : Environment) (below : Kernel.Environment) (brought : Array Ethotype.Checker.Brought) (kind path : String)
     (start : List Name) : IO NameSet := do
   -- The types that the rules bring, as the kernel has them on what the library rests on.
   let mut shapes := below
   for types in brought do
     if (types.types.head?.bind (shapes.find? ·.name)).isNone then
-      match PCC.bring shapes types with
+      match Ethotype.Checker.bring shapes types with
       | .ok (next, _) => shapes := next
       | .error reason => throw <| IO.userError s!"invalid type of a rule that this library is for: {reason}"
-  let shaped := (PCC.ownTypes env below brought).1
+  let shaped := (Ethotype.Checker.ownTypes env below brought).1
   let listed := fun (found : NameMap NameSet) (n : Name) (info : ConstantInfo) => match info with
     | .recInfo v => v.all.foldl (fun found type => found.insert type ((found.find? type).getD {} |>.insert n)) found
     | _ => found
-  let recursors := (PCC.added below shapes).foldl (fun found info => listed found info.name info) (env.constants.fold (init := {}) listed)
+  let recursors := (Ethotype.Checker.added below shapes).foldl (fun found info => listed found info.name info) (env.constants.fold (init := {}) listed)
   IO.FS.withFile path .write fun out => do
     out.putStrLn <| Json.compress <| Json.mkObj [("meta", Json.mkObj [
       ("exporter", Json.mkObj [("name", "ethotype"), ("version", "1")]),
@@ -335,7 +335,7 @@ private def takeRules : List String → List String × List String
     Prints how many names the text starts from, and those that cannot be in one. -/
 def main (args : List String) : IO Unit := do
   initSearchPath (← findSysroot)
-  let (rests, args) ← PCC.Model.Source.take args
+  let (rests, args) ← Ethotype.Checker.Model.Source.take args
   let (rules, args) := takeRules args
   let kind :: path :: modules@(_ :: _) := args |
     throw <| IO.userError "expected a model or a library, an output path and modules"
@@ -346,11 +346,11 @@ def main (args : List String) : IO Unit := do
   let base ← base
   let mut brought := #[]
   for rule in rules do
-    let some (_, found) := PCC.decode (← PCC.readTable rule).2 | throw <| IO.userError s!"invalid rule table {rule}"
+    let some (_, found) := Ethotype.Checker.decode (← Ethotype.Checker.readTable rule).2 | throw <| IO.userError s!"invalid rule table {rule}"
     brought := brought ++ found
   -- A library below can declare types under the names of their shapes too, for these rules or for others. The
   -- author's types with those shapes are written as them as well.
-  let own := fun loaded found => PCC.renamed (PCC.ownTypes env loaded (brought ++ found)).1
+  let own := fun loaded found => Ethotype.Checker.renamed (Ethotype.Checker.ownTypes env loaded (brought ++ found)).1
   let lower ← rests.stack base.toKernelEnv env.toKernelEnv own (project [·])
   let (start, left) ← starts env lower.top modules theorems
   let done ← write env base lower.top (brought ++ lower.shapes) kind path start
@@ -363,4 +363,4 @@ def main (args : List String) : IO Unit := do
     throw <| IO.userError s!"{", ".intercalate (modules.map toString)} {what}{more}"
   IO.println (Json.mkObj [("names", start.length), ("left", toJson (left.map (·.toString false)))]).compress
 
-end PCC.Export
+end Ethotype.Checker.Export

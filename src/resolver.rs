@@ -644,7 +644,7 @@ mod tests {
         let other = offer(&mut world, "leaf", PROXY, &[], "two");
         let block = |key: &String| world.blocks.borrow()[key].clone();
         let mine = proof_of(&key("leaf"), PROXY, &Header::new(Claim::Pass), "mine");
-        let saved = [mine.clone(), block(&known)].map(|proof| (format!("a.{}.pcc", key("leaf")).into(), proof));
+        let saved = [mine.clone(), block(&known)].map(|proof| (format!("a.{}.proof", key("leaf")).into(), proof));
         world.saved = saved.to_vec();
         world.calls.take();
         let plan = |leaf: &String| vec![(leaf.clone(), vec![0]), (top.clone(), vec![0])];

@@ -113,7 +113,7 @@ class Desk:
         lines = []
         for i, (rule, data, contracts, premises) in enumerate(nodes):
             (folder / f"n{i}.expr").write_bytes(rule)
-            (folder / f"n{i}.pcc").write_bytes(data)
+            (folder / f"n{i}.proof").write_bytes(data)
             lines.append(f"{','.join(map(str, contracts))} {','.join(map(str, premises)) or '-'}\n")
         (folder / "graph").write_text("".join(lines) if graph is None else graph)
         (folder / "values").write_text("".join(" ".join(map(str, row)) + "\n" for row in rows) if values is None else values)

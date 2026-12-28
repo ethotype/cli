@@ -428,12 +428,12 @@ def document_block(**lists):
     lists = {name: sorted(rows, key=order[name]) if name in order else rows for name, rows in lists.items() if rows}
     if "proofs" in lists:
         lists["proofs"] = in_order(lists["proofs"])
-    return dag_cbor({"format": "pcc-root-v2", **lists})
+    return dag_cbor({"format": "ethotype-document-v1", **lists})
 
 
 def page_block(proofs):
     """A block with older proofs, which a document links."""
-    return dag_cbor({"format": "pcc-page-v1", "proofs": in_order(proofs)})
+    return dag_cbor({"format": "ethotype-page-v1", "proofs": in_order(proofs)})
 
 
 # Roots of version 0.3 with their lists, which are still read, and files

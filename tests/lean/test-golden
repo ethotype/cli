@@ -119,7 +119,7 @@ class Corpus:
         for i, (label, _, _) in enumerate(claims):
             project, rule, proof = self.proof(name, label)
             (folder / f"n{i}.expr").write_bytes(self.table(project, rule))
-            (folder / f"n{i}.pcc").write_bytes(unpack(self.block(project, proof)))
+            (folder / f"n{i}.proof").write_bytes(unpack(self.block(project, proof)))
         (folder / "graph").write_text("".join(f"{positions} {used}\n" for _, positions, used in claims))
         (folder / "values").write_text("".join(f"{row}\n" for row in rows))
         done = subprocess.run([ETHOTYPE, "lean-check", "check", folder], cwd=folder, env=self.env, capture_output=True,
@@ -221,7 +221,7 @@ class Vectors:
         for i, node in enumerate(check["proofs"]):
             root, proof = undag(self.blocks[node["rule"]]), unpack(self.blocks[node["proof"]])
             (folder / f"n{i}.expr").write_bytes(self.blocks[root["predicate"]])
-            (folder / f"n{i}.pcc").write_bytes(proof)
+            (folder / f"n{i}.proof").write_bytes(proof)
             graph.append(f"{','.join(map(str, node['contracts']))} {','.join(map(str, node['premises'])) or '-'}\n")
             chain, key = [], proof.split(b" ")[5].decode()
             while key in self.blocks and "base" in undag(self.blocks[key]):

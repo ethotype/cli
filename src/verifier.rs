@@ -232,7 +232,7 @@ mod tests {
             assert_eq!(read("c1.hex"), "0002");
             assert_eq!(read("c1.digest"), hex(&sha256(CHILD)));
             assert_eq!(read("n1.expr"), RULE);
-            assert_eq!(read("n1.pcc"), with(Claim::Iff, &[(&[1], LEAF)]).line(&id(RULE), CODE) + "\n");
+            assert_eq!(read("n1.proof"), with(Claim::Iff, &[(&[1], LEAF)]).line(&id(RULE), CODE) + "\n");
             Ok("PASS\nFAIL".into())
         };
         let rows = [row(&[42, 42]), row(&[77, 42])];

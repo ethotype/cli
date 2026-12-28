@@ -3,7 +3,7 @@
 //!
 //! Compiled modules in the folder of a project are never taken for what its sources say. Ethotype keeps its own in
 //! a private cache, and Lake checks the ones that it made.
-use super::{LIBRARY_TEXT, MODEL_TEXT, QUESTION, form};
+use super::{QUESTION, form};
 use crate::{
     cache,
     content::{hex, sha256},
@@ -115,8 +115,8 @@ pub fn generated(module: &str) -> bool {
 fn taken(module: &str) -> bool {
     let first = first(module);
     lean::modules::ours(first)
-        || ["Pcc", "Layer_"].iter().any(|start| first.starts_with(start))
-        || [MODEL_TEXT, LIBRARY_TEXT, QUESTION].contains(&first)
+        || [GENERATED, "Layer_"].iter().any(|start| first.starts_with(start))
+        || first == QUESTION
 }
 
 /// The files that these modules consist of, each with the SHA-256 of its text, and every module that they import from
@@ -468,7 +468,7 @@ mod tests {
         fs::create_dir(&here).unwrap();
         fs::create_dir(&far).unwrap();
         for name in
-            ["Question", "EthotypeModelText", "EthotypeLibraryText", "Predicate", "Verify", "PccMine", "Layer_1"]
+            ["Question", "EthotypeModelText", "EthotypeLibraryText", "Predicate", "Verify", "EthotypeMine", "Layer_1"]
         {
             // Nobody asks for a file that is not there.
             assert!(closure(&here, &[], &[name.into()]).is_ok());

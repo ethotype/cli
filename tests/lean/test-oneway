@@ -79,7 +79,7 @@ def source(name):
 # The checker's statements against the terms that Lean makes of the same text. No two contracts and no two numbers
 # can change places. Terms are compared without the names of bound variables.
 GOALS = """import Predicate
-open Lean PCC
+open Lean Ethotype.Checker
 opaque Contract : ByteArray
 opaque Alone : ByteArray → Prop
 opaque Pair : ByteArray → ByteArray → Prop
@@ -137,7 +137,7 @@ def together(jobs):
 
 def answer(work, proof, values, verdict, reason="", rule="room", code="two"):
     """The Lean checker's answer. UNKNOWN is no word on stdout, status 2 and this reason."""
-    done = run("lean-check", "verify", f"{rule}.expr", f"{code}.hex", f"{proof}.pcc", *values, cwd=work, status=(0, 1, 2))
+    done = run("lean-check", "verify", f"{rule}.expr", f"{code}.hex", f"{proof}.proof", *values, cwd=work, status=(0, 1, 2))
     want = {"PASS": (0, "PASS\n"), "FAIL": (1, "FAIL\n"), "UNKNOWN": (2, "")}[verdict]
     assert (done.returncode, done.stdout) == want and reason in done.stderr, (proof, values, verdict, reason, done)
 
@@ -147,8 +147,8 @@ def graph(work, name, top, values):
     folder = work / name
     folder.mkdir()
     for file, text in {"c0.hex": TWO.hex(), "c0.digest": sha256(TWO).hexdigest(), "graph": "0 -\n0 0\n", "values": values,
-                       "n0.expr": (work / "small.expr").read_text(), "n0.pcc": (work / "static.pcc").read_text(),
-                       "n1.expr": (work / "room.expr").read_text(), "n1.pcc": (work / f"{top}.pcc").read_text()}.items():
+                       "n0.expr": (work / "small.expr").read_text(), "n0.proof": (work / "static.proof").read_text(),
+                       "n1.expr": (work / "room.expr").read_text(), "n1.proof": (work / f"{top}.proof").read_text()}.items():
         (folder / file).write_text(text)
     return folder
 
@@ -157,7 +157,7 @@ def linked(work):
     """The two proofs from a premise. Each row of values has its answer, whatever another row has."""
     small, room = (property_cid((work / f"{name}.expr").read_bytes()) for name in ("small", "room"))
     for name, claim in (("link", "IFF"), ("openlink", "IF")):
-        head = (work / f"{name}.pcc").read_text().split("\n")[0]
+        head = (work / f"{name}.proof").read_text().split("\n")[0]
         assert head == proof_head(TWO, claim, int(head.split(" ")[6]), premises=[((0,), small)], rule=room), head
     values = f"98 100\n99 100\n0 2\n0 {2**256}\n"
 
@@ -170,7 +170,7 @@ def linked(work):
 
 def pack(work, name):
     """The block of a proof."""
-    return zlib.compress((work / f"{name}.pcc").read_bytes(), 9)
+    return zlib.compress((work / f"{name}.proof").read_bytes(), 9)
 
 
 def wallets(work, rule):
@@ -244,7 +244,7 @@ def catalog(work):
         table = table.replace("wallet:used wallet:cap", f"wallet:{name}-used wallet:{name}-cap").encode()
         keep(table)
         keys[name] = keep(property_block(table), DAG)
-        entries[keys[name], TWO] = keep(zlib.compress(proof_about(keys[name], (work / f"{proof}.pcc").read_bytes()), 9))
+        entries[keys[name], TWO] = keep(zlib.compress(proof_about(keys[name], (work / f"{proof}.proof").read_bytes()), 9))
     # One saved choice for each rule, and their blocks where ethotype finds blocks without a network.
     rules = "".join(f'{name} = "{key}"\n' for name, key in keys.items())
     (folder / "ethotype.toml").write_text(f"# Saved by ethotype add\n[properties]\n{rules}")
@@ -297,9 +297,9 @@ def built(work):
         (work / f"{rule}.expr").write_bytes(done.rule(rule))
     for name, (rule, *_) in PROOFS.items():
         name = name.lower()
-        (work / f"{name}.pcc").write_bytes(done.proof(rule, name))
+        (work / f"{name}.proof").write_bytes(done.proof(rule, name))
         if "link" not in name:
-            head = (work / f"{name}.pcc").read_text().split("\n")[0]
+            head = (work / f"{name}.proof").read_text().split("\n")[0]
             row = None if claims[name] == "PASS" else int(head.split(" ")[6])
             assert head == proof_head(TWO, claims[name], row, rule=property_cid(done.rule(rule))), head
 
@@ -321,7 +321,7 @@ def main(work):
 
     rule = (work / "room.expr").read_bytes()
     # The proof of one direction as one of both.
-    (work / "wrong.pcc").write_bytes((work / "oneway.pcc").read_bytes().replace(b" IF ", b" IFF ", 1))
+    (work / "wrong.proof").write_bytes((work / "oneway.proof").read_bytes().replace(b" IF ", b" IFF ", 1))
     covered, larger, broken = ("10", "100"), ("60", "100"), ("99", "100")
     jobs = [
         # One proof with three kinds of values: covered, not covered where the rule holds, and where it does not.
@@ -344,7 +344,7 @@ def main(work):
         *linked(work)]
     together(jobs)
     # Without values the checker only looks at the proof.
-    done = run("lean-check", "validate", "room.expr", "two.hex", "oneway.pcc", cwd=work)
+    done = run("lean-check", "validate", "room.expr", "two.hex", "oneway.proof", cwd=work)
     assert done.stdout == "IF\n", done
     count = wallets(work, rule)
     catalog(work)

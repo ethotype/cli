@@ -1,4 +1,4 @@
-//! The document of a publisher, `pcc-root-v2`: one block with everything that a publisher can change. It says which rules
+//! The document of a publisher, `ethotype-document-v1`: one block with everything that a publisher can change. It says which rules
 //! there are, what replaces a rule, which chain a model describes and where proofs are. Everything that it links is fixed.
 //!
 //! A document is read as a whole or not at all, so that nobody acts on half of what a publisher says. What it repeats of
@@ -22,9 +22,9 @@ use std::{
     mem,
 };
 
-pub const FORMAT: &str = "pcc-root-v2";
+pub const FORMAT: &str = "ethotype-document-v1";
 /// The format of a page, which has the older proofs of a document.
-pub const PAGE: &str = "pcc-page-v1";
+pub const PAGE: &str = "ethotype-page-v1";
 /// Proofs in one list for the same rule and contract. Whoever checks tries one after the other.
 pub const TRIES: usize = 4;
 const PAGES: usize = 16;
@@ -1325,7 +1325,7 @@ mod tests {
             assert_eq!(Document::decode(&raw).unwrap(), document);
             assert_eq!(Document::decode(&raw).unwrap().raw().unwrap(), raw);
         }
-        assert_eq!(Document::default().raw().unwrap(), b"\xa1\x66format\x6bpcc-root-v2");
+        assert_eq!(Document::default().raw().unwrap(), b"\xa1\x66format\x74ethotype-document-v1");
         let page = Page { proofs: whole().proofs, others: unknown() };
         assert_eq!(Page::decode(&page.raw().unwrap()).unwrap(), page);
     }
@@ -1427,14 +1427,17 @@ mod tests {
     #[test]
     fn another_format_is_refused() {
         let other = |format: &str| misread(|entries| drop(entries.insert("format".into(), Value::Text(format.into()))));
-        assert_eq!(other("pcc-root-v3"), "Invalid publisher document. Its format is pcc-root-v3 and not pcc-root-v2");
+        assert_eq!(
+            other("ethotype-document-v2"),
+            "Invalid publisher document. Its format is ethotype-document-v2 and not ethotype-document-v1"
+        );
         assert!(other("a\nb").contains("Its format is a\\nb and not"));
         assert!(misread(|entries| drop(entries.remove("format"))).contains("format is missing"));
         assert!(misread(|entries| drop(entries.insert("format".into(), Value::Null))).contains("wrong type"));
         let page = Page { proofs: whole().proofs, ..Page::default() }.raw().unwrap();
-        assert!(Document::decode(&page).unwrap_err().text.contains("Its format is pcc-page-v1"));
+        assert!(Document::decode(&page).unwrap_err().text.contains("Its format is ethotype-page-v1"));
         let error = Page::decode(&whole().raw().unwrap()).unwrap_err().text;
-        assert_eq!(error, "Invalid page of proofs. Its format is pcc-root-v2 and not pcc-page-v1");
+        assert_eq!(error, "Invalid page of proofs. Its format is ethotype-document-v1 and not ethotype-page-v1");
         for bad in [&b""[..], b"\x80", b"\xf6", b"{\"format\":\"pcc-root-v1\"}", b"\xa0"] {
             assert!(Document::decode(bad).is_err() && Page::decode(bad).is_err());
         }
@@ -1740,7 +1743,7 @@ mod tests {
         assert_eq!(Page::decode(&raw).unwrap(), page(4));
         // A page without proofs is none.
         assert_eq!(page(0).raw().unwrap_err().text, "Invalid page of proofs. It has no proofs");
-        assert!(Page::decode(b"\xa1\x66format\x6bpcc-page-v1").unwrap_err().text.contains("It has no proofs"));
+        assert!(Page::decode(b"\xa1\x66format\x70ethotype-page-v1").unwrap_err().text.contains("It has no proofs"));
         // Together they can have more.
         let (document, page) = (Document { proofs: sorted(four("a", 4)), ..Document::default() }, page(1));
         let all = document.proofs.iter().chain(&page.proofs);

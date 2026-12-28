@@ -24,20 +24,20 @@ type Sources = &'static [(&'static str, &'static [u8])];
 
 /// The checker.
 const SOURCES: Sources = &[
-    ("PccLimits", lean_source!("PccLimits.lean")),
-    ("PccCodec", lean_source!("PccCodec.lean")),
+    ("EthotypeLimits", lean_source!("EthotypeLimits.lean")),
+    ("EthotypeCodec", lean_source!("EthotypeCodec.lean")),
     ("Predicate", lean_source!("Predicate.lean")),
-    ("PccNames", lean_source!("PccNames.lean")),
-    ("PccModel", lean_source!("PccModel.lean")),
+    ("EthotypeNames", lean_source!("EthotypeNames.lean")),
+    ("EthotypeModel", lean_source!("EthotypeModel.lean")),
     ("Verify", lean_source!("Verify.lean")),
 ];
 
 /// What the commands of an author have beside it. They import the author's modules, and the checker never does.
 const TOOLS: Sources = &[
-    ("PccPack", lean_source!("PccPack.lean")),
-    ("PccExport", lean_source!("PccExport.lean")),
-    ("PccText", lean_source!("PccText.lean")),
-    ("PccStated", lean_source!("PccStated.lean")),
+    ("EthotypePack", lean_source!("EthotypePack.lean")),
+    ("EthotypeExport", lean_source!("EthotypeExport.lean")),
+    ("EthotypeText", lean_source!("EthotypeText.lean")),
+    ("EthotypeStated", lean_source!("EthotypeStated.lean")),
 ];
 
 /// Whether this is a module of the checker.
@@ -262,7 +262,7 @@ mod tests {
     fn one_key_for_these_sources() {
         // Worked out apart from this program, with sha256sum. It changes with every change to a Lean source, so
         // that a cache from another version is never used.
-        assert_eq!(key(), "60b7c139ad3a0b7b7beca72012b87c5e571c9c55a8dabb15a7831d88052c2ed7");
+        assert_eq!(key(), "cbed5c05aeddb5142c130ce50adb2571b2a351147b9a8d401a5a038a34213b57");
     }
 
     #[test]
@@ -309,7 +309,7 @@ mod tests {
         expect("Damaged module file");
         fs::remove_file(&module).unwrap();
         expect("Invalid module file");
-        symlink("PccLimits.olean", &module).unwrap();
+        symlink("EthotypeLimits.olean", &module).unwrap();
         expect("Invalid module file");
         fs::write(folder.join("digests"), "0").unwrap();
         expect("Incomplete Lean module cache");

@@ -1,9 +1,9 @@
-import PccCodec
+import EthotypeCodec
 
 /- Contracts, rules and proofs as the checker reads them, and the one statement that a proof has to prove. A rule
    and a proof are tables of terms and a contract is hex. No source, declaration, tactic or module comes from them. -/
 open Lean
-namespace PCC
+namespace Ethotype.Checker
 
 /- Contracts -/
 
@@ -151,7 +151,7 @@ def conclusion (claim : Claim) (rule : Expr) (contracts : List Expr) (inputs : I
     can be in a library too, and only as the same type, see `meet`. The names that the checker itself writes into a
     statement and into what it derives from one are in Init. -/
 def fix (model : Kernel.Environment) (inputs : Inputs) (statement : Expr) : IO Unit := do
-  discard <| define model "statement about this contract" `_pcc.statement
+  discard <| define model "statement about this contract" `_ethotype.statement
     (mkForall .anonymous .default inputs.evaluator (mkSort .zero))
     (mkLambda .anonymous .default inputs.evaluator (statement.abstract #[test]))
   for n in [`Not, `Iff, `Eq, `Eq.refl, `Bool, `Bool.true, `Bool.false, `Nat, ``ByteArray] do
@@ -232,10 +232,10 @@ def readRule (model : Kernel.Environment) (path : String) : IO Rule := do
       else unless (model.find? n).isSome do
         throw <| IO.userError s!"The rule uses {n}, but neither its model nor Init and Std of its Lean declare it"
   let (env, brought) ← bringAll model brought
-  let checked ← define env "rule" `_pcc.predicate inputs.rule body
+  let checked ← define env "rule" `_ethotype.predicate inputs.rule body
   -- A type that the rule brings and does not use is read like the others.
   let types := brought.flatMap fun (_, infos) => infos.map (·.name)
-  discard <| (do audit checked `_pcc.predicate; types.forM (audit checked)).run {}
+  discard <| (do audit checked `_ethotype.predicate; types.forM (audit checked)).run {}
   if let some idle := idle? body (brought.map (·.1)) then
     throw <| IO.userError s!"The rule brings the type {idle}, and it does not use it"
   match table (brought.map (·.1)) body with
@@ -259,7 +259,7 @@ private def derivedAlike (a b : ConstantInfo) : Bool :=
 /-- The types of a rule in another environment: the model with the types of other rules, or with libraries.
 
     What declares such a type there declares it under the same name, because the name is the hash of the shape, and
-    the checker accepts no other declaration under such a name, see `PCC.Model.load`. So the type is there
+    the checker accepts no other declaration under such a name, see `Ethotype.Checker.Model.load`. So the type is there
     already, and it is the type of the rule: its shape has the same hash here, and everything that the kernel
     derived from it is the same as on the model alone. A type that is not there is added by the kernel as the
     rule wrote it. Nothing else of the rule is touched: a library declares no name of the model again. -/
@@ -342,4 +342,4 @@ def readProof (path : String) (inputs : Inputs) (code : ByteArray) (digest : Str
   let names := terms.foldl (init := ({} : NameSet)) fun names e => (reference? e).elim names names.insert
   return { claim, library := if library == "-" then none else some library, evaluator, premises, names := names.toList, term }
 
-end PCC
+end Ethotype.Checker

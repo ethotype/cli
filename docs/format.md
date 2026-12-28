@@ -336,7 +336,7 @@ It gives every declaration to the kernel, in the order of the text, on top of `I
 - The kernel accepts every declaration.
 - The text has at least one declaration. A text without one would be a second model without parts.
 - No declaration is an axiom, an opaque constant or a quotient, none is unsafe or partial, and there is no other kind of declaration than those in the table.
-- Every declared name is new. It is not declared in `Init`, in `Std` or earlier in the text. It is not the empty name, and it does not begin with `_pcc`. A checker uses those names itself.
+- Every declared name is new. It is not declared in `Init`, in `Std` or earlier in the text. It is not the empty name, and it does not begin with `_ethotype`. A checker uses those names itself.
 - Lean has more modules than `Init` and `Std`, and our checker imports some of them for itself. A text can declare one of their names only as it is there, because whoever reads a rule may know the name from Lean. A checker that knows other modules has no other verdict. It only refuses other texts.
 - No name is that of a [type by its shape](#types-that-a-rule-brings), or is under one. A library may declare these, a model may not.
 - For an inductive type, the constructors and recursors that the text lists are those that the kernel derives, with the same types, and none is missing. The recursors of nested types, `rec_1` and so on, are listed too.
@@ -639,7 +639,7 @@ It is a DAG-CBOR block of at most 1,048,576 bytes with these keys. Each one exce
 
 | Key | What it has |
 | --- | --- |
-| `format` | `pcc-root-v2` |
+| `format` | `ethotype-document-v1` |
 | `rules` | Maps with `name`, `rule`, `model`, `summary?`, `fail?`, `details?`, `names?` |
 | `replaced` | Maps with `old`, `by?`, `kind`, `reason` |
 | `places` | Maps with `chain`, `from`, `fork?`, `model?`, `reason?` |
@@ -648,30 +648,30 @@ It is a DAG-CBOR block of at most 1,048,576 bytes with these keys. Each one exce
 | `indexers` | Addresses of services that collect proofs |
 | `blocks` | Blocks as strings of bytes |
 
-`bafyreibcw454xfjxarsqoastzpdk426debtnfboviziwfzz7fe5tzwgjee` names one rule and leads to it from an older one. It has two places and one proof with the code of its contract:
+`bafyreigjp6y27biof7wxzegi224qdqg6v4upavescrbg4q27a57wgnpod4` names one rule and leads to it from an older one. It has two places and one proof with the code of its contract:
 
 ```
 a56572756c657381a4646e616d656b74687265652d62797465736472756c65d82a58250001711220f8ebf0ac8fbb7f6b
 ac8621ea4eb94d8ac840bf839cc45cde53c76978207ceb80656d6f64656cd82a58250001711220a49965cc8ebcbfe0a3
 b71857cf7f66722b63a44ea26787f4413d876b5fa77f486773756d6d617279781d4861732074686520636f6e74726163
-742074687265652062797465733f66666f726d61746b7063632d726f6f742d763266706c6163657382a464666f726b6a
-307830376339343632656466726f6d1a695db05765636861696e686569703135353a31656d6f64656cd82a5825000171
-1220a49965cc8ebcbfe0a3b71857cf7f66722b63a44ea26787f4413d876b5fa77f48a364666f726b6a30786235383031
-3963376466726f6d1a6b58b05765636861696e686569703135353a316670726f6f667381a464636f6465d82a58250001
-551220480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af96472756c65d82a582500017112
-20f8ebf0ac8fbb7f6bac8621ea4eb94d8ac840bf839cc45cde53c76978207ceb806570726f6f66d82a58250001551220
-8f9d5ceb9ff953953cff6f6297e2364bf3570b5f7c94ab88a02164cb62833fa068636f6e74726163745820480c18dd5a
-91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9687265706c6163656481a4626279d82a5825000171
-1220f8ebf0ac8fbb7f6bac8621ea4eb94d8ac840bf839cc45cde53c76978207ceb80636f6c64783b6261667972656963
-7167666a66326f69633469377133776a79756c6c717637756f79713432686e6a70657565376a63626c6b616c64357674
-627969646b696e64686f7574646174656466726561736f6e6b416e206578616d706c652e
+742074687265652062797465733f66666f726d6174746574686f747970652d646f63756d656e742d763166706c616365
+7382a464666f726b6a307830376339343632656466726f6d1a695db05765636861696e686569703135353a31656d6f64
+656cd82a58250001711220a49965cc8ebcbfe0a3b71857cf7f66722b63a44ea26787f4413d876b5fa77f48a364666f72
+6b6a307862353830313963376466726f6d1a6b58b05765636861696e686569703135353a316670726f6f667381a46463
+6f6465d82a58250001551220480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af96472756c
+65d82a58250001711220f8ebf0ac8fbb7f6bac8621ea4eb94d8ac840bf839cc45cde53c76978207ceb806570726f6f66
+d82a582500015512208f9d5ceb9ff953953cff6f6297e2364bf3570b5f7c94ab88a02164cb62833fa068636f6e747261
+63745820480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9687265706c6163656481a462
+6279d82a58250001711220f8ebf0ac8fbb7f6bac8621ea4eb94d8ac840bf839cc45cde53c76978207ceb80636f6c6478
+3b62616679726569637167666a66326f69633469377133776a79756c6c717637756f79713432686e6a70657565376a63
+626c6b616c64357674627969646b696e64686f7574646174656466726561736f6e6b416e206578616d706c652e
 ```
 
 **One encoding.** Every number and every length takes as few bytes as possible. The keys of a map are in order: a shorter one comes before a longer one, and two of the same length are in the order of their bytes. No key is there twice. `true`, `false` and `null` are the only simple values, a floating point number has 64 bits and is finite, and the only tag is 42, for a link. The document is level 0, what a list or a map holds is one level below it, and level 16 is the last one.
 
 **A reader refuses the whole document** if a field is missing or has a wrong type, order, length or spelling. It treats this one as a lookup that failed, so the last document that it has keeps counting. A reader that uses a copy compares it with the block. If only a copy is false, that ends its row and no other one. A check by Ethotype takes these facts from the blocks alone, so a false copy cannot change its answer.
 
-**Unknown keys are ignored,** in the document and in a row, whatever value they have. Whoever writes a new document for the same name keeps them. So a later version can add something, on one condition: it may only add places to look. An old reader has the same verdicts then, or UNKNOWN because it finds less. Whatever can take a verdict away and is not described here needs `pcc-root-v3`, which an old reader refuses.
+**Unknown keys are ignored,** in the document and in a row, whatever value they have. Whoever writes a new document for the same name keeps them. So a later version can add something, on one condition: it may only add places to look. An old reader has the same verdicts then, or UNKNOWN because it finds less. Whatever can take a verdict away and is not described here needs `ethotype-document-v2`, which an old reader refuses.
 
 **Links and texts.** `rule`, `model`, `by`, `library` and `older` link DAG-CBOR blocks. `names`, `proof` and `code` link raw blocks. A text in the lists below is one line. It has none of these code points, in hex: 0-1F, 7F-A0, AD, 600-605, 61C, 6DD, 70F, 890-891, 8E2, 1680, 180E, 2000-200F, 2028-202F, 205F-2064, 2066-206F, 3000, E000-F8FF, FEFF, FFF9-FFFB, 110BD, 110CD, 13430-1343F, 1BCA0-1BCA3, 1D173-1D17A, E0001, E0020-E007F, F0000-FFFFD, 100000-10FFFD. They are control characters, spaces other than the usual one, and characters that are invisible or have no fixed meaning. The list does not follow new versions of Unicode, so two readers always agree. Lengths of texts count code points.
 
@@ -737,7 +737,7 @@ A [premise](#premises) is a rule that somebody else has to show, so its proof ne
 
 ### Older proofs
 
-`older` has up to 16 different links to blocks with the keys `format`, which is `pcc-page-v1`, and `proofs`, with at least one row of the form above. A reader looks into the document first and then into these pages in their order. The number of four proofs counts for each block alone. Whoever writes a document moves all of its proofs into a new page when it would get larger than 262,144 bytes. A page never changes.
+`older` has up to 16 different links to blocks with the keys `format`, which is `ethotype-page-v1`, and `proofs`, with at least one row of the form above. A reader looks into the document first and then into these pages in their order. The number of four proofs counts for each block alone. Whoever writes a document moves all of its proofs into a new page when it would get larger than 262,144 bytes. A page never changes.
 
 ### Indexers
 
@@ -854,7 +854,7 @@ If any of this is not so, no name of the block is used. What a name suggests is 
 
 ## Limits
 
-These are all limits, for the program and for its checker in Lean. They are in one file, [PccLimits.lean](../lean/PccLimits.lean).
+These are all limits, for the program and for its checker in Lean. They are in one file, [EthotypeLimits.lean](../lean/EthotypeLimits.lean).
 
 | Name | Number | What it limits |
 | --- | ---: | --- |

@@ -282,7 +282,7 @@ def document_of(folder, note, codes):
     and in the one form that docs/format.md allows. codes are the contracts whose code it links."""
     raw = (folder / note["document"]).read_bytes()
     document = undag(raw)
-    assert document.pop("format") == "pcc-root-v2" and document_block(**document) == raw
+    assert document.pop("format") == "ethotype-document-v1" and document_block(**document) == raw
     assert set(document) == {"rules", "proofs", "blocks"}, set(document)
     assert {row["name"]: row["rule"] for row in document["rules"]} == note["properties"]
     assert {row["name"]: row["names"] for row in document["rules"] if "names" in row} == note["names"]

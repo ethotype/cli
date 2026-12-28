@@ -138,7 +138,7 @@ def suite(desk):
         return "a", fun(("s", 1), body=c("True.intro")), term
 
     case("a discarded name of the base", "PASS", base, proof(aside(BYTES), ONE))
-    for name in ["PCC.Inputs", "Lean.Expr", "Demo.Code", "Exit.State", "_pcc.predicate", "_pcc.statement", "PCC.Limits.steps"]:
+    for name in ["Ethotype.Checker.Inputs", "Lean.Expr", "Demo.Code", "Exit.State", "_ethotype.predicate", "_ethotype.statement", "Ethotype.Checker.Limits.steps"]:
         case(f"{name} in a proof", f"The proof uses {name}, which is not in the model", base, proof(aside(c(name)), ONE))
         case(f"{name} in a rule", f"The rule uses {name}, but neither its model nor Init and Std", rule_table(
             fun(BYTES, body=("a", fun(("s", 1), body=c("True")), c(name)))), proof(c("True.intro"), ONE))

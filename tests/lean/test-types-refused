@@ -70,7 +70,7 @@ def refuse(work, world, name, reason, library=None, lean=None, table="Three", mo
     if lean is not None:
         texts = [arg for path in lean for arg in ("--library", f"{path}.ndjson")]
         done = run("lean-check", "--model", f"{model}.ndjson", *texts, "verify", f"{table}.expr", "three.hex",
-                   f"{proof or name}.pcc", cwd=work, status=(2,))
+                   f"{proof or name}.proof", cwd=work, status=(2,))
         assert reason in done.stderr and not done.stdout, (name, reason, done.stdout, done.stderr[-600:])
     if library is not None:
         copy = world.copy(tables[table], *library)

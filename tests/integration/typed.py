@@ -556,13 +556,13 @@ def build(folder, library=None, proofs=(), rules=None, status=(0,), settings=Non
 
 
 def named(work, name, proof, library, code=None):
-    """The rows of a proof for another library or contract, as NAME.pcc. Returns the block as a file."""
+    """The rows of a proof for another library or contract, as NAME.proof. Returns the block as a file."""
     head, *rows = proof.decode().split("\n")
     version, claim, rule, size, digest, _, *rest = head.split(" ")
     if code is not None:
         size, digest = len(code), sha256(code).hexdigest()
     text = "\n".join([" ".join([version, claim, rule, str(size), digest, library.cid, *rest]), *rows])
-    (work / f"{name}.pcc").write_text(text)
+    (work / f"{name}.proof").write_text(text)
     path = work / f"{name}.zlib"
     path.write_bytes(zlib.compress(text.encode(), 9))
     return path

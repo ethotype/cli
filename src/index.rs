@@ -222,8 +222,9 @@ pub mod tests {
         }
         // What only says that it is one of them is an error, and so is everything else.
         let half = document.raw().unwrap();
-        for bad in [&half[..half.len() - 1], b"", b"{}", b"\xa1\x66format\x6bpcc-root-v2"] {
-            assert_eq!(Listing::decode(bad).is_ok(), bad.len() == 20, "{bad:?}");
+        assert!(Listing::decode(&Document::default().raw().unwrap()).is_ok());
+        for bad in [&half[..half.len() - 1], b"", b"{}"] {
+            assert!(Listing::decode(bad).is_err(), "{bad:?}");
         }
     }
 

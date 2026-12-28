@@ -1,6 +1,6 @@
 import Predicate
-import PccNames
-import PccModel
+import EthotypeNames
+import EthotypeModel
 import Lean.PrettyPrinter
 
 /- The checker. It gets a folder with rules, contracts and proofs, which the program has compared with their CIDs, and
@@ -15,7 +15,7 @@ import Lean.PrettyPrinter
 
    Everything that fails before the last step is an error, which the program calls UNKNOWN. -/
 open Lean
-namespace PCC
+namespace Ethotype.Checker
 
 -- Lean imports the modules of the checker once, before it runs `main`. They have the base of every model in them,
 -- so `main` keeps that import and reads no module again.
@@ -44,10 +44,10 @@ private def Task.statement (task : Task) : IO Expr := do
     unless rule.inputs.scalars == 0 do throw <| IO.userError "premises cannot have scalar inputs"
     unless contracts.length == 1 + rule.inputs.codes do throw <| IO.userError "premise code count mismatch"
     return { rule := rule.term, contracts : Premise }
-  PCC.statement task.proof.claim task.rule.term task.contract task.rule.inputs premises
+  Ethotype.Checker.statement task.proof.claim task.rule.term task.contract task.rule.inputs premises
 
 /-- The name of the i-th proof, once the kernel has checked it. A table cannot use it, see `settle`. -/
-private def proved (i : Nat) : Name := .num `_pcc.proof i
+private def proved (i : Nat) : Name := .num `_ethotype.proof i
 
 /-- Steps 2 to 4: let the kernel check all proofs, each one against its statement and none with the help of another
     one. Returns the environment that has them.
@@ -82,7 +82,7 @@ private def settle (ours : Kernel.Environment) (model : Model.Stack) (libraries 
       unless (own.find? n).isSome || (shapeType? n).any types.contains do
         throw <| IO.userError s!"The proof uses {n}, which is not in the model, in the library that the proof names or in the rule"
     if let some f := proof.evaluator then
-      let name := .num `_pcc.evaluator i
+      let name := .num `_ethotype.evaluator i
       env ← define env "evaluator" name task.rule.inputs.evaluator f
       (_, seen) ← (audit env name).run seen
     env ← prove env "proof" (proved i) (withTest statement proof.evaluator) proof.term
@@ -150,7 +150,7 @@ private def answer (env : Kernel.Environment) (inputs : Inputs) (proof : Proof) 
   let reduces := fun (result : Name) => alone fun _ => do
     let (equal, bool, result) := (mkConst `Eq [.succ .zero], mkConst `Bool, mkConst result)
     let proof := mkApp2 (mkConst `Eq.refl [.succ .zero]) bool result
-    let decl := .thmDecl { name := `_pcc.result, levelParams := [], type := mkApp3 equal bool test result, value := proof }
+    let decl := .thmDecl { name := `_ethotype.result, levelParams := [], type := mkApp3 equal bool test result, value := proof }
     return match env.addDeclCore Limits.rowSteps.toUSize Limits.depth.toUSize decl none with
       | .ok _ => some true
       | .error e => if (unfinished? e).isSome then none else some false
@@ -175,7 +175,7 @@ private def check (ours : Kernel.Environment) (model : Model.Stack) (libraries :
     let rule ← readRule model.env (file s!"n{i}.expr")
     unless node.subjects.length == 1 + rule.inputs.codes do throw <| IO.userError "wrong number of subject codes"
     let subject ← pick subjects (node.subjects.headD 0)
-    let proof ← subject.proof rule (file s!"n{i}.pcc")
+    let proof ← subject.proof rule (file s!"n{i}.proof")
     let premises ← node.deps.mapM (pick tasks)
     -- A premise is a fact about its contracts, so its own proof says without conditions that its rule holds.
     unless premises.all (·.proof.claim == .pass) do throw <| IO.userError "a premise needs a proof with the claim PASS"
@@ -189,7 +189,7 @@ private def check (ours : Kernel.Environment) (model : Model.Stack) (libraries :
   -- proved once.
   let mut facts : Array Expr := #[]
   for node in nodes, task in tasks, i in [0:nodes.length] do
-    let fact := .num `_pcc.fact i
+    let fact := .num `_ethotype.fact i
     let contracts ← node.subjects.mapM fun j => return (← pick subjects j).term
     let premises ← node.deps.mapM (pick facts)
     if contracts.length == 1 && premises.isEmpty then
@@ -216,7 +216,7 @@ private def validate (ours : Kernel.Environment) (model : Model.Stack) (librarie
     (file : String → String) : IO Unit := do
   let rule ← readRule model.env (file "n0.expr")
   let subject ← Subject.read file 0
-  let proof ← subject.proof rule (file "n0.pcc")
+  let proof ← subject.proof rule (file "n0.proof")
   let premises ← proof.premises.zipIdx.mapM fun (_, i) => readRule model.env (file s!"p{i}.expr")
   discard <| settle ours model libraries [{ rule, contract := subject.term, proof, premises }]
   IO.println proof.claim.name
@@ -355,12 +355,12 @@ private def shortNames (pieces : List Piece) (count : Nat) : List String :=
 /-- The printer leaves out a field without a name if its name has a macro scope. -/
 private def nameless : Expr → Expr
   | .forallE n type body info =>
-    let n := if n.isAnonymous && !body.hasLooseBVar 0 then addMacroScope `PCC `field 0 else n
+    let n := if n.isAnonymous && !body.hasLooseBVar 0 then addMacroScope `Ethotype.Checker `field 0 else n
     .forallE n type (nameless body) info
   | e => e
 
 /-- Print a rule, and a definition or a type that rules on its model can name, if somebody asks for one. With a block
-    of names, print the rule with the definitions of its author, see PccNames.lean. -/
+    of names, print the rule with the definitions of its author, see EthotypeNames.lean. -/
 private def inspect (ours : Environment) (stack : Model.Stack) (path : String) (names : Option String)
     (requested : Option Name) : IO Unit := do
   let read ← readRule stack.env path
@@ -476,4 +476,4 @@ def main (args : List String) : IO Unit := do
     inspect env model path names (name.head?.map (·.toName))
   | _ => throw <| IO.userError "expected check, validate, inspect or layers"
 
-end PCC
+end Ethotype.Checker

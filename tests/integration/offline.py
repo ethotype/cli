@@ -18,7 +18,7 @@ def replay(program, client, codes, row, claims, model=()):
             (work / f"c{i}.digest").write_text(sha256(bytes.fromhex(code)).hexdigest())
         for i, (table, proof, _, _) in enumerate(claims):
             (work / f"n{i}.expr").write_bytes(table)
-            (work / f"n{i}.pcc").write_bytes(proof)
+            (work / f"n{i}.proof").write_bytes(proof)
         (work / "graph").write_text("".join(f"{positions} {used}\n" for _, _, positions, used in claims))
         (work / "values").write_text(" ".join(map(str, row)) + "\n")
         command = [program, "lean-check", *model, "check", work]

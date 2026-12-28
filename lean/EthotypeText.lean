@@ -1,5 +1,5 @@
-import PccModel
-import PccExport
+import EthotypeModel
+import EthotypeExport
 import Lean.Meta.Constructions.RecOn
 
 /- For the tools of an author: the text of a model or a library as a Lean module that a file can import.
@@ -9,9 +9,9 @@ import Lean.Meta.Constructions.RecOn
    what `cases` goes by. All of that is made again here from the declarations alone, so that one text gives one
    module. What a text cannot say is gone: notation, macros, attributes such as `simp`, and the priority of an
    instance. A file that needs these is refused by Lean. Where Lean reads a file otherwise for the lack of them,
-   `PCC.Stated.agrees` finds that. The checker never sees such a module. -/
+   `Ethotype.Checker.Stated.agrees` finds that. The checker never sees such a module. -/
 open Lean Meta
-namespace PCC.Text
+namespace Ethotype.Checker.Text
 
 /-- What the text declares, each after what it uses. A type stands for its constructors and recursors. -/
 private partial def ordered (env : Kernel.Environment) (own : NameSet) : Array ConstantInfo :=
@@ -149,4 +149,4 @@ def write (below : Option Name) (name : Name) (library : Bool) (texts : List Str
   let (_, state) ← run.toIO context { env := env.setMainModule name }
   writeModule state.env out
 
-end PCC.Text
+end Ethotype.Checker.Text

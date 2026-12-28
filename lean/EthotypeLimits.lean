@@ -1,6 +1,6 @@
 /- Every limit of the formats and of a check, for the checker and for the program, which reads the numbers from
    this file when it is built. Nothing else in the source has one of them. docs/format.md has the same table. -/
-namespace PCC.Limits
+namespace Ethotype.Checker.Limits
 
 /- Blocks -/
 /-- Bytes of a block as it is published. -/
@@ -79,4 +79,4 @@ def librarySeconds := 150
 def libraryMemory := 8192
 def wait := 240
 
-end PCC.Limits
+end Ethotype.Checker.Limits

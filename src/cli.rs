@@ -1578,7 +1578,7 @@ mod tests {
         let mut world = Fake::new();
         world.terms = Some(Terms::from([("rule".into(), term())]));
         let (code, proof) =
-            (world.file("one.hex", "0x00"), world.file("proof.pcc", made(&key(&term()), b"\0", "example")));
+            (world.file("one.hex", "0x00"), world.file("proof.proof", made(&key(&term()), b"\0", "example")));
         (world, code, proof)
     }
 
@@ -1708,7 +1708,7 @@ mod tests {
     #[test]
     fn a_proof_in_this_directory_comes_first() {
         let (mut world, code, _) = project();
-        world.saved = vec![("a.rule.pcc".into(), made(&key(&term()), b"\0", "saved"))];
+        world.saved = vec![("a.rule.proof".into(), made(&key(&term()), b"\0", "saved"))];
         let published = world.offer(&key(&term()), b"\0", &made(&key(&term()), b"\0", "proof"));
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
@@ -1726,15 +1726,15 @@ mod tests {
         // A proof that names a library is left out if the library is nowhere, with the reason. The next one is tried.
         let header = Header { library: Some(cid(b"library", Codec::Dag)), ..Header::new(Claim::Pass) };
         world.saved = vec![
-            ("a.rule.pcc".into(), proof_of(&key(&term()), &header, b"\0", "first")),
-            ("b.rule.pcc".into(), made(&key(&term()), b"\0", "saved")),
+            ("a.rule.proof".into(), proof_of(&key(&term()), &header, b"\0", "first")),
+            ("b.rule.proof".into(), made(&key(&term()), b"\0", "saved")),
         ];
         world.verdicts.borrow_mut().push_back(Pass);
         world.verified.take();
         let (status, out, err) = run(&world, &["check", "rule", &code]);
         assert_eq!(status, 0);
         assert!(out.contains(&format!("proof={}", cid(&made(&key(&term()), b"\0", "saved"), Codec::Raw))), "{out}");
-        assert!(err.contains("Leaving out a.rule.pcc. "), "{err}");
+        assert!(err.contains("Leaving out a.rule.proof. "), "{err}");
         assert_eq!(world.verified.take().len(), 1);
         (world.saved, world.proofs) = (vec![], BTreeMap::new());
         let (status, out, _) = run(&world, &["check", "rule", &code]);
@@ -1762,7 +1762,7 @@ mod tests {
         let rule = Rule::plain(TERM.replacen("v1", "v1 wallet:a", 1));
         world.terms = Some(Terms::from([("rule".into(), rule.clone())]));
         let one_way = |note: &str| proof_of(&key(&rule), &Header::new(Claim::If), b"\0", note);
-        let file = world.file("one-way.pcc", one_way("saved"));
+        let file = world.file("one-way.proof", one_way("saved"));
         let args = ["check", "rule", &code, "--input", "a=1"];
         let supplied = format!("The supplied proof {UNCOVERED}");
         // One proof that the user names. For people, for scripts and as JSON.
@@ -1782,7 +1782,7 @@ mod tests {
         world.verdicts.borrow_mut().push_back(Pass);
         assert_eq!(run(&world, &[&args[..], &["--proof", &file]].concat()).0, 0);
         // A saved one and the first published one do not cover the inputs. The next one answers.
-        world.saved = vec![("a.rule.pcc".into(), one_way("saved"))];
+        world.saved = vec![("a.rule.proof".into(), one_way("saved"))];
         world.offer(&key(&rule), b"\0", &one_way("first"));
         let last = world.offer(&key(&rule), b"\0", &proof_of(&key(&rule), &Header::new(Claim::Iff), b"\0", ""));
         for (verdict, expected) in [(Pass, 0), (Fail, 1)] {
@@ -1800,14 +1800,14 @@ mod tests {
         world.proofs.values_mut().for_each(|keys| *keys = vec![last.clone()]);
         assert!(run(&world, &args).1.contains("Lean refused the ones that exist."));
         // The search for another proof fails. The answer still says what is known about the first one.
-        (world.saved, world.proofs) = (vec![("a.rule.pcc".into(), one_way("saved"))], BTreeMap::new());
+        (world.saved, world.proofs) = (vec![("a.rule.proof".into(), one_way("saved"))], BTreeMap::new());
         let gone = cid(b"gone", Codec::Dag);
         (world.chosen, world.broken) = (Some(gone.clone()), vec![gone]);
         world.verdicts.borrow_mut().push_back(Uncovered);
         let (status, out, _) = run(&world, &args);
         let start = format!("UNKNOWN {open} The search for another one failed. IPFS proof discovery failed.");
         assert!(status == 2 && out.starts_with(&start), "{out}");
-        world.saved = vec![("a.rule.pcc".into(), made(&key(&term()), b"\0", "refused"))];
+        world.saved = vec![("a.rule.proof".into(), made(&key(&term()), b"\0", "refused"))];
         assert!(run(&world, &args).1.starts_with("UNKNOWN IPFS proof discovery failed."));
     }
 
@@ -2016,7 +2016,7 @@ mod tests {
         let (top, leaf) = (Rule::plain(TERM.replace("True", "Prop")), Rule::plain(TERM.replace("True", "Type")));
         let (top, leaf) = (world.publish(&top), world.publish(&leaf));
         let link = Header { premises: vec![(vec![0], leaf.clone())], ..Header::new(Claim::Pass) };
-        world.saved = vec![(format!("a.{top}.pcc").into(), proof_of(&top, &link, b"\0", ""))];
+        world.saved = vec![(format!("a.{top}.proof").into(), proof_of(&top, &link, b"\0", ""))];
         let leaf = world.list(INDEXER, &leaf, b"\0", &made(&leaf, b"\0", ""));
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, err) = run(&world, &["check", &top, &code]);
@@ -2181,7 +2181,7 @@ mod tests {
         world.hosts.insert(below.clone(), UP.into());
         let header = Header { library: Some(below), ..Header::new(Claim::Pass) };
         world.list(UP, &key(&other()), b"\0", &made(&key(&other()), b"\0", "another rule"));
-        world.saved = vec![(format!("a.{prop}.pcc").into(), proof_of(&prop, &header, b"\0", ""))];
+        world.saved = vec![(format!("a.{prop}.proof").into(), proof_of(&prop, &header, b"\0", ""))];
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, err) = run(&world, &["check", &prop, &code]);
         assert!(status == 0 && out.starts_with("PASS source=runtime"), "{out}{err}");
@@ -2233,7 +2233,7 @@ mod tests {
         // A proof that the user supplies or that a known index lists needs no root.
         name_index(&mut world, Some(&index));
         world.list(&index, &prop, b"\0", &made(&prop, b"\0", "listed"));
-        let supplied = world.file("proof.pcc", made(&key(&term()), b"\0", "example"));
+        let supplied = world.file("proof.proof", made(&key(&term()), b"\0", "example"));
         world.verdicts.borrow_mut().extend([Unknown, Pass]);
         assert_eq!(run(&world, &["check", "rule", &code, "--proof", &supplied]).0, 2);
         let known = world.offer(&prop, b"\0", &made(&prop, b"\0", "known"));
@@ -3035,9 +3035,9 @@ mod tests {
         let list = Some(cid(b"notices", Codec::Raw));
         let root = Root { notices: list, ..Root::default() }.raw().unwrap();
         let later = Document { indexers: vec![], ..before() }.raw().unwrap();
-        let at =
-            later.windows(12).position(|part| part == b"pcc-root-v2\x66" || part.starts_with(b"pcc-root-v2")).unwrap();
-        let later = [&later[..at], b"pcc-root-v3", &later[at + 11..]].concat();
+        let (now, next) = (document::FORMAT.as_bytes(), b"ethotype-document-v2");
+        let at = later.windows(now.len()).position(|part| part == now).unwrap();
+        let later = [&later[..at], next, &later[at + now.len()..]].concat();
         let domains = [
             ("gone.org", cid(b"nobody has this block", Codec::Dag)),
             ("other.org", world.block(b"PASS", Codec::Dag)),
@@ -3060,7 +3060,7 @@ mod tests {
                 ("offline.org", "offline"),
                 ("gone.org", "No block"),
                 ("other.org", "Invalid publisher document"),
-                ("later.org", "pcc-root-v3"),
+                ("later.org", "ethotype-document-v2"),
             ] {
                 let args = [&command[..], &["--domain", domain]].concat();
                 let why = format!(
@@ -3336,7 +3336,7 @@ mod tests {
         }
         // No check asks for them, whatever they are.
         let (code, proof) =
-            (world.file("one.hex", "0x00"), world.file("proof.pcc", made(&key(&term()), b"\0", "example")));
+            (world.file("one.hex", "0x00"), world.file("proof.proof", made(&key(&term()), b"\0", "example")));
         for names in [Some(&b"pcc-names-v1\n"[..]), Some(b"other"), None] {
             let names = named(&mut world, names);
             world.calls.take();

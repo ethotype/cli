@@ -74,7 +74,7 @@ class Lab:
 
     def document(self, *replaced, places=()):
         """The document of a publisher with these rows. Returns its CID."""
-        whole = {"format": "pcc-root-v2", "replaced": list(replaced), "places": list(places)}
+        whole = {"format": "ethotype-document-v1", "replaced": list(replaced), "places": list(places)}
         data = dag_cbor({name: rows for name, rows in whole.items() if rows})
         (self.blocks / cid(data, DAG)).write_bytes(data)
         return cid(data, DAG)

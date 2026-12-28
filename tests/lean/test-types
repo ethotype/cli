@@ -51,15 +51,15 @@ def hashes(work):
         assert sha256(data).hexdigest() == digest
     lengths = [*range(0, 132), 183, 184, 247, 248, 1000]
     pattern = "fun n => ByteArray.mk ((Array.range n).map fun i => (i * 7 + 3).toUInt8)"
-    (work / "Sha.lean").write_text(f"""import PccCodec
+    (work / "Sha.lean").write_text(f"""import EthotypeCodec
 def digits (data : ByteArray) : String :=
-  (PCC.Sha256.digest data).foldl (fun s b => s.push (Nat.digitChar (b.toNat / 16)) |>.push (Nat.digitChar (b.toNat % 16))) ""
-#eval IO.println (PCC.Sha256.hex "")
-#eval IO.println (PCC.Sha256.hex "abc")
-#eval IO.println (PCC.Sha256.hex "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
-#eval IO.println (PCC.Sha256.hex "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu")
+  (Ethotype.Checker.Sha256.digest data).foldl (fun s b => s.push (Nat.digitChar (b.toNat / 16)) |>.push (Nat.digitChar (b.toNat % 16))) ""
+#eval IO.println (Ethotype.Checker.Sha256.hex "")
+#eval IO.println (Ethotype.Checker.Sha256.hex "abc")
+#eval IO.println (Ethotype.Checker.Sha256.hex "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
+#eval IO.println (Ethotype.Checker.Sha256.hex "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu")
 #eval IO.println (digits (ByteArray.mk (Array.replicate 1000000 97)))
-#eval IO.println (PCC.Sha256.hex "Größe ≤ 3")
+#eval IO.println (Ethotype.Checker.Sha256.hex "Größe ≤ 3")
 #eval {lengths}.forM fun n => IO.println (digits (({pattern}) n))
 """)
     said = run("env", "lean", "Sha.lean", cwd=work).stdout.split()
@@ -222,12 +222,12 @@ def by_hand(work):
     (work / "three.hex").write_text(code.hex())
     for name in tables:
         (work / f"{name}.expr").write_text(tables[name])
-        (work / f"{name}.pcc").write_bytes(proofs[name])
+        (work / f"{name}.proof").write_bytes(proofs[name])
         (work / f"{name}.zlib").write_bytes(zlib.compress(proofs[name], 9))
         save_copy(work / f"copy-{name}", "rule", tables[name].encode())
 
     def tool(table, proof, said):
-        done = run("lean-check", "verify", f"{table}.expr", "three.hex", f"{proof}.pcc", cwd=work, status=(0, 2))
+        done = run("lean-check", "verify", f"{table}.expr", "three.hex", f"{proof}.proof", cwd=work, status=(0, 2))
         assert (done.stdout, done.returncode) == (("PASS\n", 0) if said == "PASS" else ("", 2)), (table, proof, done)
         assert said in done.stdout + done.stderr, (said, done.stderr[-600:])
 

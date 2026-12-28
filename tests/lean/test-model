@@ -132,7 +132,7 @@ def main(work):
     built, slow = together(lambda: build(run, work / "wide", {"Wide": MODEL, "Rule": RULE}, ["Wide"], rules={"rule": "Rule"}),
                            lambda: build(run, work / "slow", {"Slow": SLOW, "Slowly": SLOWLY}, ["Slow"], rules={"slowly": "Slowly"}))
     for name, data in {"pass": proof(PASS, bytes.fromhex("60f400")), "fail": proof(FAIL, bytes.fromhex("60f4"), "FAIL")}.items():
-        (work / f"{name}.pcc").write_bytes(data)
+        (work / f"{name}.proof").write_bytes(data)
         (work / f"{name}.zlib").write_bytes(zlib.compress(data, 9))
     three, two, passes, fails = work / "three.hex", work / "two.hex", work / "pass.zlib", work / "fail.zlib"
     table, text = built.rule("rule"), built.model
@@ -244,8 +244,8 @@ def main(work):
             *false, {"thm": {**cheat, "name": model.free, "value": model.term, "all": [model.free]}})),
         "Wide.pick is declared twice": (table, model.extra(model.rows[model.found["Wide.pick"]])),
         "a declaration has no name": (table, model.extra({"def": {**pick, "name": 0}})),
-        "_pcc.proof is a name of the checker": (table, model.extra(
-            {"in": model.free, "str": {"pre": 0, "str": "_pcc"}}, {"in": model.free + 1, "str": {"pre": model.free, "str": "proof"}},
+        "_ethotype.proof is a name of the checker": (table, model.extra(
+            {"in": model.free, "str": {"pre": 0, "str": "_ethotype"}}, {"in": model.free + 1, "str": {"pre": model.free, "str": "proof"}},
             {"def": {**pick, "name": model.free + 1}})),
         "the kernel rejected Wide.pick": (table, model.changed(
             model.found["Wide.pick"], lambda row: row["def"].update(value=row["def"]["type"]))),
@@ -265,8 +265,8 @@ def main(work):
         # A rule can use what its model declares, and nothing that the checker has beside that.
         "The rule uses Wide.Sized, but neither its model nor Init and Std": (table, without.encode()),
         "The rule uses Wide.absent, but neither its model nor": (rule_table(uses), text),
-        "The rule uses PCC.Limits.contract, but neither": (rule_table(fun(BYTES, body=(
-            "a", fun(NAT, body=c("True")), c("PCC.Limits.contract")))), text),
+        "The rule uses Ethotype.Checker.Limits.contract, but neither": (rule_table(fun(BYTES, body=(
+            "a", fun(NAT, body=c("True")), c("Ethotype.Checker.Limits.contract")))), text),
         "Lean.Expr is used but not declared": (table, model.extra(
             {"in": model.free, "str": {"pre": 0, "str": "Lean"}}, {"in": model.free + 1, "str": {"pre": model.free, "str": "Expr"}},
             {"ie": model.term, "const": {"name": model.free + 1, "us": []}})),
@@ -277,7 +277,7 @@ def main(work):
         i, (reason, (rule, definitions)) = item
         (work / f"bad{i}.ndjson").write_bytes(definitions)
         (work / f"bad{i}.expr").write_bytes(rule)
-        done = run("lean-check", "--model", f"bad{i}.ndjson", "verify", f"bad{i}.expr", "three.hex", "pass.pcc",
+        done = run("lean-check", "--model", f"bad{i}.ndjson", "verify", f"bad{i}.expr", "three.hex", "pass.proof",
                    cwd=work, status=(2,))
         assert reason in done.stderr and not done.stdout, (reason, done.stdout, done.stderr[-400:])
         if definitions.endswith(b"\n"):
@@ -302,7 +302,7 @@ def budget(work, three, slow):
     decided = ("a", c("instDecidableEqNat"), ("a", c("Slow.walk"), ("n", 60000), ("n", 0)), ("n", WALKED))
     again = ("a", c("of_decide_eq_true"), walked, decided, refl(c("Bool.true"), BOOL))
     data = proof(("a", fun(walked, body=refl(("n", 3))), again), bytes.fromhex("60f400"))
-    (work / "slower.pcc").write_bytes(data)
+    (work / "slower.proof").write_bytes(data)
     (work / "slower.zlib").write_bytes(zlib.compress(data, 9))
 
     def more(times):
@@ -319,7 +319,7 @@ def budget(work, three, slow):
     (work / "above.ndjson").write_bytes(above)
 
     def refuse():
-        done = run("lean-check", "--model", "above.ndjson", "verify", "slowly.expr", "three.hex", "slower.pcc",
+        done = run("lean-check", "--model", "above.ndjson", "verify", "slowly.expr", "three.hex", "slower.proof",
                    cwd=work, status=(2,))
         assert "the kernel did not finish again" in done.stderr and "more steps than a check has" in done.stderr and not done.stdout, done
 

@@ -19,8 +19,9 @@ use std::{
     sync::Arc,
 };
 
-/// lean/PccStated.lean says which commands it has.
-pub(super) const PROGRAM: &[u8] = b"import PccStated\nexample := keepImports%\nunsafe def main := PCC.Author.main\n";
+/// lean/EthotypeStated.lean says which commands it has.
+pub(super) const PROGRAM: &[u8] =
+    b"import EthotypeStated\nexample := keepImports%\nunsafe def main := Ethotype.Checker.Author.main\n";
 
 /// What a rule or a proof rests on: a model, and libraries from the lowest one upwards.
 #[derive(Debug, Clone, Default)]
@@ -265,7 +266,7 @@ impl Bench {
         let mut args: Vec<OsString> = vec!["count".into(), self.file("rule.expr", rule)?.into()];
         args.push(self.file("contract.hex", hex(code).as_bytes())?.into());
         args.push(hex(&sha256(code)).into());
-        args.push(self.file("proof.pcc", proof)?.into());
+        args.push(self.file("proof.proof", proof)?.into());
         for premise in premises {
             args.push(self.file("premise.expr", premise)?.into());
         }

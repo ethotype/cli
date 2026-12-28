@@ -70,7 +70,7 @@ const QUESTION: &str = "Question";
 /// The private notes about the projects of this user.
 const PROJECTS: &str = "projects";
 const BUILDS: &str = "builds";
-/// What the checker says of a text that takes more steps than its limit, see lean/PccCodec.lean.
+/// What the checker says of a text that takes more steps than its limit, see lean/EthotypeCodec.lean.
 const OUT_OF_STEPS: &str = "it takes more steps than a check has";
 const CHANGED: &str = "Project changed. Run ethotype build again";
 const UNBUILT: &str = "The rules in this directory are not compiled yet. Run ethotype build if you trust them";

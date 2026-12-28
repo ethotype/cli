@@ -1,4 +1,4 @@
-import PccLimits
+import EthotypeLimits
 import Std
 import Lean.Elab.BuiltinTerm
 import Lean.Environment
@@ -7,9 +7,9 @@ import Lean.Util.FoldConsts
 /- Tables of terms, the types that a rule brings, and the audit of what the kernel has checked. No code comes from
    a table: it is data, and its rows are read here one by one.
 
-   `Std` is here for the base of every model, see PccModel.lean. -/
+   `Std` is here for the base of every model, see EthotypeModel.lean. -/
 open Lean
-namespace PCC
+namespace Ethotype.Checker
 
 def nat (s : String) : Option Nat := do
   let n ← s.toNat?
@@ -100,7 +100,7 @@ def decode (rows : List String) (contract : Option Expr := none) (maxRows := Lim
   return (terms, brought)
 
 /-- The modules of the checker itself. No rule, model or proof may refer to what they declare. -/
-def verifierModules : List Name := [`PccLimits, `PccCodec, `Predicate, `PccNames, `PccModel, `Verify]
+def verifierModules : List Name := [`EthotypeLimits, `EthotypeCodec, `Predicate, `EthotypeNames, `EthotypeModel, `Verify]
 
 -- The first imported module that declares this name, for the program or only for the code generator.
 -- tests/lean/test-own-names compares it with the lists of names of all modules.
@@ -156,7 +156,7 @@ def declare (env : Kernel.Environment) (what : String) (decl : Declaration) : IO
     | some why => s!"the kernel did not finish the {what}: {why}"
     | none => s!"kernel rejected {what}"
 
-/-- A definition of the checker, whose name begins with `_pcc` like all of them. -/
+/-- A definition of the checker, whose name begins with `_ethotype` like all of them. -/
 def define (env : Kernel.Environment) (what : String) (name : Name) (type value : Expr) : IO Kernel.Environment :=
   declare env what <| .defnDecl { name, levelParams := [], type, value, hints := .abbrev, safety := .safe }
 
@@ -328,4 +328,4 @@ def bring (env : Kernel.Environment) (types : Brought) : Except String (Kernel.E
   unless names.all fun n => infos.any (·.name == n) do throw s!"the kernel did not add all of {first.name}"
   return (next, infos)
 
-end PCC
+end Ethotype.Checker
