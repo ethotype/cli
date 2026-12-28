@@ -9,7 +9,7 @@ ethotype show wallet.winterlock.app/sole-exit-permission-48h --print Exit.ExitWi
 The first expression applies `Exit.Policy` with a 172,800-second budget. Its unfolding shows two obligations. The requested definition then shows the quantifiers over states, destinations, calls and times. To review the other obligation against the **same property**, copy the property CID from the output.
 
 ```sh
-property=bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe
+property=bafyreiazgdm32wodvtsgfo3cdne3nzw766paeqzrgqxgvkajjdy2gbbemq
 ethotype show "$property" --print Exit.NoOutsiderWrites
 ```
 

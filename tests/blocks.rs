@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TERM: &str = "pcc-rule-v1\nc ByteArray\nc Bool\na 0 1\nc Known\nl 0 3\n";
+const TERM: &str = "ethotype-rule-v1\nc ByteArray\nc Bool\na 0 1\nc Known\nl 0 3\n";
 /// Definitions of a model, which nobody checks here.
 const TEXT: &[u8] = b"{\"in\":1}\n";
 /// Nobody listens there, so a gateway with this address refuses at once.

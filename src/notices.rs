@@ -1407,7 +1407,7 @@ mod tests {
     }
 
     fn rule() -> Rule {
-        Rule::plain("pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n")
+        Rule::plain("ethotype-rule-v1\nc ByteArray\nc True\nl 0 1\n")
     }
 
     fn prop() -> String {
@@ -2542,7 +2542,7 @@ mod tests {
             verifier::Verdict::{self, Fail, Pass, Uncovered, Unknown},
         };
 
-        const TERM: &str = "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
+        const TERM: &str = "ethotype-rule-v1\nc ByteArray\nc True\nl 0 1\n";
         const DOMAIN: &str = "example.org";
         const FIRST: &str = "0x0101010101010101010101010101010101010101";
         const SECOND: &str = "0x0202020202020202020202020202020202020202";
@@ -2553,7 +2553,7 @@ mod tests {
 
         /// A rule on a model that says what Ethereum does. Somebody has to say that it describes the chain.
         fn full() -> Rule {
-            Rule::new("pcc-rule-v1\nc Exit.NoOutsiderWrites\n", small())
+            Rule::new("ethotype-rule-v1\nc Exit.NoOutsiderWrites\n", small())
         }
 
         fn made(prop: &str, code: &[u8]) -> Vec<u8> {
@@ -3185,7 +3185,7 @@ mod tests {
                 assert_eq!(words(&out), [format!("{FIRST} {expected}"), format!("{SECOND} {expected}")]);
             }
             // Two rules on one model. What the first line says about the notice is not said again.
-            let other = world.publish(&Rule::plain("pcc-rule-v1\nc ByteArray\nc False\nl 0 1\n"));
+            let other = world.publish(&Rule::plain("ethotype-rule-v1\nc ByteArray\nc False\nl 0 1\n"));
             world.offer(&other, b"\x01", &made(&other, b"\x01"));
             world.domains.insert(DOMAIN.into(), world.root(&catalog(&[("a", &a), ("d", &other)]), &[]));
             world.verdicts.borrow_mut().extend([Pass, Fail]);
@@ -3229,7 +3229,7 @@ mod tests {
         fn a_project_keeps_the_notices_about_its_saved_rules() {
             let mut world = Fake::new();
             contract(&mut world, FIRST, b"\x01");
-            let own = Rule::plain("pcc-rule-v1\nc ByteArray\nc False\nl 0 1\n");
+            let own = Rule::plain("ethotype-rule-v1\nc ByteArray\nc False\nl 0 1\n");
             let (prop, _) = proved(&mut world);
             let mine = world.publish(&own);
             world.offer(&mine, b"\x01", &made(&mine, b"\x01"));

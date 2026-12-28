@@ -50,9 +50,9 @@ structure Inputs where
   codes : Nat
   scalars : Nat
 
-/-- The first line of a rule: `pcc-rule-v1` and the names of the inputs. The program knows more about the names. -/
+/-- The first line of a rule: `ethotype-rule-v1` and the names of the inputs. The program knows more about the names. -/
 def Inputs.read (header : String) : IO Inputs := do
-  let "pcc-rule-v1" :: names := header.splitOn " " | throw <| IO.userError "invalid rule header"
+  let "ethotype-rule-v1" :: names := header.splitOn " " | throw <| IO.userError "invalid rule header"
   let codes := names.takeWhile (·.startsWith "code:")
   let scalars := names.drop codes.length
   unless names.length ≤ Limits.inputs && scalars.all (fun n => !n.isEmpty && !n.startsWith "code:") do
@@ -321,7 +321,7 @@ def readProof (path : String) (inputs : Inputs) (code : ByteArray) (digest : Str
   let (header, rows) ← readTable path Limits.proofBytes
   let wrong := IO.userError "invalid proof header"
   unless header.utf8ByteSize ≤ Limits.proofHeader do throw wrong
-  let "pcc-proof-v1" :: claim :: named :: size :: hash :: library :: index :: refs := header.splitOn " " | throw wrong
+  let "ethotype-proof-v1" :: claim :: named :: size :: hash :: library :: index :: refs := header.splitOn " " | throw wrong
   -- As for a premise, the program compares this CID with the rule that it hands on.
   unless named.utf8ByteSize == 59 do throw wrong
   let some claim := Claim.all.lookup claim | throw wrong

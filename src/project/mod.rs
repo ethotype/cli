@@ -1739,8 +1739,8 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
-    const TERM: &str = "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
-    const OWN: &str = "pcc-rule-v1\nc ByteArray\nc Own.fact\nl 0 1\n";
+    const TERM: &str = "ethotype-rule-v1\nc ByteArray\nc True\nl 0 1\n";
+    const OWN: &str = "ethotype-rule-v1\nc ByteArray\nc Own.fact\nl 0 1\n";
 
     fn folder() -> TempDir {
         let folder = TempDir::new().unwrap();

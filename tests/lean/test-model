@@ -144,7 +144,7 @@ def main(work):
     # The program cuts and lists the parts like the second implementation in formats.py.
     blocks = text_blocks(text)
     listed = model_block(blocks)
-    assert listed == dag_cbor({"lean": LEAN, "parts": [Link(cid(blocks[0]))], "encoding": "pcc-ndjson-zlib-v1"})
+    assert listed == dag_cbor({"lean": LEAN, "parts": [Link(cid(blocks[0]))], "encoding": "ethotype-ndjson-zlib-v1"})
     assert len(listed) == 48 + 41 and built.note["model"] == cid(listed, DAG), built.note
     assert built.block(cid(listed, DAG)) == listed and [built.block(cid(block)) for block in blocks] == blocks
 
@@ -178,7 +178,7 @@ def main(work):
     # What the program refuses before Lean sees anything.
     parts = text_blocks(three_parts)
     links = [Link(cid(part)) for part in parts]
-    encoding = dag_cbor("encoding") + dag_cbor("pcc-ndjson-zlib-v1")
+    encoding = dag_cbor("encoding") + dag_cbor("ethotype-ndjson-zlib-v1")
     lean, listing = dag_cbor("lean") + dag_cbor(LEAN), dag_cbor("parts") + dag_cbor(links)
     canonical = b"\xa3" + lean + listing + encoding
     assert canonical == model_block(parts)

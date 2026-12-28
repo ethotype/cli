@@ -677,7 +677,7 @@ pub mod fake {
         fn named(&self, rule: &Rule, names: &[u8]) -> Result<std::result::Result<String, String>> {
             self.call(format!("named {}", identity::property_id(rule)?));
             let text = String::from_utf8_lossy(names).into_owned();
-            Ok(if text.starts_with("pcc-names-v1") { Ok(text) } else { Err("they are something else".into()) })
+            Ok(if text.starts_with("ethotype-names-v1") { Ok(text) } else { Err("they are something else".into()) })
         }
 
         fn saved(&self, reference: &str, _: &[u8]) -> Vec<(PathBuf, Vec<u8>)> {

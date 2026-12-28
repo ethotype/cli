@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RAW, DAG = 0x55, 0x71
 # The Lean whose modules Init and Std every model rests on.
 LEAN = "4.37.1"
-ENCODING = "pcc-ndjson-zlib-v1"
+ENCODING = "ethotype-ndjson-zlib-v1"
 MAX_BLOCK, MAX_PARTS, MAX_TEXT, MAX_UPPER = 1 << 20, 16, 64 << 20, 16 << 20
 
 
@@ -294,7 +294,7 @@ def rule_table(term, inputs=(), types=()):
                  for name, (_, type, ctors) in zip(names, group)]
         table.add("t", params, " / ".join(words))
     table.term(term)
-    return "\n".join([" ".join(["pcc-rule-v1", *inputs]), *table.rows]).encode() + b"\n"
+    return "\n".join([" ".join(["ethotype-rule-v1", *inputs]), *table.rows]).encode() + b"\n"
 
 
 # Names
@@ -330,7 +330,7 @@ def names_block(term, types=()):
             rows.append(" ".join(map(str, sum(([ctor, table.term(named(term, shape))] for ctor, term in ctors), words))))
         table.add("t", params, " / ".join(rows))
     table.term(term)
-    return "\n".join(["pcc-names-v1", *table.rows]).encode() + b"\n"
+    return "\n".join(["ethotype-names-v1", *table.rows]).encode() + b"\n"
 
 
 # Proofs
@@ -344,7 +344,7 @@ def proof_head(code, claim, test=None, library=None, premises=(), rule=None):
     """The first line of a proof. The claim is PASS or FAIL without values, and IFF or IF with values. Then test is the
     row of the evaluator. library is a CID. A premise is the contracts that it is about and the CID of its rule. rule is
     the CID of the rule that the proof is about."""
-    return " ".join(["pcc-proof-v1", claim, rule or NO_RULE, str(len(code)), sha256(code).hexdigest(), library or "-",
+    return " ".join(["ethotype-proof-v1", claim, rule or NO_RULE, str(len(code)), sha256(code).hexdigest(), library or "-",
                      "-" if test is None else str(test),
                      *(f"{','.join(map(str, contracts))}:{key}" for contracts, key in premises)])
 

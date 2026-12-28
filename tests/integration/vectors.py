@@ -192,7 +192,7 @@ def build():
              renamed("l code", "l Nat")),
             ("a variable that hides a definition", "No definition begins with the name of a variable", "hides another name",
              renamed("l code", "l three")),
-            ("names of another version", "The first line is pcc-names-v1", "no block of names", renamed("names-v1", "names-v2"))):
+            ("names of another version", "The first line is ethotype-names-v1", "no block of names", renamed("names-v1", "names-v2"))):
         v.names(name, v.rule(typed), data, because, reason)
 
     # Two libraries for rules without definitions of their own. The lower one has the lemma for the last question.
@@ -242,7 +242,7 @@ def build():
     # The table of a rule.
     rows = three.decode().split("\n")[1:-1]
 
-    def table(header="pcc-rule-v1", body=rows, end="\n"):
+    def table(header="ethotype-rule-v1", body=rows, end="\n"):
         return ("\n".join([header, *body]) + end).encode()
 
     assert table() == three
@@ -253,12 +253,12 @@ def build():
     no_table, one = "invalid rule table", "This is not the one table of this rule"
     header = "Invalid predicate header"
     for name, because, reason, bad in (
-            ("a rule of another format", "The first word is pcc-rule-v1", header, table("pcc-rule-v2")),
-            ("a space after the first line", "Words have one space between them", "", table("pcc-rule-v1 ")),
-            ("a value before a code input", "Code inputs come first", "", table("pcc-rule-v1 wallet:a code:1")),
-            ("an input twice", "All inputs are different", "Duplicate input", table("pcc-rule-v1 address address")),
-            ("a slot with a leading zero", "A number has one spelling", "", table("pcc-rule-v1 storage:01")),
-            ("an unknown source", "There are five sources", "", table("pcc-rule-v1 balance")),
+            ("a rule of another format", "The first word is ethotype-rule-v1", header, table("ethotype-rule-v2")),
+            ("a space after the first line", "Words have one space between them", "", table("ethotype-rule-v1 ")),
+            ("a value before a code input", "Code inputs come first", "", table("ethotype-rule-v1 wallet:a code:1")),
+            ("an input twice", "All inputs are different", "Duplicate input", table("ethotype-rule-v1 address address")),
+            ("a slot with a leading zero", "A number has one spelling", "", table("ethotype-rule-v1 storage:01")),
+            ("an unknown source", "There are five sources", "", table("ethotype-rule-v1 balance")),
             ("a table without its last line end", "Every line has an end", "", table(end="")),
             ("a table with an empty line", "Every line is a row", no_table, table(body=[*rows, ""])),
             ("a row that uses a later one", "A row uses earlier rows only", no_table, table(body=[*rows[:-1], f"l 0 {len(rows)}"])),
@@ -291,13 +291,13 @@ def build():
 
     whole_part = text_blocks(own)
     keys = [dag_cbor("lean") + dag_cbor("4.37.1"), dag_cbor("parts") + dag_cbor([Link(cid(part)) for part in whole_part]),
-            dag_cbor("encoding") + dag_cbor("pcc-ndjson-zlib-v1")]
+            dag_cbor("encoding") + dag_cbor("ethotype-ndjson-zlib-v1")]
     assert b"\xa3" + b"".join(keys) == model
     modelled("a model with its keys in another order", "The keys are in the order lean, parts, encoding", "Unknown kind of Lean definitions",
              b"\xa3" + keys[2] + keys[0] + keys[1])
     modelled("a model for another Lean", "Another Lean has another Init and Std", "need Lean 4.36.0", model_block(whole_part, "4.36.0"))
     modelled("a model in another encoding", "There is one encoding", "Unknown kind of Lean definitions",
-             model_block(whole_part, encoding="pcc-ndjson-zlib-v2"))
+             model_block(whole_part, encoding="ethotype-ndjson-zlib-v2"))
     first = own.index(b"\n") + 1
     pieces = [zlib.compress(own[:first], 9), zlib.compress(own[first:], 9)]
     modelled("a model that is cut elsewhere", "A text has one way to be cut", "not cut into their parts", model_block(pieces), pieces)
@@ -327,10 +327,10 @@ def build():
     # Proofs, each one for the rule about three bytes.
     digest = sha256(THREE).hexdigest()
     head = proof_head(THREE, "PASS", rule=rule)
-    assert head == f"pcc-proof-v1 PASS {rule} 3 {digest} - -"
+    assert head == f"ethotype-proof-v1 PASS {rule} 3 {digest} - -"
     stream, wrong = "not valid for this contract and rule", "invalid proof header"
     for name, because, reason, line in (
-            ("a proof of another format", "The first word is pcc-proof-v1", wrong, head.replace("-v1", "-v2")),
+            ("a proof of another format", "The first word is ethotype-proof-v1", wrong, head.replace("-v1", "-v2")),
             ("a proof with an unknown claim", "There are four claims", wrong, head.replace("PASS", "LINK")),
             ("a proof about another size", "The size is the one of the contract", wrong, head.replace(" 3 ", " 2 ")),
             ("a proof about other bytes", "The digest is the one of the contract", wrong, proof_head(bytes(3), "PASS")),

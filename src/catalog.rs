@@ -552,7 +552,7 @@ mod tests {
     use crate::{content::cid, identity::property_id, models::Rule, world::fake::Fake};
     use std::{fs, os::unix::fs::PermissionsExt};
 
-    const TERM: &str = "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
+    const TERM: &str = "ethotype-rule-v1\nc ByteArray\nc True\nl 0 1\n";
     const DOMAIN: &str = "example.org";
 
     fn first() -> String {

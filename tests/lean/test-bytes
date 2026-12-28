@@ -101,8 +101,8 @@ def project(work, code):
     built = build(run, work / "project", {"Plain": MODEL, **RULES, **THEOREMS}, ["Plain"], rules=PROPERTIES, contracts=contracts)
     folder = built.folder
     for name in ("four", "full"):
-        assert built.rule(name).startswith(b"pcc-rule-v1\nc ByteArray\n"), built.rule(name)
-    assert built.rule("owned").startswith(b"pcc-rule-v1 wallet:owner wallet:expected\n"), built.rule("owned")
+        assert built.rule(name).startswith(b"ethotype-rule-v1\nc ByteArray\n"), built.rule(name)
+    assert built.rule("owned").startswith(b"ethotype-rule-v1 wallet:owner wallet:expected\n"), built.rule("owned")
     assert "Plain.Has code 4 2 42" in run("show", "four", cwd=folder).stdout
     passes, fails, full, owner = (built.file(*pair) for pair in (
         ("four", "good"), ("four", "stripped"), ("full", "largest"), ("owned", "good")))

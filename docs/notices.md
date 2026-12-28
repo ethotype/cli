@@ -28,7 +28,7 @@ A check first works as always: it finds a proof and Lean checks it. Only if Lean
 
 ```console
 $ ethotype check quiet-transfer 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2
-UNKNOWN … Lean accepted a proof, but its verdict does not count, because a notice speaks against the model of this rule. ethotype.eth: The model is known to be wrong. SSTORE refunds are wrong. To let the verdict count anyway, add --accept-model bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq
+UNKNOWN … Lean accepted a proof, but its verdict does not count, because a notice speaks against the model of this rule. ethotype.eth: The model is known to be wrong. SSTORE refunds are wrong. To let the verdict count anyway, add --accept-model bafyreifhdkahmzehxnn4v3pdmvdwxt5u5yowvinhyqpi45z33wwvvlclla
 ```
 
 The answer does not say whether Lean found PASS or FAIL. What does not speak against this check changes nothing in the answer. It is still shown: on stderr for a line, in `notices` for JSON, and as a row of the answer on a terminal. A check of all rules of a domain says it once, not for each rule. `ethotype show` prints all that the publishers say about a rule and its model.
@@ -77,9 +77,9 @@ UNKNOWN … because nobody says that the model of this rule describes this chain
 Read what the publisher says. If you still want the verdict, name the model with its exact CID:
 
 ```console
-$ ethotype check quiet-transfer "$address" --accept-model bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq
+$ ethotype check quiet-transfer "$address" --accept-model bafyreifhdkahmzehxnn4v3pdmvdwxt5u5yowvinhyqpi45z33wwvvlclla
 Notice from ethotype.eth: The model is known to be wrong. SSTORE refunds are wrong. You accept the model with --accept-model, so the verdict stands.
-PASS … accepted_model=bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq
+PASS … accepted_model=bafyreifhdkahmzehxnn4v3pdmvdwxt5u5yowvinhyqpi45z33wwvvlclla
 ```
 
 This also works if no list says that the model describes the chain. The line of such a verdict ends with `accepted_model=`, so a script can tell it from a verdict that nobody questions. The option accepts one model. Repeat it for rules on several models. A CID of another model changes nothing, and a value that is no model CID is a wrong command line. There is no way to accept all models at once.
@@ -155,8 +155,8 @@ Write it into `ethotype.toml` of your project, or into a file of its own, and pu
 
 ```toml
 [[replaced]]
-old = "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
-by = "bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe"
+old = "bafyreihxnkkztncqleg6ufb33prx4xc47b3xfavwrrxkhf3ewukzzb4ahq"
+by = "bafyreiazgdm32wodvtsgfo3cdne3nzw766paeqzrgqxgvkajjdy2gbbemq"
 kind = "wrong"
 reason = "It gives PASS to contracts whose owner can never switch: one runs out of gas on far memory, another waits for a time in slot 3."
 ```

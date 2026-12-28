@@ -278,7 +278,7 @@ mod tests {
     use crate::{identity, json, models::Rule, sys::TempDir, world::fake::Fake};
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    const RULE: &[u8] = b"pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
+    const RULE: &[u8] = b"ethotype-rule-v1\nc ByteArray\nc True\nl 0 1\n";
 
     thread_local! {
         static ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };

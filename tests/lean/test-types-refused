@@ -168,21 +168,21 @@ def preambles(work, world, tables, layer, fits, **_):
         # read on its model.
         "unbrought": (f"The rule uses {fits}, and it does not bring the type {fits}", changed(brings, "s 0")),
         "under": (f"The rule uses {fits}.c0, and it does not bring the type {fits}",
-                  f"pcc-rule-v1\nc ByteArray\nc {fits}.c0\nl 0 1\n".encode()),
+                  f"ethotype-rule-v1\nc ByteArray\nc {fits}.c0\nl 0 1\n".encode()),
         "old": ("invalid rule header", changed(head="predicate-v3")),
         # A row `t` declares types: the kernel takes it as an inductive type or not at all. Here its type is a
         # proposition, then a constructor makes something else, and then the number of parameters is wrong.
         "prop": ("invalid type of the rule: kernel rejected the type",
-                 f"pcc-rule-v1\nc ByteArray\nc True\nt 0 {zero} 1\ns 0\nl 0 3\n".encode()),
+                 f"ethotype-rule-v1\nc ByteArray\nc True\nt 0 {zero} 1\ns 0\nl 0 3\n".encode()),
         "maker": ("invalid type of the rule: kernel rejected the type",
-                  f"pcc-rule-v1\nc ByteArray\ns 0\nc True\nt 0 {zero} 1 2\nl 0 1\n".encode()),
+                  f"ethotype-rule-v1\nc ByteArray\ns 0\nc True\nt 0 {zero} 1 2\nl 0 1\n".encode()),
         "params": ("invalid type of the rule: kernel rejected the type", changed(brings, rows[brings].replace("t 2 ", "t 3 "))),
         # The same type once more. And a type that the rule brings and never uses, with a constructor that takes a
         # proof out of `sorryAx`, an axiom that no rule may use.
         "twice": ("invalid type of the rule: kernel rejected the type",
                   "\n".join([head, *rows[:brings + 1], rows[brings], "c True", f"l 0 {brings + 2}\n"]).encode()),
         "unsound": ("forbidden axiom sorryAx",
-                    f"pcc-rule-v1\nc ByteArray\ns 0\nc sorryAx 1\na 2 1\nc Bool.false\na 3 4\nc Rule.t{unsound}\np 5 6\n"
+                    f"ethotype-rule-v1\nc ByteArray\ns 0\nc sorryAx 1\na 2 1\nc Bool.false\na 3 4\nc Rule.t{unsound}\np 5 6\n"
                     f"t 0 {unsound} 1 7\nc True\nl 0 9\n".encode()),
         # The same rule has one table, so it brings no type for nothing.
         "idle": (f"The rule brings the type {fits}, and it does not use it",

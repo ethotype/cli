@@ -605,7 +605,7 @@ mod tests {
     #[test]
     fn proofs_for_an_indexer() {
         let world = Fake::new();
-        let rule = world.publish(&models::Rule::plain("pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n"));
+        let rule = world.publish(&models::Rule::plain("ethotype-rule-v1\nc ByteArray\nc True\nl 0 1\n"));
         let library = models::Text::cut(b"own\n").unwrap();
         let library = models::Library::new(&identity::model_cid(&models::Text::default()), library).unwrap();
         library.text.blocks().iter().for_each(|block| drop(world.block(block, Codec::Raw)));

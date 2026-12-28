@@ -453,7 +453,7 @@ theorem Small.counted : Counted Small.code :=
     project.run("init", f"{cid(rules, DAG)}/counted")
     assert "library" not in (project.folder / "ethotype.toml").read_text()
     # The catalog of a project lists its published rules too. So a build finds out whether they are rules.
-    table = b"pcc-rule-v1\nc Nat\n"
+    table = b"ethotype-rule-v1\nc Nat\n"
     for key, block in ((cid(table), table), (cid(model_block(), DAG), model_block()), (cid(property_block(table), DAG), property_block(table))):
         (alone / key).write_bytes(block)
     project.write({"ethotype.toml": f'[properties]\nnumber = "{cid(property_block(table), DAG)}"\n'})

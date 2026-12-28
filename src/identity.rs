@@ -18,7 +18,7 @@ fn listed(parts: &[&str]) -> Vec<u8> {
     let mut out = b"\x65parts".to_vec();
     out.push(0x80 + parts.len() as u8);
     out.extend(parts.iter().flat_map(|key| link(key)));
-    out.extend(b"\x68encoding\x72pcc-ndjson-zlib-v1");
+    out.extend(b"\x68encoding\x77ethotype-ndjson-zlib-v1");
     out
 }
 

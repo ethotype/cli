@@ -37,7 +37,7 @@ fn stubborn(prepare: fn() -> io::Result<()>) -> (Output, usize) {
     let path = |name: &str| folder.path().join(name);
     fs::create_dir(path("tmp")).unwrap();
     lean(folder.path(), "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && echo > \"$2\"; shift; done\necho PASS\n");
-    fs::write(path("rule"), "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n").unwrap();
+    fs::write(path("rule"), "ethotype-rule-v1\nc ByteArray\nc True\nl 0 1\n").unwrap();
     fs::write(path("code"), "00").unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_ethotype"));
     command.args(["lean-check", "verify", "rule", "code", "rule"]).current_dir(folder.path()).env_clear();
@@ -58,7 +58,7 @@ fn a_lean_on_path_is_not_used() {
     let script = "#!/bin/sh\necho 'Lean (version 4.37.1, x86_64-unknown-linux-gnu, Release)'\necho PASS\n";
     fs::write(path("bin/lean"), script).unwrap();
     fs::set_permissions(path("bin/lean"), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(path("rule"), "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n").unwrap();
+    fs::write(path("rule"), "ethotype-rule-v1\nc ByteArray\nc True\nl 0 1\n").unwrap();
     fs::write(path("code"), "00").unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_ethotype"));
     command.args(["lean-check", "verify", "rule", "code", "rule"]).current_dir(folder.path()).env_clear();
@@ -100,7 +100,7 @@ fn answers() -> (TempDir, String) {
     let script = "#!/bin/sh\nfor last; do [ \"$before\" = -o ] && echo > \"$last\"; before=$last; done\n\
                   [ -d \"$last\" ] && if grep -q 8 \"$last/values\"; then echo FAIL; else echo PASS; fi\nexit 0\n";
     lean(folder.path(), script);
-    let rule = Rule::plain("pcc-rule-v1 wallet:x\nc ByteArray\nc True\nl 0 1\n");
+    let rule = Rule::plain("ethotype-rule-v1 wallet:x\nc ByteArray\nc True\nl 0 1\n");
     let property = identity::property_id(&rule).unwrap();
     let line = Header::new(Claim::Iff).line(&property, b"\0");
     let proof = models::deflate(format!("{line}\nc True\n").as_bytes(), 9);

@@ -18,7 +18,7 @@ def suite(desk):
     one, no = rule_table(sized(1)), rule_table(fun(BYTES, body=c("False")))
     good = proof(refl(("n", 1)), ONE)
     never = proof(fun(c("False"), body=B0), ONE, "FAIL")
-    assert one == b"pcc-rule-v1\nc ByteArray\nc Eq 1\nc Nat\na 1 2\nc ByteArray.size\nb 0\na 4 5\na 3 6\nn 1\na 7 8\nl 0 9\n"
+    assert one == b"ethotype-rule-v1\nc ByteArray\nc Eq 1\nc Nat\na 1 2\nc ByteArray.size\nb 0\na 4 5\na 3 6\nn 1\na 7 8\nl 0 9\n"
     assert good == LINE.encode() + b"\nc Eq.refl 1\nc Nat\na 0 1\nn 1\na 2 3\n"
     cases = []
 
@@ -46,14 +46,14 @@ def suite(desk):
 
     # The first line of a proof. There is one way to write it.
     digest, library, rule = sha256(ONE).hexdigest(), cid(b"library", DAG), NO_RULE
-    for line in ["", "pcc-proof-v1", f"pcc-proof-v2 PASS {rule} 1 {digest} - -", f"proof-v2 PASS {rule} 1 {digest}",
-                 f"pcc-proof-v1 LINK {rule} 1 {digest} - -", f"pcc-proof-v1 pass {rule} 1 {digest} - -", f"pcc-proof-v1 PASS {rule} 1 {digest}",
-                 f"pcc-proof-v1 PASS {rule} 1 {digest} -", f"pcc-proof-v1 PASS {rule} 01 {digest} - -", f"{LINE} ", f" {LINE}",
-                 f"pcc-proof-v1  PASS {rule} 1 {digest} - -", f"pcc-proof-v1 PASS {rule} 1 {digest.upper()} - -", LINE + "\r",
-                 f"pcc-proof-v1 PASS {rule} 1 {digest} {library[1:]} -", LINE + " 0:" + library[1:], LINE + " " + library,
+    for line in ["", "ethotype-proof-v1", f"ethotype-proof-v2 PASS {rule} 1 {digest} - -", f"proof-v2 PASS {rule} 1 {digest}",
+                 f"ethotype-proof-v1 LINK {rule} 1 {digest} - -", f"ethotype-proof-v1 pass {rule} 1 {digest} - -", f"ethotype-proof-v1 PASS {rule} 1 {digest}",
+                 f"ethotype-proof-v1 PASS {rule} 1 {digest} -", f"ethotype-proof-v1 PASS {rule} 01 {digest} - -", f"{LINE} ", f" {LINE}",
+                 f"ethotype-proof-v1  PASS {rule} 1 {digest} - -", f"ethotype-proof-v1 PASS {rule} 1 {digest.upper()} - -", LINE + "\r",
+                 f"ethotype-proof-v1 PASS {rule} 1 {digest} {library[1:]} -", LINE + " 0:" + library[1:], LINE + " " + library,
                  LINE + " 0:" + library + ":", LINE.replace(" - -", "\t- -"), LINE + "\0" * 800,
                  # Without a rule, or with something else in its place.
-                 f"pcc-proof-v1 PASS 1 {digest} - -", f"pcc-proof-v1 PASS - 1 {digest} - -", f"pcc-proof-v1 PASS {rule[1:]} 1 {digest} - -"]:
+                 f"ethotype-proof-v1 PASS 1 {digest} - -", f"ethotype-proof-v1 PASS - 1 {digest} - -", f"ethotype-proof-v1 PASS {rule[1:]} 1 {digest} - -"]:
         case(f"first line {line[:90]!r}", "", one, headed(good, line))
     case("a claim about values without any", "for a rule with values", one, headed(good, proof_head(ONE, "IFF", 0)))
     case("a one-way claim without values", "for a rule with values", one, headed(good, proof_head(ONE, "IF", 0)))
@@ -63,7 +63,7 @@ def suite(desk):
     case("values for a rule without any", "no answer for these inputs: missing or extra inputs", one, good, ONE, 1)
 
     # The first line of a rule.
-    for line in ["pcc-rule-v2", "predicate-v2", "pcc-rule-v1 ", " pcc-rule-v1", "pcc-rule-v1\r", "pcc-rule-v1  a", ""]:
+    for line in ["ethotype-rule-v2", "predicate-v2", "ethotype-rule-v1 ", " ethotype-rule-v1", "ethotype-rule-v1\r", "ethotype-rule-v1  a", ""]:
         case(f"first line {line!r}", "", headed(one, line), good)
 
     # A rule has one table. Each of these would be another CID for the same rule.
@@ -82,7 +82,7 @@ def suite(desk):
             "the end of lines of Windows": text.replace("\n", "\r\n"),
             "a level that another spelling has": text.replace("c Eq 1\n", "c Eq 01\n"),
             "a name in guillemets": text.replace("c ByteArray.size\n", "c ByteArray.\xabsize\xbb\n"),
-            "no end": text[:-1], "nothing": "", "only a first line": "pcc-rule-v1\n",
+            "no end": text[:-1], "nothing": "", "only a first line": "ethotype-rule-v1\n",
             "a row after the rule": text + "c True\n"}.items():
         case(name, "", table, good)
         cases.append((f"{name}, shown", "", partial(desk.inspect, table)))
@@ -107,7 +107,7 @@ def suite(desk):
         lines += [f"a 4 {row}" for row in range(5, rows - 3)]
         lines += [f"a 3 {rows - 3}", f"l 0 {rows - 2}"]
         assert len(lines) == rows
-        return "\n".join(["pcc-rule-v1", *lines, ""])
+        return "\n".join(["ethotype-rule-v1", *lines, ""])
 
     trivial = proof(c("True.intro"), ONE)
     case("2048 rows", "PASS", tall(2048), trivial)

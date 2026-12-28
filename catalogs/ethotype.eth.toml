@@ -6,13 +6,6 @@
 # Who else is asked for a proof, after the publisher of the rule and all others that a machine knows.
 indexers = ["https://ethoindex.winterlock.app"]
 
-# The first model of sole-exit-permission-48h. The new one is that of the rule now.
-[[replaced]]
-old = "bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba"
-by = "bafyreic6747hyj73cxtqwauj2xumu5cr22onjeknenlup52uaszcbr5n24"
-kind = "wrong"
-reason = "It ignores how far memory reaches, and its exit policy trusts a time that the deployer writes into slot 3. Both can lock an owner out."
-
 # The model of the four full-model rules: Prague, Osaka, BPO1 and BPO2. A mainnet node reports the last two rows with
 # eth_config. Each ID follows from the one before it and the time (EIP-2124), and publish warns if one does not.
 # Amsterdam starts at slot 16179200, epoch 505600 in
@@ -23,32 +16,32 @@ reason = "It ignores how far memory reaches, and its exit policy trusts a time t
 chain = "eip155:1"
 from = 1746612311
 fork = "0xc376cf8b"
-model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+model = "bafyreifhdkahmzehxnn4v3pdmvdwxt5u5yowvinhyqpi45z33wwvvlclla"
 
 [[places]]
 chain = "eip155:1"
 from = 1764798551
 fork = "0x5167e2a6"
-model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+model = "bafyreifhdkahmzehxnn4v3pdmvdwxt5u5yowvinhyqpi45z33wwvvlclla"
 
 [[places]]
 chain = "eip155:1"
 from = 1765290071
 fork = "0xcba2a1c0"
-model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+model = "bafyreifhdkahmzehxnn4v3pdmvdwxt5u5yowvinhyqpi45z33wwvvlclla"
 
 [[places]]
 chain = "eip155:1"
 from = 1767747671
 fork = "0x07c9462e"
-model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+model = "bafyreifhdkahmzehxnn4v3pdmvdwxt5u5yowvinhyqpi45z33wwvvlclla"
 
 # The small model of sole-exit-permission-48h.
 [[places]]
 chain = "eip155:1"
 from = 1767747671
 fork = "0x07c9462e"
-model = "bafyreic6747hyj73cxtqwauj2xumu5cr22onjeknenlup52uaszcbr5n24"
+model = "bafyreic6wd67zglw6e4bxd5abyzh6iw6djhd3a7txmegnqrzvtivyyovqa"
 
 [[places]]
 chain = "eip155:1"

@@ -55,14 +55,14 @@ REPLAYS = {
 # These stay, whatever else changes, also after --update: everything that is published names them. A new form for one of
 # them has to be a new format beside the old one.
 FIXED = {
-    "a rule": "bafyreihy5pykzd53p5v2zbrb5jhlstmkzbal7a44yron4u6hnf4ca7hlqa",
-    "the table of a rule": "bafkreic2hlvgnjt2o6gvpzph2vxiejnnzp5q5mydndyhkja2xkmttvqegm",
-    "the model without parts": "bafyreifetfs4zdv4x7qkhnyyk7hx6ztsfnr2itvcm6d7iqj5q5vv7j37ja",
-    "a model": "bafyreignrl5ggtwar7j5ksbbao32rn4ze7bnjug2nfpvx7rvlt7jo5wnl4",
-    "a library": "bafyreibecb7rzooxy636oeuk3byzq24peqsvldr4i63fdgc6pmtx53ik7q",
-    "names for a rule": "bafkreicoj7uravqyadrqqyepklj7s5igmlxpyjsfan4lu5r5ddxymkn64m",
-    "right-to-exit, a rule on the model of examples/wallet-rules": "bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe",
-    "own-code-only, a rule on a model of its author": "bafyreicz3dar7wycviuhanfupmirztk5yluzagod7v6rteubn4xsdzl6f4",
+    "a rule": "bafyreihlb5a4ivymdslp3cegplp5ioauc3fxopvjctzac73e5uwmyoliby",
+    "the table of a rule": "bafkreibrrg5lqkcnbarbw563lswcdi4eqwcnblu4tjxrzx4tlfk57i4edm",
+    "the model without parts": "bafyreie37lulkmszffiqlmququvsbko2ke5gbptvwpqsj4a2z3b6k5rgdm",
+    "a model": "bafyreihfnpmyqil3xzd7c3wxuh7egb2hhusq3jnivlnyqqc4vwltgrzhim",
+    "a library": "bafyreiawqq4eoa6e4e77iaaywplyuzcrd6rzct3ewtj62h474kbhhxdpyq",
+    "names for a rule": "bafkreienag4ayws7pdy3l5fh4zwlarr6zi2m66fqg6kyit7ytjhasxron4",
+    "right-to-exit, a rule on the model of examples/wallet-rules": "bafyreiazgdm32wodvtsgfo3cdne3nzw766paeqzrgqxgvkajjdy2gbbemq",
+    "own-code-only, a rule on a model of its author": "bafyreideiqkcrezimgry5gmqe4cxp2xx4cdoe3epvdfeyit3qefkovs4ui",
 }
 
 
@@ -348,7 +348,7 @@ def documented(blocks):
         first = fence.split("\n")[0]
         if re.fullmatch("[0-9a-f]+", first) and len(first) > 2:
             fence = fence.replace("\n", "")
-        elif not re.match(r"pcc-(rule|names)-v1$|pcc-proof-v1 [A-Z]+ b|\{", first):
+        elif not re.match(r"ethotype-(rule|names)-v1$|ethotype-proof-v1 [A-Z]+ b|\{", first):
             continue
         assert fence in known, fence
         shown += 1

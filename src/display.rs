@@ -358,7 +358,7 @@ mod tests {
 
     #[test]
     fn a_rule_is_shown_with_its_check() {
-        let rule = |inputs: &str| Rule::plain(format!("pcc-rule-v1{inputs}\nc True\n"));
+        let rule = |inputs: &str| Rule::plain(format!("ethotype-rule-v1{inputs}\nc True\n"));
         let text = overview(&rule(""), "wallet.winterlock.app/sole-exit-permission-48h", None).unwrap();
         // The words of a catalog need a catalog. A name alone promises nothing.
         assert_eq!(

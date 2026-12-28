@@ -986,7 +986,7 @@ mod tests {
         ["dex.winterlock.app", "ethotype.eth", "johba37.eth", "lending.winterlock.app", "wallet.winterlock.app"];
     const CHAIN: &str = "eip155:1";
     /// The model of the EVM that the lending rules are on.
-    const EVM: &str = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq";
+    const EVM: &str = "bafyreifhdkahmzehxnn4v3pdmvdwxt5u5yowvinhyqpi45z33wwvvlclla";
     const DAI: &str = "5ce810033426a017721777f241665c27bdd4663ca8a1c27558b4b372a1731f4e";
     /// A time between the last fork that is described and the next one, and these two forks.
     const NOW: u64 = 1_798_400_000;
@@ -1198,7 +1198,7 @@ mod tests {
         }
     }
 
-    /// `read.json` has what a separate reader in JavaScript read from the same files, with the SHA-256 of each block.
+    /// `read.json` has what a separate reader in Python read from the same files, with the SHA-256 of each block.
     #[test]
     fn another_reader_reads_the_same() {
         let json = |document: Document| {

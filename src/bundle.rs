@@ -125,7 +125,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    const TERM: &[u8] = b"pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
+    const TERM: &[u8] = b"ethotype-rule-v1\nc ByteArray\nc True\nl 0 1\n";
 
     fn plain() -> (Rule, String) {
         let rule = Rule::plain(TERM);

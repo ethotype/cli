@@ -52,25 +52,25 @@ proofs = ["account/SignerOnlyPayment.lean"]
 chain = "eip155:1"
 from = 1746612311
 fork = "0xc376cf8b"
-model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+model = "bafyreifhdkahmzehxnn4v3pdmvdwxt5u5yowvinhyqpi45z33wwvvlclla"
 
 [[places]]
 chain = "eip155:1"
 from = 1764798551
 fork = "0x5167e2a6"
-model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+model = "bafyreifhdkahmzehxnn4v3pdmvdwxt5u5yowvinhyqpi45z33wwvvlclla"
 
 [[places]]
 chain = "eip155:1"
 from = 1765290071
 fork = "0xcba2a1c0"
-model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+model = "bafyreifhdkahmzehxnn4v3pdmvdwxt5u5yowvinhyqpi45z33wwvvlclla"
 
 [[places]]
 chain = "eip155:1"
 from = 1767747671
 fork = "0x07c9462e"
-model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+model = "bafyreifhdkahmzehxnn4v3pdmvdwxt5u5yowvinhyqpi45z33wwvvlclla"
 
 [[places]]
 chain = "eip155:1"

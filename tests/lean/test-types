@@ -81,8 +81,8 @@ def main(work):
     assert "rule arguments must match the declared inputs: a ByteArray" in built["Words"].stderr, built["Words"].stderr
     rules = built["rules"]
     tables = {name: rules.rule(name.lower()) for name in RULES}
-    assert all(table.startswith(b"pcc-rule-v1\n") for name, table in tables.items() if name != "Owned")
-    assert tables["Owned"].startswith(b"pcc-rule-v1 wallet:owner wallet:expected\n")
+    assert all(table.startswith(b"ethotype-rule-v1\n") for name, table in tables.items() if name != "Owned")
+    assert tables["Owned"].startswith(b"ethotype-rule-v1 wallet:owner wallet:expected\n")
     brought = {name: shapes(table) for name, table in tables.items()}
     fits = brought["Three"][0][1][0][0]
     # The names of the author are in no table. The same rule is the same table, byte for byte.
@@ -215,9 +215,9 @@ def by_hand(work):
     code = bytes.fromhex(CODES["three"])
     one = sha256(b"type-v1 0 1\ns 0\nm 0\n0 0 1\n0\n").hexdigest()
     none = sha256(b"type-v1 0 1\ns 0\n0 0\n0\n").hexdigest()
-    tables = {"hand": f"pcc-rule-v1\ns 0\nc Rule.t{one}\nt 0 {one} 0 1\nc ByteArray\nl 3 1\n",
-              "void": f"pcc-rule-v1\ns 0\nt 0 {none} 0\nc ByteArray\nc Rule.t{none}\nl 2 3\n"}
-    proofs = {name: f"pcc-proof-v1 PASS {property_cid(tables[name].encode())} {len(code)} {sha256(code).hexdigest()} - -\nc Rule.t{digits}.c0\n".encode()
+    tables = {"hand": f"ethotype-rule-v1\ns 0\nc Rule.t{one}\nt 0 {one} 0 1\nc ByteArray\nl 3 1\n",
+              "void": f"ethotype-rule-v1\ns 0\nt 0 {none} 0\nc ByteArray\nc Rule.t{none}\nl 2 3\n"}
+    proofs = {name: f"ethotype-proof-v1 PASS {property_cid(tables[name].encode())} {len(code)} {sha256(code).hexdigest()} - -\nc Rule.t{digits}.c0\n".encode()
               for name, digits in (("hand", one), ("void", none))}
     (work / "three.hex").write_text(code.hex())
     for name in tables:

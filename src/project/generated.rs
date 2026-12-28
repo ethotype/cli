@@ -202,17 +202,17 @@ mod tests {
 
     #[test]
     fn a_rule_by_its_rows() {
-        let term = "pcc-rule-v1 code:1 wallet:a\nc ByteArray\nc True\nl 0 1\n";
+        let term = "ethotype-rule-v1 code:1 wallet:a\nc ByteArray\nc True\nl 0 1\n";
         let text = rule("far-away", "bafy", &Rule::plain(term), None, &["A".into(), "b.C".into()]).unwrap();
         assert!(text.starts_with(MARK) && text.contains("\nimport Ethotype.Table_\nimport A\nimport b.C\n"));
         assert!(text.contains("with the inputs code:1, wallet:a."));
         let def = "def FarAway : ByteArray → ByteArray → Nat → Prop := published% \"\nc ByteArray\nc True\nl 0 1\n\"\n";
         assert!(text.ends_with(def), "{text}");
-        for bad in ["pcc-rule-v1\nc A\"\n", "pcc-rule-v1\nc A{x}\n", "pcc-rule-v1\nc \\n\n"] {
+        for bad in ["ethotype-rule-v1\nc A\"\n", "ethotype-rule-v1\nc A{x}\n", "ethotype-rule-v1\nc \\n\n"] {
             assert!(rule("x", "bafy", &Rule::plain(bad), None, &[]).is_err());
         }
         // With names, those are what Lean reads.
-        let given = b"pcc-names-v1\nc ByteArray\nc True\nl runtime 0 1\n";
+        let given = b"ethotype-names-v1\nc ByteArray\nc True\nl runtime 0 1\n";
         let text = rule("far-away", "bafy", &Rule::plain(term), Some(given), &[]).unwrap();
         assert!(text.ends_with("Prop := named% \"\nc ByteArray\nc True\nl runtime 0 1\n\"\n"), "{text}");
     }

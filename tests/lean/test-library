@@ -296,7 +296,7 @@ def main(work):
     built = dict(zip(PROJECTS, built))
     author = built["lemmas"]
     table, owned, passes = author.rule("three"), author.rule("owned"), author.proof("three", "code")
-    assert table.startswith(b"pcc-rule-v1\n") and owned.startswith(b"pcc-rule-v1 wallet:owner wallet:expected\n")
+    assert table.startswith(b"ethotype-rule-v1\n") and owned.startswith(b"ethotype-rule-v1 wallet:owner wallet:expected\n")
     text = {"plain": author.model, "other": built["other"].model, "top": author.above(passes),
             **{name: project.library for name, project in built.items() if name != "other"}}
     for name, data in {**{f"{name}.ndjson": data for name, data in text.items()}, "three.expr": table, "owned.expr": owned,
@@ -314,7 +314,7 @@ def main(work):
 
     # The program cuts and lists a library like the second implementation in formats.py.
     assert low.listed == dag_cbor({"base": Link(world.cid), "parts": [Link(cid(low.blocks[0]))],
-                                   "encoding": "pcc-ndjson-zlib-v1"})
+                                   "encoding": "ethotype-ndjson-zlib-v1"})
     assert len(low.listed) == 82 + 41 and (author.note["model"], author.note["library"]) == (world.cid, low.cid)
     assert all(author.block(key) == block for library in (low, top) for key, block in library.files().items())
 
@@ -461,7 +461,7 @@ def meaning(work, world, table, text, low, top, proofs, **_):
     mixed, jobs = Library(world.cid, text["mixed"]), []
     # A rule about a name that only a library declares is no rule: it is read before any library, on the model
     # alone. The library declares Lib.Small and proves it for every contract.
-    small = b"pcc-rule-v1\nc Lib.Small\n"
+    small = b"ethotype-rule-v1\nc Lib.Small\n"
     (work / "small.expr").write_bytes(small)
     named(work, "small", CHEAT.replace(b"Lib.cheat", b"Lib.small"), mixed.cid, three)
 
@@ -553,7 +553,7 @@ def lists(work, world, table, text, low, proofs, files, **_):
     parts = low.blocks
     links = [Link(cid(part)) for part in parts]
     base, listing = dag_cbor("base") + dag_cbor(Link(world.cid)), dag_cbor("parts") + dag_cbor(links)
-    encoding = dag_cbor("encoding") + dag_cbor("pcc-ndjson-zlib-v1")
+    encoding = dag_cbor("encoding") + dag_cbor("ethotype-ndjson-zlib-v1")
     canonical = b"\xa3" + base + listing + encoding
     assert canonical == low.listed
     seventeen = [zlib.compress(b"%d\n" % i, 9) for i in range(17)]
@@ -562,10 +562,10 @@ def lists(work, world, table, text, low, proofs, files, **_):
         "order": b"\xa3" + encoding + base + listing,
         "head": b"\xa3" + base + dag_cbor("parts") + b"\x98\x01" + dag_cbor(links)[1:] + encoding,
         "tail": canonical + b"\0",
-        "old": library_block(world.cid, parts, "pcc-ndjson-zlib-v0"),
-        "new": library_block(world.cid, parts, "pcc-ndjson-zlib-v2"),
-        "key": dag_cbor({"base": Link(world.cid), "lean": LEAN, "parts": links, "encoding": "pcc-ndjson-zlib-v1"}),
-        "text": dag_cbor({"base": world.cid, "parts": links, "encoding": "pcc-ndjson-zlib-v1"}),
+        "old": library_block(world.cid, parts, "ethotype-ndjson-zlib-v0"),
+        "new": library_block(world.cid, parts, "ethotype-ndjson-zlib-v2"),
+        "key": dag_cbor({"base": Link(world.cid), "lean": LEAN, "parts": links, "encoding": "ethotype-ndjson-zlib-v1"}),
+        "text": dag_cbor({"base": world.cid, "parts": links, "encoding": "ethotype-ndjson-zlib-v1"}),
     }
     for name, listed in changed.items():
         refused(name, no_library, Library(world.cid, blocks=parts, listed=listed))

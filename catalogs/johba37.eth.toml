@@ -3,43 +3,37 @@
 # Names follow sole-<action>-permission[-<limit>] if the owner's approval is both required and enough, and
 # expected-<thing> for facts.
 proofs = [
-  "bafkreidgpowasmhfgfo6rmqkq2fym5pwqqmuberxsi2qodxu4327awriyi",
-  "bafkreihel7fevwzdzfpj3kkykqrg62fco6piq37gufnh5q75op4rxkdsh4",
-  "bafkreig34vbcddun7njuwew2zlmmbmpitttq3fzfyc2sgcwdqpqxrqs6q4",
-  "bafkreian64a2obuvp3qjcqkv6xc3mx67d3yrcvfeqd6im53ajqb5snsbuy",
-  "bafkreigoqqutthqt5av24aniiwilxgwzisdb6qb5z2gru25bw46k7w6kbq",
+  "bafkreidx4evvfp26fl2kq7uydefyhomlugkeuf2mzs7owboj33qi4q7qva",
+  "bafkreid6tey7osd6r52hzvg4l7qs5bmk7pqw5yqayy5jvnryq6uan5b73u",
+  "bafkreifqx3nhanzhwutfogdsiuzgm5w4c5nx77g2jh6ci6ppqtp6gzwvdy",
+  "bafkreihljaanxt5wlg2nveo5kxe733ogayxfvrodanzl7pncfn2jr6x3yq",
+  "bafkreicgzbk3kztvrczz4upm2phk534fphvgfsomw7rou3fkxjxkdnfde4",
 ]
 
 [properties.sole-spending-permission]
-cid = "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
+cid = "bafyreiejdnut3smt5xwrlbuqex7y75mpx326oj6ufokjmccfckzxmechau"
 summary = "Are both of your keys required for every payment, and always enough?"
 fail = "Somebody can pay without both of your keys, or be refused with both, or the rule doesn't know this bytecode."
 details = "The administrator can neither pay without your phone and your laptop nor refuse a payment that both approve. The rule reads the answer of canWithdraw(bool,bool,bool). Each flag stands for an approval that was authenticated elsewhere. It knows two compiled example contracts. Other bytecode can't pass, even if its policy is the same."
 
 [properties.sole-exit-permission-48h]
-cid = "bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe"
+cid = "bafyreiazgdm32wodvtsgfo3cdne3nzw766paeqzrgqxgvkajjdy2gbbemq"
 summary = "Can you, and nobody else, switch the implementation within 48 hours, even if the vendor disappears?"
 fail = "You can't always switch within 48 hours, or somebody else can switch too, or the rule doesn't know this bytecode."
 details = "You are the owner if storage slot 0 holds your address. The rule doesn't check that for you. You pick a new implementation, and the contract points to it after one call, or after a second call at most 48 hours later. Calls by anyone else change nothing. All of this is true whatever the storage holds. The limit covers the delay in the contract. It assumes that chain time advances and that your calls are included with enough gas. The implementation pointer is storage slot 1. What the implementation itself does is not covered. The model knows 23 instructions, five storage slots and the first 1,024 bytes of memory. A contract that needs more can't pass. In the rule, 172800#256 is 48 hours in seconds."
 
 [properties.expected-safe-implementation]
-cid = "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue"
+cid = "bafyreidcjdszpajfcwggdw46wbysp2ez2c5r5ge57f3jfcyfl27ylr6rhi"
 summary = "Does this Safe on Ethereum mainnet run the implementation that you expect?"
 fail = "This is no unmodified Safe 1.4.1 proxy on mainnet, or it runs another implementation than you expect."
 details = "Checks for the exact SafeProxy 1.4.1 bytecode on chain 1 and compares the implementation in storage slot 0 with the address that you supply. Get that address from a source other than the Safe itself. Owners, modules and the behavior of the implementation are not covered."
-
-[[replaced]]
-old = "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
-by = "bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe"
-kind = "wrong"
-reason = "It gives PASS to contracts whose owner can never switch: one runs out of gas on far memory, another waits for a time in slot 3."
 
 # The exit rule has a model of the EVM. The other two compare bytes and need none.
 [[places]]
 chain = "eip155:1"
 from = 1767747671
 fork = "0x07c9462e"
-model = "bafyreic6747hyj73cxtqwauj2xumu5cr22onjeknenlup52uaszcbr5n24"
+model = "bafyreic6wd67zglw6e4bxd5abyzh6iw6djhd3a7txmegnqrzvtivyyovqa"
 
 [[places]]
 chain = "eip155:1"

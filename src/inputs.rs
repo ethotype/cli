@@ -3,7 +3,7 @@ use crate::{content, error::Result, invalid, limits, need, uint::U256};
 use std::collections::BTreeMap;
 
 /// The first word of a rule.
-const FORMAT: &str = "pcc-rule-v1";
+const FORMAT: &str = "ethotype-rule-v1";
 /// The longest first line: every input a path of so many slots.
 const MAX_HEADER: usize = FORMAT.len() + limits::INPUTS * (6 + 79 * limits::SLOTS);
 
@@ -125,7 +125,15 @@ mod tests {
         ] {
             assert!(header(&list(bad)).is_err(), "{bad}");
         }
-        for bad in ["pcc-rule-v1", "pcc-rule-v2\n", "pcc-rule-v1 \n", "pcc-rule-v1  address\n", "x\n", "\n", ""] {
+        for bad in [
+            "ethotype-rule-v1",
+            "ethotype-rule-v2\n",
+            "ethotype-rule-v1 \n",
+            "ethotype-rule-v1  address\n",
+            "x\n",
+            "\n",
+            "",
+        ] {
             assert!(names(bad.as_bytes()).is_err(), "{bad:?}");
         }
         let (paths, scalars) = split(&list("code:0 code:0/1 address"));

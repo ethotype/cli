@@ -166,7 +166,7 @@ private def needed (rows : Array Row) (types : List Nat) : Bool := Id.run do
 def read (rule names : String) : IO Names := do
   let refuse := fun {α : Type} (reason : String) => (throw <| IO.userError s!"names: {reason}" : IO α)
   let (header, rows) ← readTable names Limits.namesBytes
-  unless header == "pcc-names-v1" do refuse "this is no block of names"
+  unless header == "ethotype-names-v1" do refuse "this is no block of names"
   unless rows.length ≤ Limits.namesRows do refuse s!"there are more than {Limits.namesRows} rows"
   -- A term can be there before the row that has the name for its type.
   let mut shapes := {}

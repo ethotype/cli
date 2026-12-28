@@ -10,7 +10,7 @@ import tempfile
 from formats import ROOT, cid, save_copy
 from local import ETHOTYPE
 
-PROPERTY = "bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe"
+PROPERTY = "bafyreiazgdm32wodvtsgfo3cdne3nzw766paeqzrgqxgvkajjdy2gbbemq"
 EXAMPLE = ROOT / "examples/quickstart"
 CASES = (
     ("ImmediateExit", "PASS", "The owner can switch in one call."),

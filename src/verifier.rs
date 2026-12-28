@@ -177,8 +177,8 @@ mod tests {
 
     const CODE: &[u8] = &[0, 1];
     const CHILD: &[u8] = &[0, 2];
-    const RULE: &str = "pcc-rule-v1 code:1 storage:0 wallet:owner\n";
-    const LEAF: &str = "pcc-rule-v1\n";
+    const RULE: &str = "ethotype-rule-v1 code:1 storage:0 wallet:owner\n";
+    const LEAF: &str = "ethotype-rule-v1\n";
 
     fn id(rule: &str) -> String {
         identity::property_id(&Rule::plain(rule)).unwrap()
@@ -253,7 +253,7 @@ mod tests {
             vec![link()],
             vec![fact(), fact(), link()],
             vec![link(), fact()],
-            vec![edited(fact(), |c| c.rule = Rule::plain("pcc-rule-v1\nc False\n")), link()],
+            vec![edited(fact(), |c| c.rule = Rule::plain("ethotype-rule-v1\nc False\n")), link()],
             vec![edited(fact(), |c| c.positions = vec![0]), link()],
             vec![edited(fact(), |c| c.positions = vec![2]), link()],
             vec![edited(fact(), |c| c.proof = b"bad".into()), link()],
@@ -273,7 +273,7 @@ mod tests {
             let error = replay(&id(RULE), &codes(), &[row(&[1, 2])], &parts, &mut never).unwrap_err().text;
             assert_eq!(error, "A premise needs a proof with the claim PASS");
         }
-        let leaf = "pcc-rule-v1 storage:0\n";
+        let leaf = "ethotype-rule-v1 storage:0\n";
         let parts = [
             evidence(&[1], leaf, &Header::new(Claim::Pass)),
             evidence(&[0, 1], RULE, &with(Claim::If, &[(&[1], leaf)])),
@@ -281,7 +281,7 @@ mod tests {
         assert!(replay(&id(RULE), &codes(), &[row(&[1, 2])], &parts, &mut never).is_err());
         // The proof that uses it can have every claim. FAIL and PASS are for rules without values.
         for (claim, said) in [(Claim::Pass, "PASS"), (Claim::Fail, "FAIL")] {
-            let rule = "pcc-rule-v1 code:1\n";
+            let rule = "ethotype-rule-v1 code:1\n";
             let parts = [fact(), evidence(&[0, 1], rule, &with(claim, &[(&[1], LEAF)]))];
             let found = replay(&id(rule), &codes(), &[vec![]], &parts, &mut |_| Ok(said.into())).unwrap();
             assert_eq!(found, [verdict(said)]);
@@ -290,8 +290,8 @@ mod tests {
 
     #[test]
     fn reject_undeclared_relative_paths_even_for_identical_code() {
-        let parent = "pcc-rule-v1 code:1 code:2 code:1/2\n";
-        let child = "pcc-rule-v1 code:2\n";
+        let parent = "ethotype-rule-v1 code:1 code:2 code:1/2\n";
+        let child = "ethotype-rule-v1 code:2\n";
         let linked = |positions: &[usize], rule, premise: (&[usize], &str)| {
             let line = with(Claim::Pass, &[premise]).line(&id(rule), CODE) + "\n";
             Evidence::new(positions.into(), Rule::plain(rule), deflate(line.as_bytes(), 6))
@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn one_proof() {
-        let rule = "pcc-rule-v1 storage:0\n";
+        let rule = "ethotype-rule-v1 storage:0\n";
         let single = evidence(&[0], rule, &Header::new(Claim::Iff));
         let codes = [CODE.to_vec()];
         let mut ask = |question: Question| {
@@ -436,7 +436,7 @@ mod tests {
 
     #[test]
     fn a_proof_with_libraries() {
-        let rule = Rule::new("pcc-rule-v1 wallet:owner\n", Arc::new(Text::cut(b"model\n").unwrap()));
+        let rule = Rule::new("ethotype-rule-v1 wallet:owner\n", Arc::new(Text::cut(b"model\n").unwrap()));
         let (prop, base) = (identity::property_id(&rule).unwrap(), identity::model_cid(rule.model()));
         let (low, lower) = shelve(&base, b"lower\n");
         let (high, upper) = shelve(&low, b"upper\n");
@@ -484,7 +484,7 @@ mod tests {
         let all: Vec<_> = many.iter().collect();
         let top = identity::library_cid(many.last().unwrap());
         assert!(replay(&prop, &codes, &rows, &[with(&named(Claim::Iff, &top), &all)], &mut never).is_err());
-        let plain = id("pcc-rule-v1 wallet:owner\n");
+        let plain = id("ethotype-rule-v1 wallet:owner\n");
         let line = named(Claim::Iff, &low).replace(&prop, &plain);
         let other = Evidence { rule: Rule::plain(&rule[..]), ..with(&line, &[&lower]) };
         assert!(replay(&plain, &codes, &rows, &[other], &mut never).is_err());

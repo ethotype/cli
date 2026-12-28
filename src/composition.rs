@@ -43,7 +43,7 @@ impl Claim {
     }
 }
 
-/// The first line of a proof: `pcc-proof-v1 CLAIM RULE SIZE SHA256 LIBRARY EVALUATOR PREMISE…`. The rule and the contract
+/// The first line of a proof: `ethotype-proof-v1 CLAIM RULE SIZE SHA256 LIBRARY EVALUATOR PREMISE…`. The rule and the contract
 /// are those of the question, and a proof that names others is no answer to it. The line decides nothing else about them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
@@ -67,7 +67,7 @@ impl Header {
         let library = self.library.as_deref().unwrap_or("-");
         let evaluator = self.evaluator.map_or("-".into(), |row| row.to_string());
         let (claim, size, digest) = (self.claim.name(), code.len(), hex(&sha256(code)));
-        let mut line = format!("pcc-proof-v1 {claim} {rule} {size} {digest} {library} {evaluator}");
+        let mut line = format!("ethotype-proof-v1 {claim} {rule} {size} {digest} {library} {evaluator}");
         for (contracts, rule) in &self.premises {
             line += &format!(" {}", reference(contracts, rule));
         }
@@ -113,7 +113,7 @@ pub struct About {
 /// Nothing here is checked but the form. None for a block that is no proof.
 pub fn about(raw: &[u8]) -> Option<About> {
     let words: Vec<&str> = first(raw)?.split(' ').collect();
-    let ["pcc-proof-v1", claim, rule, _, digest, library, ref rest @ ..] = words[..] else { return None };
+    let ["ethotype-proof-v1", claim, rule, _, digest, library, ref rest @ ..] = words[..] else { return None };
     let library = Some(library).filter(|key| valid(key, Codec::Dag)).map(String::from);
     valid(rule, Codec::Dag).then(|| About {
         claim: Claim::named(claim),
@@ -207,7 +207,7 @@ mod tests {
             ),
         ];
         for (header, line) in good {
-            let line = format!("pcc-proof-v1 {line}");
+            let line = format!("ethotype-proof-v1 {line}");
             assert_eq!(header.line(&rule, code), line);
             assert_eq!(Header::read(format!("{line}\nc True\n").as_bytes(), &rule, code).unwrap(), header);
             // The line has an end, and it is about one contract.
@@ -270,9 +270,9 @@ mod tests {
             format!("PASS {rule} 2 {digest} - - 0:{}", crate::content::cid(b"leaf", Codec::Raw)),
             format!("PASS {rule} 2 {digest} - -{refs}"),
         ] {
-            assert!(Header::read(format!("pcc-proof-v1 {bad}\n").as_bytes(), &rule, code).is_err(), "{bad}");
+            assert!(Header::read(format!("ethotype-proof-v1 {bad}\n").as_bytes(), &rule, code).is_err(), "{bad}");
         }
-        for word in ["proof-v2", "pcc-proof-v2", "pcc-rule-v1", ""] {
+        for word in ["proof-v2", "ethotype-proof-v2", "ethotype-rule-v1", ""] {
             assert!(Header::read(format!("{word} PASS {rule} 2 {digest} - -\n").as_bytes(), &rule, code).is_err());
         }
     }
@@ -280,7 +280,7 @@ mod tests {
     #[test]
     fn a_premise_starts_at_one_contract_of_its_parent() {
         let paths = ["0", "0/1", "7"].map(String::from);
-        let rule = |line: &str| Rule::plain(format!("pcc-rule-v1{line}\nc True\n"));
+        let rule = |line: &str| Rule::plain(format!("ethotype-rule-v1{line}\nc True\n"));
         assert_eq!(bind(&paths, 0, &rule("")).unwrap(), [0]);
         assert_eq!(bind(&paths, 0, &rule(" code:7 code:0")).unwrap(), [0, 3, 1]);
         assert_eq!(bind(&paths, 1, &rule(" code:1")).unwrap(), [1, 2]);

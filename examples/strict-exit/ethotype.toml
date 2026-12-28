@@ -1,8 +1,8 @@
 # From ethotype init wallet.winterlock.app/sole-exit-permission-48h
-model = "bafyreic6747hyj73cxtqwauj2xumu5cr22onjeknenlup52uaszcbr5n24"
+model = "bafyreic6wd67zglw6e4bxd5abyzh6iw6djhd3a7txmegnqrzvtivyyovqa"
 
 [properties]
-sole-exit-permission-48h = { cid = "bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe", source = "wallet.winterlock.app" }
+sole-exit-permission-48h = { cid = "bafyreiazgdm32wodvtsgfo3cdne3nzw766paeqzrgqxgvkajjdy2gbbemq", source = "wallet.winterlock.app" }
 
 [contracts.strict-exit]
 code = "runtime.hex"

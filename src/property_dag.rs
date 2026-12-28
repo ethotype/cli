@@ -177,7 +177,7 @@ mod tests {
     use super::*;
     use crate::{content::hex, models, world::World, world::fake::Fake};
 
-    const TERM: &[u8] = b"pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
+    const TERM: &[u8] = b"ethotype-rule-v1\nc ByteArray\nc True\nl 0 1\n";
 
     fn get(world: &Fake) -> impl Fn(&str, usize) -> Result<Vec<u8>> {
         |key, limit| world.get(key, limit)
@@ -218,7 +218,7 @@ mod tests {
     fn the_model_without_parts() {
         let (world, rule) = (Fake::new(), Rule::plain(TERM));
         let raw = identity::model(rule.model());
-        assert_eq!(raw, b"\xa3\x64lean\x664.37.1\x65parts\x80\x68encoding\x72pcc-ndjson-zlib-v1");
+        assert_eq!(raw, b"\xa3\x64lean\x664.37.1\x65parts\x80\x68encoding\x77ethotype-ndjson-zlib-v1");
         // Its block has a CID like every other, and nobody needs to fetch it.
         let key = world.publish(&rule);
         world.called("get");
@@ -255,8 +255,8 @@ mod tests {
             let links: Vec<u8> = listed(found).into_iter().flat_map(identity::link).collect();
             let head = [&b"\xa3\x64lean\x664.37.1\x65parts"[..], &[0x80 + parts as u8]].concat();
             let raw = identity::model(found);
-            assert_eq!(raw, [&head[..], &links, b"\x68encoding\x72pcc-ndjson-zlib-v1"].concat());
-            assert_eq!((found.parts().len(), raw.len()), (parts, 48 + 41 * parts));
+            assert_eq!(raw, [&head[..], &links, b"\x68encoding\x77ethotype-ndjson-zlib-v1"].concat());
+            assert_eq!((found.parts().len(), raw.len()), (parts, 53 + 41 * parts));
             assert!(raw.len() <= MAX_INDEX);
             let key = publish(&world, &rule);
             world.called("get");
@@ -301,8 +301,8 @@ mod tests {
         let parts = listed(text);
         let good = identity::model(text);
         assert_eq!(model(&good).unwrap().unwrap(), parts);
-        let links = &good[14 + LEAN.len()..good.len() - 28];
-        let (lean, list, encoding) = (&good[1..13], &good[13..good.len() - 28], &good[good.len() - 28..]);
+        let links = &good[14 + LEAN.len()..good.len() - 33];
+        let (lean, list, encoding) = (&good[1..13], &good[13..good.len() - 33], &good[good.len() - 33..]);
         // The one block without parts.
         let empty = [b"\xa3", lean, &b"\x65parts\x80"[..], encoding].concat();
         assert_eq!((model(&empty).unwrap(), &empty), (Some(vec![]), &identity::model(&Text::default())));
@@ -385,8 +385,8 @@ mod tests {
             let keys = listed(&found.text);
             let links: Vec<u8> = keys.iter().flat_map(|key| identity::link(key)).collect();
             let head = [&b"\xa3\x64base"[..], &identity::link(&base), b"\x65parts", &[0x80 + parts as u8]].concat();
-            assert_eq!(raw, [&head[..], &links, b"\x68encoding\x72pcc-ndjson-zlib-v1"].concat());
-            assert_eq!((keys.len(), raw.len()), (parts, 82 + 41 * parts));
+            assert_eq!(raw, [&head[..], &links, b"\x68encoding\x77ethotype-ndjson-zlib-v1"].concat());
+            assert_eq!((keys.len(), raw.len()), (parts, 87 + 41 * parts));
             assert!(raw.len() <= MAX_INDEX && model(&raw).unwrap().is_none());
             assert_eq!(library(&raw), Some((base, keys.iter().map(|key| key.to_string()).collect())));
             assert_eq!(found.text.unpack().unwrap(), lines(count, "t"));
@@ -418,8 +418,8 @@ mod tests {
         let parts: Vec<_> = library.text.parts().iter().map(|part| part.cid.as_str()).collect();
         let good = library_index(&base_cid, &parts);
         assert!(super::library(&good).is_some());
-        let links = &good[54..good.len() - 28];
-        let (base, list, encoding) = (&good[1..47], &good[47..good.len() - 28], &good[good.len() - 28..]);
+        let links = &good[54..good.len() - 33];
+        let (base, list, encoding) = (&good[1..47], &good[47..good.len() - 33], &good[good.len() - 33..]);
         let cases: Vec<Vec<u8>> = vec![
             // The keys in another order.
             [b"\xa3", encoding, base, list].concat(),

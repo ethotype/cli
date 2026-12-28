@@ -70,7 +70,7 @@ mod tests {
         world::fake::Fake,
     };
 
-    const TERM: &[u8] = b"pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
+    const TERM: &[u8] = b"ethotype-rule-v1\nc ByteArray\nc True\nl 0 1\n";
 
     /// A published library on this one or on a model.
     fn publish(world: &Fake, base: &str, line: &str) -> String {

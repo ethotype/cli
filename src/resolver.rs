@@ -384,7 +384,7 @@ mod tests {
     fn world() -> Fake {
         let mut world = Fake::new();
         for name in ["target", "root", "leaf", "right"] {
-            world.rules.insert(key(name), Rule::plain("pcc-rule-v1\n"));
+            world.rules.insert(key(name), Rule::plain("ethotype-rule-v1\n"));
         }
         world
     }
@@ -437,7 +437,7 @@ mod tests {
     #[test]
     fn positions_survive_equal_bytes_and_reuse_search() {
         let mut world = world();
-        world.rules.insert(key("target"), Rule::plain("pcc-rule-v1 code:1 code:2\n"));
+        world.rules.insert(key("target"), Rule::plain("ethotype-rule-v1 code:1 code:2\n"));
         let top = offer(&mut world, "target", PROXY, &["1:leaf", "2:leaf"], "");
         let leaf = offer(&mut world, "leaf", IMPL, &[], "");
         let expected = [(leaf.clone(), vec![1]), (leaf, vec![2]), (top, vec![0, 1, 2])];
@@ -448,8 +448,8 @@ mod tests {
     #[test]
     fn a_relative_path_cannot_be_rewired() {
         let mut world = world();
-        world.rules.insert(key("target"), Rule::plain("pcc-rule-v1 code:1 code:2 code:1/2\n"));
-        world.rules.insert(key("root"), Rule::plain("pcc-rule-v1 code:2\n"));
+        world.rules.insert(key("target"), Rule::plain("ethotype-rule-v1 code:1 code:2 code:1/2\n"));
+        world.rules.insert(key("root"), Rule::plain("ethotype-rule-v1 code:2\n"));
         offer(&mut world, "target", PROXY, &["1,2:root"], "");
         offer(&mut world, "root", PROXY, &["1:leaf"], "");
         offer(&mut world, "leaf", PROXY, &[], "");
@@ -462,8 +462,8 @@ mod tests {
     #[test]
     fn a_provider_cannot_request_more_storage() {
         let mut world = world();
-        world.rules.insert(key("target"), Rule::plain("pcc-rule-v1 code:1\n"));
-        world.rules.insert(key("root"), Rule::plain("pcc-rule-v1 code:7\n"));
+        world.rules.insert(key("target"), Rule::plain("ethotype-rule-v1 code:1\n"));
+        world.rules.insert(key("root"), Rule::plain("ethotype-rule-v1 code:7\n"));
         offer(&mut world, "target", PROXY, &["1,0:root"], "");
         assert!(candidates(&world, &[PROXY, IMPL], 1).is_empty());
         let calls = world.calls.take();
@@ -499,7 +499,7 @@ mod tests {
         let mut parent = "target".to_string();
         for index in 0..limits::NODES {
             let child = index.to_string();
-            world.rules.insert(key(&child), Rule::plain("pcc-rule-v1\n"));
+            world.rules.insert(key(&child), Rule::plain("ethotype-rule-v1\n"));
             offer(&mut world, &parent, PROXY, &[&format!("0:{child}")], "");
             parent = child;
         }
@@ -557,7 +557,7 @@ mod tests {
         assert_eq!(candidates(&world, &[PROXY], usize::MAX).last().unwrap(), &[(direct, vec![0])]);
 
         // A rule about two contracts, whose search has a budget. Later searches meet the same proofs before the new one.
-        let rule = Rule::plain("pcc-rule-v1\ni code:storage:0\n");
+        let rule = Rule::plain("ethotype-rule-v1\ni code:storage:0\n");
         let (target, codes) = (key("pair"), [PROXY.to_vec(), IMPL.to_vec()]);
         world.rules.insert(target.clone(), rule.clone());
         for index in 0..MAX_OFFERS {
@@ -582,7 +582,7 @@ mod tests {
     fn a_chosen_proof_is_the_only_one() {
         let mut world = world();
         offer(&mut world, "target", PROXY, &[], "");
-        let rule = Rule::plain("pcc-rule-v1\n");
+        let rule = Rule::plain("ethotype-rule-v1\n");
         let codes = [PROXY.to_vec()];
         let ask = |proof: &Proof| {
             let mut found = vec![];
@@ -613,7 +613,7 @@ mod tests {
     fn a_proof_in_a_file_can_have_premises() {
         let mut world = world();
         let leaf = offer(&mut world, "leaf", IMPL, &[], "");
-        let rule = Rule::plain("pcc-rule-v1 code:1\n");
+        let rule = Rule::plain("ethotype-rule-v1 code:1\n");
         let block =
             proof("target", PROXY, &Header { premises: vec![(vec![1], key("leaf"))], ..Header::new(Claim::Pass) });
         let (mut found, chosen) = (vec![], Proof::Block(block.clone()));
@@ -659,7 +659,7 @@ mod tests {
     fn a_premise_needs_the_claim_pass() {
         let mut world = world();
         // The proof that answers can have every claim, also for a rule with another contract among its inputs.
-        world.rules.insert(key("target"), Rule::plain("pcc-rule-v1 code:1 storage:0\n"));
+        world.rules.insert(key("target"), Rule::plain("ethotype-rule-v1 code:1 storage:0\n"));
         let one_way = proof("target", PROXY, &Header::new(Claim::If));
         let first = world.offer(&key("target"), PROXY, &one_way);
         assert_eq!(candidates(&world, &[PROXY, IMPL], 9), [[(first.clone(), vec![0, 1])]]);
@@ -681,7 +681,7 @@ mod tests {
         offer(&mut world, "target", PROXY, &["0:leaf"], "");
         offer(&mut world, "leaf", PROXY, &[], "");
         assert_eq!(candidates(&world, &[PROXY], 9).len(), 1);
-        let other = Rule::new("pcc-rule-v1\n", Arc::new(Text::cut(b"other\n").unwrap()));
+        let other = Rule::new("ethotype-rule-v1\n", Arc::new(Text::cut(b"other\n").unwrap()));
         world.rules.insert(key("leaf"), other);
         assert!(candidates(&world, &[PROXY], 9).is_empty());
     }
@@ -696,7 +696,7 @@ mod tests {
     #[test]
     fn the_libraries_of_a_proof_are_fetched_with_it() {
         let mut world = Fake::new();
-        let rule = Rule::new("pcc-rule-v1\n", Arc::new(Text::cut(b"model\n").unwrap()));
+        let rule = Rule::new("ethotype-rule-v1\n", Arc::new(Text::cut(b"model\n").unwrap()));
         let (named, library) = shelve(&world, &identity::model_cid(rule.model()), "library\n");
         let prop = world.publish(&rule);
         let about = |prop: &str, header: &Header| proof_of(prop, PROXY, header, "");
@@ -841,7 +841,7 @@ mod tests {
         }
         let wallet = Wallet::from([("owner".into(), 42.into())]);
         let targets = [at("first", PROXY), at("second", PROXY)];
-        let rule = names("pcc-rule-v1 code:1 storage:0 wallet:owner");
+        let rule = names("ethotype-rule-v1 code:1 storage:0 wallet:owner");
         let found = observe(&world, &targets, &rule, &wallet).unwrap();
         assert_eq!(found.codes, [PROXY, IMPL]);
         assert_eq!(found.addresses, [["child"], ["child"]]);
@@ -867,7 +867,7 @@ mod tests {
         {
             world.links.insert((parent.into(), source.into()), child.into());
         }
-        let rule = names("pcc-rule-v1 code:1 code:1/2 code:2");
+        let rule = names("ethotype-rule-v1 code:1 code:1/2 code:2");
         let found = observe(&world, &[at("first", PROXY)], &rule, &Wallet::new()).unwrap();
         assert_eq!(found.codes, [PROXY, IMPL, b"\x01", b"\x01"]);
         assert_eq!(
@@ -880,12 +880,12 @@ mod tests {
     #[test]
     fn observations_need_one_block() {
         let world = Fake::new();
-        let (file, first, rule) = (Snapshot::local(PROXY.into()), at("first", PROXY), names("pcc-rule-v1"));
+        let (file, first, rule) = (Snapshot::local(PROXY.into()), at("first", PROXY), names("ethotype-rule-v1"));
         let mut later = at("second", PROXY);
         later.block_hash = Some("0xee".into());
         let ask = |targets: &[Snapshot], rule: &[String]| observe(&world, targets, rule, &Wallet::new());
         assert!(ask(std::slice::from_ref(&file), &rule).is_ok());
-        assert!(ask(std::slice::from_ref(&file), &names("pcc-rule-v1 code:1")).is_err());
+        assert!(ask(std::slice::from_ref(&file), &names("ethotype-rule-v1 code:1")).is_err());
         assert!(ask(&[file.clone(), file], &rule).is_err());
         assert!(ask(&[first.clone(), later], &rule).is_err());
         assert_eq!(

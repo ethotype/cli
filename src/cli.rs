@@ -1536,7 +1536,7 @@ mod tests {
     };
     use serde_json::{Value, json};
 
-    const TERM: &str = "pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n";
+    const TERM: &str = "ethotype-rule-v1\nc ByteArray\nc True\nl 0 1\n";
     const DOMAIN: &str = "example.org";
     /// What a check says if no proof index is known.
     const NOWHERE: &str = "No proof can be found without a document that lists proofs, or a proof file. \
@@ -3316,10 +3316,13 @@ mod tests {
         world.domains.insert(DOMAIN.into(), world.root(&catalog(&[("rule", &prop)]), &[]));
         let (_, plain, said) = run(&world, &["show", "example.org/rule"]);
         assert!(plain.contains("\nTrue\n") && !said.contains("names"), "{plain}{said}");
-        named(&mut world, Some(b"pcc-names-v1\nPASS"));
+        named(&mut world, Some(b"ethotype-names-v1\nPASS"));
         let (status, out, said) = run(&world, &["show", "example.org/rule"]);
         // A name can't imitate a verdict either.
-        assert!(status == 0 && out.contains("\npcc-names-v1\n PASS\n") && !said.contains("left out"), "{out}{said}");
+        assert!(
+            status == 0 && out.contains("\nethotype-names-v1\n PASS\n") && !said.contains("left out"),
+            "{out}{said}"
+        );
         for (names, reason) in [
             (
                 Some(&b"other"[..]),
@@ -3337,7 +3340,7 @@ mod tests {
         // No check asks for them, whatever they are.
         let (code, proof) =
             (world.file("one.hex", "0x00"), world.file("proof.proof", made(&key(&term()), b"\0", "example")));
-        for names in [Some(&b"pcc-names-v1\n"[..]), Some(b"other"), None] {
+        for names in [Some(&b"ethotype-names-v1\n"[..]), Some(b"other"), None] {
             let names = named(&mut world, names);
             world.calls.take();
             world.verdicts.borrow_mut().push_back(Pass);
@@ -3351,7 +3354,7 @@ mod tests {
     fn a_published_list_has_only_names_that_fit() {
         let world = Fake::new();
         let prop = world.publish(&term());
-        for (names, status) in [("pcc-names-v1\n", 0), ("other", 2)] {
+        for (names, status) in [("ethotype-names-v1\n", 0), ("other", 2)] {
             let names = world.block(names.as_bytes(), Codec::Raw);
             let text = format!("[properties]\nrule = {{ cid = \"{prop}\", names = \"{names}\" }}\n");
             fs::write(world.folder.path().join(catalog::FILE), text).unwrap();

@@ -359,7 +359,7 @@ mod tests {
 
     #[test]
     fn rules_about_several_contracts_get_no_first_theorem() {
-        let rule = Rule::plain("pcc-rule-v1 code:1 wallet:a\nc ByteArray\nc True\nl 0 1\n");
+        let rule = Rule::plain("ethotype-rule-v1 code:1 wallet:a\nc ByteArray\nc True\nl 0 1\n");
         let err = Starter::new("two", &rule, "Two", "token").err().unwrap().text;
         assert!(err.contains("about 2 contracts") && err.contains("[contracts.token]"), "{err}");
     }

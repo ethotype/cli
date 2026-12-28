@@ -13,7 +13,7 @@ publisher says where the proofs are, so read it once.
 ethotype list wallet.winterlock.app
 account=0x4f29aA4c299e17176b48c41D67ee97aE673d29bC
 implementation=0x41675C099F32341bf84BFc5382aF534df5C7461a
-property=bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue
+property=bafyreidcjdszpajfcwggdw46wbysp2ez2c5r5ge57f3jfcyfl27ylr6rhi
 ethotype check "$property" "$account" --input implementation="$implementation"
 ```
 

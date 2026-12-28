@@ -247,16 +247,16 @@ These CIDs come from the files here, and `tests/full-model` compares the first o
 | What | CID | Text | Compressed | Steps of the kernel |
 | --- | --- | --- | --- | --- |
 | Document | `bafyreibq2umwcrcedoj24r5ifwnoe2e476npx7uxtijswkasl37ol7naam` | | | |
-| Rule `quiet-transfer` | `bafyreiep2fzcoz7hr2ljh4kb6kqmuiv4xifvnywt6di6qdihiq6svfvcca` | 2,459 bytes | | |
-| Rule `exact-transfer` | `bafyreid3i7mbv4mq6qp6jdb4ypfswc5ve4w4ssqfbp6bbztng332htkghy` | 5,488 bytes | | |
-| Rule `manager-only-entry` | `bafyreicydwcoieddc65xd53gels4eqdrmoumpdy7owdehl473j2zdhephu` | 4,076 bytes | | |
-| Rule `signer-only-payment` | `bafyreifcgdxacndgz6pujwrsrlreggumjwyfeqy3mkwn2j5bceysoo7pxe` | 6,227 bytes | | |
-| Model | `bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq` | 9.0 MB in 9 blocks | 1.3 MB | 2,095,040 |
-| Library for all contracts | `bafyreifgh3brwryqyohhw5huu7trgouafzitsgatm2p6gnvbdmoiv5un2m` | 58.4 MB in 14 blocks | 8.9 MB | 19,113,280 |
-| Library for WETH9 | `bafyreiclbl4pcgryoj4uhjfhilgjdrtwisfej3qyofcopb4kujmztljwxm` | 1.7 MB in 2 blocks | 278 KB | 817,600 |
-| Library for DAI | `bafyreiggtvlodgoyvckllhffb6skeygpo4duvw7xfyi3ufc6fx6cuphc24` | 2.6 MB in 3 blocks | 411 KB | 1,525,376 |
-| Library for WETHHook | `bafyreidxxcelghgkmbu5nzucw2vgbt3vjisxln2an25gidjca72fe5566e` | 1.3 MB in 2 blocks | 216 KB | 1,363,840 |
-| Library for the account | `bafyreiff4npmucolay7i7klkxrtge27bz2iyipuhe5l6fgmlxrx4ebymri` | 0.9 MB in 1 block | 147 KB | 308,832 |
+| Rule `quiet-transfer` | `bafyreig5nzbmfhvmfzd6qls2tkzptlyllmy6cylgp7uzyp6g6u5tcf6jja` | 2,459 bytes | | |
+| Rule `exact-transfer` | `bafyreihuwthmi5jmgoztjtwbbekpd4c32lwey546z2uwrudoxjbva4zu4u` | 5,488 bytes | | |
+| Rule `manager-only-entry` | `bafyreifxpuewxf3vr2rnqmbsd3znsscjsimqq62ms3by3a63gymqorseq4` | 4,076 bytes | | |
+| Rule `signer-only-payment` | `bafyreia74orvkxfv45pjwt7bv5hbcpoqqzvjeuqbbsnhpc7d2gg2dh27ji` | 6,227 bytes | | |
+| Model | `bafyreifhdkahmzehxnn4v3pdmvdwxt5u5yowvinhyqpi45z33wwvvlclla` | 9.0 MB in 9 blocks | 1.3 MB | 2,095,040 |
+| Library for all contracts | `bafyreifqp6n6sc7zrch3d3vxewik6qzk4grr52e7t5i6qgogqqwvhyoaca` | 58.4 MB in 14 blocks | 8.9 MB | 19,113,280 |
+| Library for WETH9 | `bafyreibi5jow66bjlvsminwpm6q6mopkge7s2cy266cjc55iivngexy7ey` | 1.7 MB in 2 blocks | 278 KB | 817,600 |
+| Library for DAI | `bafyreiawazi75wh7mhfl2z3twm6z7iskjo4gnikcr4jxnetrj4efkcuj6e` | 2.6 MB in 3 blocks | 411 KB | 1,525,376 |
+| Library for WETHHook | `bafyreigap3xnkk7ygluhods3l4hpdtelwd2dmrnugm5tcdzcb6xozehzgy` | 1.3 MB in 2 blocks | 216 KB | 1,363,840 |
+| Library for the account | `bafyreidw4caedlkhr6dhwruos7to4p32hssxpcype7ciudyl77jcgk2eka` | 0.9 MB in 1 block | 147 KB | 308,832 |
 
 Six proofs of 194 to 378 bytes and four files of [names](../../docs/format.md#names) for `ethotype show`, of 3 to 7 KB, come with them, and so does the bytecode of the four contracts. That makes 60 blocks and 11.4 MB. The first check takes a wallet about 50 seconds and 1.1 GB of memory, because the kernel goes through the model and the libraries once. After that a check takes about 4 seconds.
 

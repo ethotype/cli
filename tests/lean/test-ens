@@ -28,7 +28,7 @@ from formats import DAG, Link, canonical, catalog_block, cid, document_block, mo
 from projects import Project  # noqa: E402
 from services import DOWN, PUBLIC, REVERTED, SILENT, answer, ethereum, named, public  # noqa: E402
 
-RULE = b"pcc-rule-v1\nc ByteArray\nc True\nl 0 1\n"
+RULE = b"ethotype-rule-v1\nc ByteArray\nc True\nl 0 1\n"
 
 
 def closed():

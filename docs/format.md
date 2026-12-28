@@ -34,18 +34,18 @@ a2
   69 "predicate"  link to a raw block
 ```
 
-`bafyreihy5pykzd53p5v2zbrb5jhlstmkzbal7a44yron4u6hnf4ca7hlqa` is the rule that the examples below begin with, "the contract has three bytes":
+`bafyreihlb5a4ivymdslp3cegplp5ioauc3fxopvjctzac73e5uwmyoliby` is the rule that the examples below begin with, "the contract has three bytes":
 
 ```
-a2656d6f64656cd82a58250001711220a49965cc8ebcbfe0a3b71857cf7f66722b63a44ea26787f4413d876b5fa77f48
-69707265646963617465d82a582500015512205a3aea66a67a778d57e5e7d56e8225adcbfb0eb30368f075241aba9939
-d60433
+a2656d6f64656cd82a582500017112209bfae8b53259295105b214852b20a9da513a60be75b3e124f01acec3e576261b
+69707265646963617465d82a582500015512203189bab8284d08221b77db5cac21a3848584d0ae9c9a6f1cdf935955df
+a3841b
 ```
 
-It links the model `bafyreifetfs4zdv4x7qkhnyyk7hx6ztsfnr2itvcm6d7iqj5q5vv7j37ja`, which is the model without parts, and the table `bafkreic2hlvgnjt2o6gvpzph2vxiejnnzp5q5mydndyhkja2xkmttvqegm`:
+It links the model `bafyreie37lulkmszffiqlmququvsbko2ke5gbptvwpqsj4a2z3b6k5rgdm`, which is the model without parts, and the table `bafkreibrrg5lqkcnbarbw563lswcdi4eqwcnblu4tjxrzx4tlfk57i4edm`:
 
 ```
-pcc-rule-v1
+ethotype-rule-v1
 c ByteArray
 c Eq 1
 c Nat
@@ -63,7 +63,7 @@ As a term that is `fun code : ByteArray => Eq.{1} Nat (ByteArray.size code) 3`.
 
 ### The head of a table
 
-The head is `pcc-rule-v1` and then the name of each input, in the order of the arguments. There are at most 8 inputs, and all are different.
+The head is `ethotype-rule-v1` and then the name of each input, in the order of the arguments. There are at most 8 inputs, and all are different.
 
 | Input | What it is |
 | --- | --- |
@@ -85,7 +85,7 @@ ByteArray → ByteArray → … → Nat → … → Prop
 This rule has two values. It says that the contract and a reserve fit into a limit, `code.size + reserve ≤ limit`, written with `Nat.ble`:
 
 ```
-pcc-rule-v1 wallet:reserve wallet:limit
+ethotype-rule-v1 wallet:reserve wallet:limit
 c ByteArray
 c Nat
 c Eq 1
@@ -147,10 +147,10 @@ Each `c` and `j` of a rule names something that its model declares, that the mod
 
 ### Types that a rule brings
 
-A rule can use a definition of its author in the term itself. It writes the body in its place. A structure or an inductive type has no body that could be written out, so a rule brings such a type along. This is the rule `bafyreifcvdeydhjfrquzedw6z4eue6f7di37nntx4qfy6jyefvnbwfexwi`. Its author wrote it with a structure `Fits (code : ByteArray) (n : Nat) : Prop` with the two fields `code.size = n` and `n < 10`:
+A rule can use a definition of its author in the term itself. It writes the body in its place. A structure or an inductive type has no body that could be written out, so a rule brings such a type along. This is the rule `bafyreifz5b6rvdgdq7z6gj7um73eti745it3dmhemsl6k7q2anc5uix4ky`. Its author wrote it with a structure `Fits (code : ByteArray) (n : Nat) : Prop` with the two fields `code.size = n` and `n < 10`:
 
 ```
-pcc-rule-v1
+ethotype-rule-v1
 c ByteArray
 c Nat
 s 0
@@ -272,17 +272,17 @@ So the name covers everything that a type means and nothing that its author chos
 a3
   64 "lean"      66 "4.37.1"
   65 "parts"     80 to 90, and a link to a raw block for each part
-  68 "encoding"  72 "pcc-ndjson-zlib-v1"
+  68 "encoding"  77 "ethotype-ndjson-zlib-v1"
 ```
 
-That is 48 bytes and 41 for each part. A model has 0 to 16 parts. `lean` is the version of Lean whose modules `Init` and `Std` the model rests on. A model with another version needs another checker, so the answer is UNKNOWN.
+That is 53 bytes and 41 for each part. A model has 0 to 16 parts. `lean` is the version of Lean whose modules `Init` and `Std` the model rests on. A model with another version needs another checker, so the answer is UNKNOWN.
 
 Each release of Ethotype knows exactly one version of Lean, now `4.37.1`. When a release changes to a new Lean, everything is built and published again: the models, with them the libraries and the rules, and then the proofs. The new blocks have new CIDs, because a model names its Lean, and a rule and a library name their model. Only a small proof without a library can come out as the same bytes, and it has to be checked for the new rule all the same. The old blocks stay as they are, and a release with the old Lean still checks them. See [why](assumptions.md#versions-of-lean).
 
 **The model without parts** is what `Init` and `Std` declare and nothing more. It is the model of every rule that needs no definitions of its own:
 
 ```
-bafyreifetfs4zdv4x7qkhnyyk7hx6ztsfnr2itvcm6d7iqj5q5vv7j37ja
+bafyreie37lulkmszffiqlmququvsbko2ke5gbptvwpqsj4a2z3b6k5rgdm
 a3646c65616e66342e33372e316570617274738068656e636f64696e67727063632d6e646a736f6e2d7a6c69622d7631
 ```
 
@@ -297,7 +297,7 @@ A checker unpacks the parts, cuts the text itself and refuses other cuts. The or
 
 ### The text
 
-The text is an export of [lean4export](https://github.com/leanprover/lean4export) in its format 3.1. Each line is a JSON object. `bafyreignrl5ggtwar7j5ksbbao32rn4ze7bnjug2nfpvx7rvlt7jo5wnl4` is a model with one part, `bafkreiaaa7epfhw6s4gakm3awv7tzznj3zzbzazveicl5tpd3lxmopi66u`. It has one definition, `def Own.limit : Nat := 3`:
+The text is an export of [lean4export](https://github.com/leanprover/lean4export) in its format 3.1. Each line is a JSON object. `bafyreihfnpmyqil3xzd7c3wxuh7egb2hhusq3jnivlnyqqc4vwltgrzhim` is a model with one part, `bafkreiaaa7epfhw6s4gakm3awv7tzznj3zzbzazveicl5tpd3lxmopi66u`. It has one definition, `def Own.limit : Nat := 3`:
 
 ```
 {"meta":{"format":{"version":"3.1.0"}}}
@@ -352,18 +352,18 @@ A library is a text like that of a model, with theorems and definitions for proo
 a3
   64 "base"      link to a DAG-CBOR block, a model or a library
   65 "parts"     81 to 90, and a link to a raw block for each part
-  68 "encoding"  72 "pcc-ndjson-zlib-v1"
+  68 "encoding"  77 "ethotype-ndjson-zlib-v1"
 ```
 
-That is 82 bytes and 41 for each part. A library has 1 to 16 parts, cut and compressed like those of a model. `bafyreibecb7rzooxy636oeuk3byzq24peqsvldr4i63fdgc6pmtx53ik7q` is a library with one theorem:
+That is 87 bytes and 41 for each part. A library has 1 to 16 parts, cut and compressed like those of a model. `bafyreiawqq4eoa6e4e77iaaywplyuzcrd6rzct3ewtj62h474kbhhxdpyq` is a library with one theorem:
 
 ```
-a36462617365d82a5825000171122059a3d84639f6e029b53dec15d035087d37ef4aba0a1d8a5ebdccefad919b470665
+a36462617365d82a5825000171122084c7ea31cbce9b8acdd409d38157606d965465bd1a935cf50c868fc96f4a46f865
 706172747381d82a5825000155122019156931487900a715ca57a1877ef2ea8c14c59e768ff91a6ef8f7779efd63bf68
-656e636f64696e67727063632d6e646a736f6e2d7a6c69622d7631
+656e636f64696e67776574686f747970652d6e646a736f6e2d7a6c69622d7631
 ```
 
-It rests on `bafyreiczupmemopw4au3kppmcxidkcd5g7xuvoqkdwff5pom56wzdg2hay`, and that one rests on the model without parts. Its text is:
+It rests on `bafyreieey7vdds6otofm3vaj2oavoydnszkglpi2snopkdegr7ew6ssg7a`, and that one rests on the model without parts. Its text is:
 
 ```
 {"meta":{"format":{"version":"3.1.0"}}}
@@ -406,10 +406,10 @@ A library can name the axiom `sorryAx`, which Lean uses for an unfinished proof.
 
 ## Proofs
 
-A proof is a raw block, a compressed table. The table `bafkreigcyrrs3ygshsoh4tmu3h6a5hdnial7jdtyj2r7g744sts5ekne5a` proves the rule about three bytes for the contract `60f400`:
+A proof is a raw block, a compressed table. The table `bafkreigmbylmcnjk4ruv6lcmvcykzrvyerdpe6oupwf6nr5tvhvlc3kad4` proves the rule about three bytes for the contract `60f400`:
 
 ```
-pcc-proof-v1 PASS bafyreiet5jrv2wpy7mr32n6sy74xhxp6jptlil5qai5x4na2vmrwbflsny 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 - -
+ethotype-proof-v1 PASS bafyreiex7edlt6fxq4guyz623wgwsmunjknwlokotkhwo4bsdcqerxxki4 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 - -
 c Eq.refl 1
 c Nat
 a 0 1
@@ -420,7 +420,7 @@ a 2 3
 ### The head of a proof
 
 ```
-pcc-proof-v1 CLAIM RULE SIZE SHA256 LIBRARY EVALUATOR PREMISE…
+ethotype-proof-v1 CLAIM RULE SIZE SHA256 LIBRARY EVALUATOR PREMISE…
 ```
 
 - `CLAIM` is `PASS`, `FAIL`, `IFF` or `IF`. The first two are for rules without values, the last two for rules with values. A rule with values has no proof with the first two, and the other way round.
@@ -432,7 +432,7 @@ pcc-proof-v1 CLAIM RULE SIZE SHA256 LIBRARY EVALUATOR PREMISE…
 
 The head says what a proof is about, so that a proof from an unknown source needs nothing else to be found or to be put into a list. **It decides nothing.** Whoever checks a proof compares the head with the rule and the contract that he asks about, and refuses another one before Lean starts. The [statement](#statements) comes from that rule and those bytes alone.
 
-The head has at most 838 bytes. The rows are those of a rule, without `t` and with `r`. All numbers and names are read as in a rule. The last row is the proof.
+The head has at most 843 bytes. The rows are those of a rule, without `t` and with `r`. All numbers and names are read as in a rule. The last row is the proof.
 
 Each `c` and `j` of a proof names something of `Init` and `Std`, of the model, of the library that the proof names with those below it, or of a type that its rule or the rule of a premise brings. That holds for every row, also for one that nothing uses.
 
@@ -475,7 +475,7 @@ The evaluator `T` is a row of the proof, a closed term of the type `Nat → … 
 This proof has the claim `IFF`. It is about the rule with the two values, and its evaluator is row 11, `fun reserve limit => Nat.ble (3 + reserve) limit`:
 
 ```
-pcc-proof-v1 IFF bafyreicqgfjf2oic4i7q3wjyullqv7uoyq42hnjpeue7jcblkald5vtbyi 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 - 11
+ethotype-proof-v1 IFF bafyreihqvygbbyce4sbasbi7g2vu44s32vhq3uz7gl2lt47wgoh37fxbj4 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 - 11
 c Nat
 c Nat.ble
 c Nat.add
@@ -503,7 +503,7 @@ l 0 20
 This one has the claim `IF` and covers only a limit that fits exactly, `3 + reserve = limit`:
 
 ```
-pcc-proof-v1 IF bafyreicqgfjf2oic4i7q3wjyullqv7uoyq42hnjpeue7jcblkald5vtbyi 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 - 11
+ethotype-proof-v1 IF bafyreihqvygbbyce4sbasbi7g2vu44s32vhq3uz7gl2lt47wgoh37fxbj4 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 - 11
 c Nat
 c Nat.beq
 c Nat.add
@@ -544,7 +544,7 @@ l 0 33
 This one uses the library above:
 
 ```
-pcc-proof-v1 PASS bafyreihy5pykzd53p5v2zbrb5jhlstmkzbal7a44yron4u6hnf4ca7hlqa 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 bafyreibecb7rzooxy636oeuk3byzq24peqsvldr4i63fdgc6pmtx53ik7q -
+ethotype-proof-v1 PASS bafyreihlb5a4ivymdslp3cegplp5ioauc3fxopvjctzac73e5uwmyoliby 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 bafyreiawqq4eoa6e4e77iaaywplyuzcrd6rzct3ewtj62h474kbhhxdpyq -
 c Top.sized
 r
 a 0 1
@@ -558,10 +558,10 @@ a 2 7
 
 ### Premises
 
-A premise is a rule that the proof takes as a fact. So somebody has to prove it: a check has a proof for each premise as well, and that one can have premises again. This proof uses the rule about three bytes and proves another one about the same contract, `bafyreic53qb4jualkhg43ap44oupp4y5x4ftm6fxsozho7vz2jroikcjne`:
+A premise is a rule that the proof takes as a fact. So somebody has to prove it: a check has a proof for each premise as well, and that one can have premises again. This proof uses the rule about three bytes and proves another one about the same contract, `bafyreigx3kqir4byo3fqa6gsilu5qr2zqnqr7qpwhzdoirum6hfavkigoe`:
 
 ```
-pcc-proof-v1 PASS bafyreic53qb4jualkhg43ap44oupp4y5x4ftm6fxsozho7vz2jroikcjne 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 - - 0:bafyreihy5pykzd53p5v2zbrb5jhlstmkzbal7a44yron4u6hnf4ca7hlqa
+ethotype-proof-v1 PASS bafyreigx3kqir4byo3fqa6gsilu5qr2zqnqr7qpwhzdoirum6hfavkigoe 3 480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9 - - 0:bafyreihlb5a4ivymdslp3cegplp5ioauc3fxopvjctzac73e5uwmyoliby
 c ByteArray
 c Eq 1
 c Nat
@@ -648,23 +648,23 @@ It is a DAG-CBOR block of at most 1,048,576 bytes with these keys. Each one exce
 | `indexers` | Addresses of services that collect proofs |
 | `blocks` | Blocks as strings of bytes |
 
-`bafyreigjp6y27biof7wxzegi224qdqg6v4upavescrbg4q27a57wgnpod4` names one rule and leads to it from an older one. It has two places and one proof with the code of its contract:
+`bafyreicnxsyclwzvaix7gso5wfmolnyzywyvmg55s66kq5372e7hcojoqi` names one rule and leads to it from an older one. It has two places and one proof with the code of its contract:
 
 ```
-a56572756c657381a4646e616d656b74687265652d62797465736472756c65d82a58250001711220f8ebf0ac8fbb7f6b
-ac8621ea4eb94d8ac840bf839cc45cde53c76978207ceb80656d6f64656cd82a58250001711220a49965cc8ebcbfe0a3
-b71857cf7f66722b63a44ea26787f4413d876b5fa77f486773756d6d617279781d4861732074686520636f6e74726163
+a56572756c657381a4646e616d656b74687265652d62797465736472756c65d82a58250001711220eb0f41c4570c1c96
+fd88867adfd4381416cb773ea914f2017f64ed2ccc39680e656d6f64656cd82a582500017112209bfae8b53259295105
+b214852b20a9da513a60be75b3e124f01acec3e576261b6773756d6d617279781d4861732074686520636f6e74726163
 742074687265652062797465733f66666f726d6174746574686f747970652d646f63756d656e742d763166706c616365
 7382a464666f726b6a307830376339343632656466726f6d1a695db05765636861696e686569703135353a31656d6f64
-656cd82a58250001711220a49965cc8ebcbfe0a3b71857cf7f66722b63a44ea26787f4413d876b5fa77f48a364666f72
+656cd82a582500017112209bfae8b53259295105b214852b20a9da513a60be75b3e124f01acec3e576261ba364666f72
 6b6a307862353830313963376466726f6d1a6b58b05765636861696e686569703135353a316670726f6f667381a46463
 6f6465d82a58250001551220480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af96472756c
-65d82a58250001711220f8ebf0ac8fbb7f6bac8621ea4eb94d8ac840bf839cc45cde53c76978207ceb806570726f6f66
-d82a582500015512208f9d5ceb9ff953953cff6f6297e2364bf3570b5f7c94ab88a02164cb62833fa068636f6e747261
+65d82a58250001711220eb0f41c4570c1c96fd88867adfd4381416cb773ea914f2017f64ed2ccc39680e6570726f6f66
+d82a58250001551220fe80e1f485721a9696617205e4b6b5839d58108bc710270bc30c9fb2e51eaf5368636f6e747261
 63745820480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9687265706c6163656481a462
-6279d82a58250001711220f8ebf0ac8fbb7f6bac8621ea4eb94d8ac840bf839cc45cde53c76978207ceb80636f6c6478
-3b62616679726569637167666a66326f69633469377133776a79756c6c717637756f79713432686e6a70657565376a63
-626c6b616c64357674627969646b696e64686f7574646174656466726561736f6e6b416e206578616d706c652e
+6279d82a58250001711220eb0f41c4570c1c96fd88867adfd4381416cb773ea914f2017f64ed2ccc39680e636f6c6478
+3b6261667972656968717679676262796365347362617362693767327675343473333276687133757a37676c326c7434
+3777676f6833376678626a34646b696e64686f7574646174656466726561736f6e6b416e206578616d706c652e
 ```
 
 **One encoding.** Every number and every length takes as few bytes as possible. The keys of a map are in order: a shorter one comes before a longer one, and two of the same length are in the order of their bytes. No key is there twice. `true`, `false` and `null` are the only simple values, a floating point number has 64 bits and is finite, and the only tag is 42, for a link. The document is level 0, what a list or a map holds is one level below it, and level 16 is the last one.
@@ -780,10 +780,10 @@ A record of version 0.3 names a raw block, a root, which leads to a catalog, a l
 
 A table has no names for its definitions, types and variables. Its author had some, and with them the rule is easier to read. A block of names gives them back. **It is no part of a rule.** Only the [document of a publisher](#rules-with-names) leads to it, so no CID of a rule or a proof depends on it, and no checker needs it for an answer. `ethotype show` prints the rule with the names if they fit, and without them otherwise.
 
-The block is text of at most 262,144 bytes. `bafkreicoj7uravqyadrqqyepklj7s5igmlxpyjsfan4lu5r5ddxymkn64m` has names for [the rule that brings a type](#types-that-a-rule-brings):
+The block is text of at most 262,144 bytes. `bafkreienag4ayws7pdy3l5fh4zwlarr6zi2m66fqg6kyit7ytjhasxron4` has names for [the rule that brings a type](#types-that-a-rule-brings):
 
 ```
-pcc-names-v1
+ethotype-names-v1
 c ByteArray
 c Nat
 s 0
@@ -830,7 +830,7 @@ a 36 41
 l code 0 42
 ```
 
-The head is `pcc-names-v1`, and up to 4,096 rows follow. They are the [rows](#rows) of a rule with these differences:
+The head is `ethotype-names-v1`, and up to 4,096 rows follow. They are the [rows](#rows) of a rule with these differences:
 
 | Row | What it is |
 | --- | --- |
@@ -871,7 +871,7 @@ These are all limits, for the program and for its checker in Lean. They are in o
 | `proofBytes` | 1,048,576 | Bytes of the table of a proof |
 | `proofRows` | 65,536 | Rows of a proof |
 | `rowBytes` | 1,300 | Bytes of a row |
-| `proofHeader` | 838 | Bytes of the head of a proof |
+| `proofHeader` | 843 | Bytes of the head of a proof |
 | `families` | 64 | Rows `t` of a rule |
 | `level` | 8 | A universe level in a row, and how many a constant has |
 | `field` | 255 | The number of a field, and the parameters of a type that a rule brings |

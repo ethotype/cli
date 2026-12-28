@@ -279,7 +279,7 @@ def limits(desk):
                 if table is names:
                     half = table.add("e", f"half{i}", half)
             table.add("l", *["code"] * (table is names), bytes, half)
-        return ("\n".join(["pcc-rule-v1", *rule.rows]) + "\n", "\n".join(["pcc-names-v1", *names.rows]) + "\n")
+        return ("\n".join(["ethotype-rule-v1", *rule.rows]) + "\n", "\n".join(["ethotype-names-v1", *names.rows]) + "\n")
 
     rule, names = doubled(60)
     shown = inspect(rule, names)

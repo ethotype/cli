@@ -14,7 +14,7 @@ The demo succeeds when Lean establishes both results. A failed proof check would
 The [Lean rule](../wallet-rules/RightToExit.lean) asks whether the owner can change implementations within 172,800 seconds. [RightToExit.expr](RightToExit.expr) is its 193-byte expression table, and [Exit.zlib](Exit.zlib) holds the definitions that it uses, the [model](../../docs/format.md#models). The verifier derives the property CID from these two files, then compares it to the pinned CID.
 
 ```text
-bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe
+bafyreiazgdm32wodvtsgfo3cdne3nzw766paeqzrgqxgvkajjdy2gbbemq
 ```
 
 [ImmediateExit](../../tests/contracts/src/Exit.sol) accepts a new implementation directly from the owner. VendorVeto requires prior approval. [The counterexample](../../tests/contracts/Controllers.lean) starts with no approval and a silent vendor.
@@ -25,8 +25,8 @@ Each file is a compressed block. The example uses runtime hex from [tests/contra
 
 | File | Compressed bytes | CID |
 | --- | ---: | --- |
-| ImmediateExit.zlib, a proof | 9,353 | `bafkreihel7fevwzdzfpj3kkykqrg62fco6piq37gufnh5q75op4rxkdsh4` |
-| VendorVeto.zlib, a proof | 11,669 | `bafkreidgpowasmhfgfo6rmqkq2fym5pwqqmuberxsi2qodxu4327awriyi` |
+| ImmediateExit.zlib, a proof | 9,353 | `bafkreid6tey7osd6r52hzvg4l7qs5bmk7pqw5yqayy5jvnryq6uan5b73u` |
+| VendorVeto.zlib, a proof | 11,669 | `bafkreidx4evvfp26fl2kq7uydefyhomlugkeuf2mzs7owboj33qi4q7qva` |
 | Exit.zlib, the one part of the model | 25,539 | `bafkreicnq7ymdgzweftn57xztxi57s65jjgs6zll46pw3m2u7ba4exqzea` |
 
 ## Reproduce from source

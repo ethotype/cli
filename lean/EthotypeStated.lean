@@ -164,7 +164,7 @@ def rule (source : Model.Source) (module name : Name) (header path named : Strin
   let rows ← IO.ofExcept <| (table shapes.brought body).mapError IO.userError
   IO.FS.writeFile path ("\n".intercalate (header :: rows.toList) ++ "\n")
   if let some rows ← names env base shapes info.value then
-    IO.FS.writeFile named ("\n".intercalate ("pcc-names-v1" :: rows.toList) ++ "\n")
+    IO.FS.writeFile named ("\n".intercalate ("ethotype-names-v1" :: rows.toList) ++ "\n")
   -- A rule that needs nothing from the author's model is a rule on the empty one.
   let terms := body :: shapes.brought.toList.flatMap fun row =>
     row.types.flatMap fun type => type.type :: type.ctors.map (·.type)

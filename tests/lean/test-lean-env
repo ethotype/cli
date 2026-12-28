@@ -66,7 +66,7 @@ refuse() {
 }
 refuse bytes Exit.ExitWithin 'neither a definition nor a type'
 refuse exit "$(printf 'Exit.Policy\n#eval IO.println 1')" 'Expected the name of a definition'
-printf 'pcc-rule-v1\nc True\n' > bad.expr
+printf 'ethotype-rule-v1\nc True\n' > bad.expr
 if "$ethotype" lean-check inspect bad.expr ByteArray.size > shown; then exit 1; fi
 [ ! -s shown ]
 
