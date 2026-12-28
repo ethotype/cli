@@ -278,7 +278,7 @@ def published(work, project):
 
 def document_of(folder, note, codes):
     """The lists of the document in this folder. They have to say what the build says, with facts from the blocks themselves,
-    and in the one form that docs/format.md allows. codes are the contracts whose code it links."""
+    and in the one form that the format allows. codes are the contracts whose code it links."""
     raw = (folder / note["document"]).read_bytes()
     document = undag(raw)
     assert document.pop("format") == "ethotype-document-v1" and document_block(**document) == raw

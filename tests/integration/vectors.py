@@ -1,8 +1,9 @@
-"""The test vectors of docs/format.md: small blocks of every kind, and what a checker has to answer about them.
+"""The test vectors of the formats: small blocks of every kind, and what a checker has to answer about them.
 
 formats.py writes all of them, so nothing here comes from the program. tests/lean/test-golden keeps them in
 tests/data/golden.json and asks the program every question. A second checker can do the same from that file alone:
-it has the blocks by their CIDs, and the questions with the contracts, the proofs and the answers.
+it has the blocks by their CIDs, and the questions with the contracts, the proofs and the answers. docs/format.md says how
+to read it, and tests/lean/test-definition asks the definition in Lean.
 """
 from base64 import b64encode
 from hashlib import sha256
@@ -142,7 +143,7 @@ def build():
     some = proof(exactly, THREE, "IF", fun(NAT, NAT, body=same(total, b(0))))
     v.ask("IF", ["PASS", "UNCOVERED", "UNCOVERED"], valued, some, rows=[(5, 8), (5, 9), (5, 7)])
 
-    # A rule that brings a type of its own. docs/format.md shows this table.
+    # A rule that brings a type of its own.
     below = "a", c("LT.lt", 0), NAT, c("instLTNat"), b(1), number(10)
     brings = 2, [(0, fun(BYTES, NAT, body=PROP, bind="p"), [
         fun(BYTES, NAT, eq(size(b(1)), b(0)), below, body=("a", ("m", 0), b(3), b(2)), bind="p")])]
@@ -152,8 +153,7 @@ def build():
         "a", c("Nat.le_of_ble_eq_true"), ("n", 4), ("n", 10), refl(c("Bool.true"), BOOL))
     v.ask("a type of the rule", ["PASS"], v.rule(typed), proof(built, THREE))
 
-    # Names for that rule: a definition, the type with its constructor and its fields, and all variables. docs/format.md
-    # shows this one too.
+    # Names for that rule: a definition, the type with its constructor and its fields, and all variables.
     three_ = "e", "three", number(3)
     ctor = "p", "code", BYTES, ("p", "n", NAT, ("p", "sized", eq(size(b(1)), b(0)), (
         "p", "small", below, ("a", ("m", 0), b(3), b(2)))))
@@ -429,7 +429,6 @@ def documents(v, found, rules, names):
                     {"chain": "eip155:1", "from": 1800974423, "fork": "0xb58019c7"}],
             proofs=[proof_row(proof["rule"], sha256(THREE).hexdigest(), proof["proof"], code=v.block(THREE))])
 
-    # docs/format.md shows this one.
     v.list("document", "a document", example("PASS", rules["room"]), codec=DAG)
     # Whoever reads a list does not check the rules in it, so there can be one that Lean refuses.
     v.list("document", "a document with a rule that Lean refuses", example("the contract in a rule", rules["three-bytes"]), codec=DAG)

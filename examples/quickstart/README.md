@@ -11,7 +11,7 @@ The demo succeeds when Lean establishes both results. A failed proof check would
 
 ## Inspect the question
 
-The [Lean rule](../wallet-rules/RightToExit.lean) asks whether the owner can change implementations within 172,800 seconds. [RightToExit.expr](RightToExit.expr) is its 193-byte expression table, and [Exit.zlib](Exit.zlib) holds the definitions that it uses, the [model](../../docs/format.md#models). The verifier derives the property CID from these two files, then compares it to the pinned CID.
+The [Lean rule](../wallet-rules/RightToExit.lean) asks whether the owner can change implementations within 172,800 seconds. [RightToExit.expr](RightToExit.expr) is its 193-byte expression table, and [Exit.zlib](Exit.zlib) holds the definitions that it uses, the [model](https://github.com/ethotype/format/blob/main/Ethotype/Model.lean). The verifier derives the property CID from these two files, then compares it to the pinned CID.
 
 ```text
 bafyreiazgdm32wodvtsgfo3cdne3nzw766paeqzrgqxgvkajjdy2gbbemq

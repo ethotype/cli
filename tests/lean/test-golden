@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -IB
-"""The test vectors of docs/format.md, and the CIDs and verdicts that the examples have today.
+"""The test vectors of the formats, and the CIDs and verdicts that the examples have today.
 
 None of them may change by accident.
 
@@ -19,14 +19,12 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
 import threading
 import tempfile
 import tomllib
-import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
@@ -36,7 +34,6 @@ from formats import DAG, cid, page_block, proof_row, undag, unpack  # noqa: E402
 import vectors  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
-SPECIFICATION = ROOT / "docs/format.md"
 EXAMPLES, DATA = ROOT / "examples", ROOT / "tests/data/golden.json"
 # What the checker answers for values that a wallet reads: the contracts, the proofs in the order in which it
 # checks them, each with its contracts and the earlier proofs that it uses, and the rows of values.
@@ -290,32 +287,8 @@ class Vectors:
         return len(self.corpus["checks"]) + len(self.corpus["lists"])
 
 
-def documented(blocks):
-    """The specification shows blocks of the corpus and no others. Returns how many."""
-    known = {data.hex() for data in blocks.values()}
-    for key, data in blocks.items():
-        try:
-            known.add(unpack(data).decode())
-        except (ValueError, zlib.error):
-            known.add(data.decode(errors="replace").removesuffix("\n") + "\n")
-    text, shown = SPECIFICATION.read_text(), 0
-    keys = set(re.findall(r"\bba[fk][a-z2-7]{56}\b", text))
-    assert keys and keys <= set(blocks), keys - set(blocks)
-    for fence in text.split("\n```\n")[1::2]:
-        fence += "\n"
-        first = fence.split("\n")[0]
-        if re.fullmatch("[0-9a-f]+", first) and len(first) > 2:
-            fence = fence.replace("\n", "")
-        elif not re.match(r"ethotype-(rule|names)-v1$|ethotype-proof-v1 [A-Z]+ b|\{", first):
-            continue
-        assert fence in known, fence
-        shown += 1
-    return shown
-
-
 def main():
     written = vectors.build()
-    shown = documented(written.blocks)
     with tempfile.TemporaryDirectory(prefix="ethotype-golden-") as directory:
         work = Path(directory).resolve()
         asked = Vectors(work, written.data(), written.reasons).all()
@@ -342,8 +315,7 @@ def main():
                     print(f"{kind} {name}\n  recorded {then.get(name)}\n  now      {now.get(name)}", file=sys.stderr)
         sys.exit(f"Differs from {DATA.relative_to(ROOT)}. If that is meant, run tests/lean/test-golden --update")
     rules, proofs = len(found["rules"]) + sum(map(len, found["catalogs"].values())), len(found["proofs"])
-    print(f"Golden corpus: {rules} rules, {proofs} proofs, {len(found['replays'])} replays and {asked} vectors as "
-          f"recorded, {shown} of the blocks in the specification")
+    print(f"Golden corpus: {rules} rules, {proofs} proofs, {len(found['replays'])} replays and {asked} vectors as recorded")
 
 
 if __name__ == "__main__":

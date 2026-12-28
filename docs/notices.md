@@ -165,7 +165,7 @@ reason = "It gives PASS to contracts whose owner can never switch: one runs out 
 ethotype publish catalog notices.toml --domain example.org
 ```
 
-The document keeps the rules and proofs of the domain, and the command prints the record to set. [Say what is replaced](catalogs.md#say-what-is-replaced) and [which model describes a chain](catalogs.md#say-which-model-describes-a-chain) explain all fields, and [the format](format.md#what-is-replaced) describes them byte for byte. The reason is one line of up to 160 characters.
+The document keeps the rules and proofs of the domain, and the command prints the record to set. [Say what is replaced](catalogs.md#say-what-is-replaced) and [which model describes a chain](catalogs.md#say-which-model-describes-a-chain) explain all fields, and [the format](https://github.com/ethotype/format/blob/main/Ethotype/Standing.lean) defines what they do. The reason is one line of up to 160 characters.
 
 A row stays in every later document, so nobody loses it by publishing something else. To take it back, publish it with the kind `withdrawn`. Readers see a change after a day at the latest, if nobody blocks their lookup.
 

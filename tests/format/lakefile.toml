@@ -1,0 +1,7 @@
+# The definition of the formats, for tests/lean/test-definition. To take a newer one, change rev and run lake update here.
+name = "definition"
+
+[[require]]
+name = "ethotype"
+git = "https://github.com/ethotype/format.git"
+rev = "b089938fbecb7775512e0647a0b9ffb06fca6792"

@@ -6,7 +6,7 @@ CIDs, and only the names in the documents differ. A check says the same with the
 with names for another rule, and it never asks for them. `show` prints the rule without names then, and says why in one line.
 Whoever proves the rule can use the names in Lean.
 
-What a block of names cannot say is in the vectors of docs/format.md. Here are the limits, and a rule that has a
+What a block of names cannot say is in the vectors of tests/data/golden.json. Here are the limits, and a rule that has a
 small table and would fill any screen with everything written out.
 """
 from concurrent.futures import ThreadPoolExecutor

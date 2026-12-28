@@ -1,0 +1,233 @@
+#!/usr/bin/env -S python3 -IB
+"""The definition of the formats, in github.com/ethotype/format, agrees with what our tests expect of the program.
+
+  tests/lean/test-definition            the definition at the commit that tests/format names
+  tests/lean/test-definition FOLDER     a checkout of it, to try a change
+
+These are all questions and lists of tests/data/golden.json and all documents of tests/data/documents. test-golden and
+cargo test ask the program the same. So if the program and the definition ever differ, one of the three fails. The two
+proofs of the quickstart are here too, because they are about a model of some size. Then the limits of
+lean/EthotypeLimits.lean that are part of the format: the definition has to take a block that is exactly as large as a
+limit and to refuse the next larger one. The first run gets the definition from GitHub and builds it.
+"""
+from base64 import b64decode
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import zlib
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests/integration"))
+from formats import (DAG, Link, cid, dag_cbor, document_block, library_block, model_block, names_block,  # noqa: E402
+                     proof_head, property_block, rule_table, shapes, undag, unpack)
+
+DATA, QUICKSTART = ROOT / "tests/data", ROOT / "examples/quickstart"
+# Whether these hide or repeat a name shows only on the model of the rule. The definition says how a block of names is
+# written, and that is right in all three.
+ON_THE_MODEL = {"a name of Init", "a name that goes on after a value", "a variable that hides a type"}
+
+
+class Definition:
+    def __init__(self, folder):
+        self.folder = folder
+        self.lake("build", "ethotype/ethotype-format")
+
+    def lake(self, *args, **options):
+        # elan takes the version of Lean from the folder.
+        done = subprocess.run(["lake", *args], cwd=self.folder, capture_output=True, text=True, timeout=600, **options)
+        if done.returncode:
+            command = " ".join(["lake", *map(str, args)])
+            sys.exit(f"{command} in {self.folder} failed\n{done.stdout[-3000:]}{done.stderr[-3000:]}")
+        return done.stdout.splitlines()
+
+    def ask(self, lines, *args):
+        return self.lake("exe", "ethotype-format", *args, input="".join(line + "\n" for line in lines))
+
+    def compare(self, what, expected, lines, *args):
+        """`expected` has the answer to each line by its name."""
+        for (name, wanted), answer in zip(expected, self.ask(lines, *args), strict=True):
+            if answer.split("\t")[-1] != wanted:
+                sys.exit(f"{what} {name}: expected {wanted}, and the definition says {answer}")
+        return len(lines)
+
+
+def questions(checks):
+    """Each question with its answers. For the definition UNCOVERED is an UNKNOWN like any other."""
+    expected, lines = [], []
+    for name, check in checks.items():
+        answers = ["UNKNOWN" if answer == "UNCOVERED" else answer for answer in check["answers"] or ["refused"]]
+        expected.append((name, " ".join(answers)))
+        lines.append(json.dumps({"name": name, **{key: check[key] for key in ("contracts", "values", "proofs")}}))
+    return expected, lines
+
+
+def lists(entries, blocks):
+    expected, lines = [], []
+    for name, entry in entries.items():
+        words = [entry["kind"], blocks[entry["cid"]].hex()]
+        if entry["kind"] == "names":
+            words.append(blocks[undag(blocks[entry["rule"]])["predicate"]].hex())
+        expected.append((name, "yes" if entry["good"] or name in ON_THE_MODEL else "no"))
+        lines.append("\t".join(words))
+    return expected, lines
+
+
+def documents():
+    vectors = json.loads((DATA / "documents/vectors.json").read_text())
+    published = sorted((DATA / "documents").glob("*.cbor"))
+    assert len(vectors) > 200 and len(published) == 5
+    expected = [(v["what"], "yes" if v["ok"] else "no") for v in vectors] + [(path.name, "yes") for path in published]
+    kinds = ["page" if v.get("page") else "document" for v in vectors] + ["document"] * len(published)
+    texts = [v["hex"] for v in vectors] + [path.read_bytes().hex() for path in published]
+    return expected, [f"{kind}\t{text}" for kind, text in zip(kinds, texts, strict=True)]
+
+
+def quickstart(blocks):
+    """The two questions of the quickstart. Its blocks come to the others."""
+    part, table = (QUICKSTART / "Exit.zlib").read_bytes(), (QUICKSTART / "RightToExit.expr").read_bytes()
+    model = model_block([part])
+    rule = property_block(table, model)
+    blocks |= {cid(part): part, cid(table): table, cid(model, DAG): model, cid(rule, DAG): rule}
+    checks = {}
+    for name, answer in {"ImmediateExit": "PASS", "VendorVeto": "FAIL"}.items():
+        proof = (QUICKSTART / f"{name}.zlib").read_bytes()
+        blocks[cid(proof)] = proof
+        code = (ROOT / f"tests/contracts/runtime/{name}.hex").read_text().strip().removeprefix("0x")
+        node = {"rule": cid(rule, DAG), "proof": cid(proof), "contracts": [0], "premises": []}
+        checks[name] = {"contracts": [code], "values": [[]], "proofs": [node], "answers": [answer]}
+    return checks
+
+
+def text(head, rows):
+    return "\n".join([head, *rows]).encode() + b"\n"
+
+
+def rule(rows, *inputs):
+    return text(" ".join(["ethotype-rule-v1", *inputs]), rows)
+
+
+def proof(rows, code=b"", premises=0):
+    return text(proof_head(code, "PASS", premises=[([0], A)] * premises), rows)
+
+
+def nested(count, name=""):
+    """So many rows, each on the one before: A → A → … → A."""
+    return ["c A", *(f"p {name}0 {i}" for i in range(count - 1))]
+
+
+def filled(size, head):
+    """A table of exactly this size with one application of long numbers, all different."""
+    def rows(lengths):
+        numbers = [f"n {i + 1000}{'0' * (length - 4)}" for i, length in enumerate(lengths)]
+        steps = [row for i, number in enumerate(numbers[1:]) for row in (number, f"a {max(0, 2 * i)} {2 * i + 1}")]
+        return text(head, [numbers[0], *steps])
+    lengths = [1200]
+    while len(rows([*lengths, 1200])) <= size:
+        lengths.append(1200)
+    missing = size - len(rows(lengths))
+    for i in range(len(lengths)):
+        more = min(missing, 90)
+        lengths[i] += more
+        missing -= more
+    table = rows(lengths)
+    assert len(table) == size and max(map(len, table.split(b"\n"))) < 1300
+    return table
+
+
+def with_types(count):
+    """A rule that brings so many types and uses all of them."""
+    types = [(0, [(0, ("n", i), [])]) for i in range(count)]
+    return rule_table(("a", ("c", "A"), *(("c", *shapes(*brought)) for brought in types)), types=types)
+
+
+def with_parameters(count):
+    types = [(count, [(0, ("s", 1), [])])]
+    return rule_table(("c", *shapes(*types[0])), types=types)
+
+
+def large(size):
+    """A document of exactly this size."""
+    block = dag_cbor({"blocks": [bytes(size - 100)], "format": "ethotype-document-v1"})
+    return document_block(blocks=[bytes(2 * size - 100 - len(block))])
+
+
+A = cid(b"", DAG)
+# The documents of tests/data have every other length of a text.
+LENGTHS = {"reason": 160, "fail": 160}
+# What is as large as the limit of this name, and larger by one with the next number. The other limits of the format,
+# `cuts`, `text`, `upperText`, `libraries` and `nodes`, need a question of many blocks. `slots` cannot be too large
+# alone, because each shorter path is an input too, and `proofHeader` follows from the others.
+AT = [
+    ("block", "document", large),
+    ("entries", "document", lambda n: document_block(blocks=[b"0"] * n)),
+    ("entries", "document",
+     lambda n: document_block(replaced=[{"old": f"a:{i:05}", "kind": "wrong", "reason": "R"} for i in range(n)])),
+    ("reason", "document", lambda n: document_block(places=[{"chain": "eip155:1", "from": 0, "reason": "R" * n}])),
+    ("fail", "document",
+     lambda n: document_block(rules=[{"name": "a", "rule": Link(A), "model": Link(A), "fail": "F" * n}])),
+    ("parts", "model", lambda n: model_block([b"0"] * n)),
+    ("parts", "library", lambda n: library_block(A, [b"0"] * n)),
+    ("ruleBytes", "table", lambda n: filled(n, "ethotype-rule-v1")),
+    ("ruleRows", "table", lambda n: rule(nested(n))),
+    ("rowBytes", "table", lambda n: rule(["n " + "1" * (n - 2)])),
+    ("families", "table", with_types),
+    ("level", "table", lambda n: rule([f"s {n}"])),
+    ("level", "table", lambda n: rule(["c A" + " 0" * n])),
+    ("level", "table", lambda n: rule([f"c A {n}"])),
+    ("field", "table", lambda n: rule(["c A", f"j A {n} 0"])),
+    ("field", "table", with_parameters),
+    ("bound", "table", lambda n: rule([f"b {n}"])),
+    ("inputs", "table", lambda n: rule(["c A"], *(f"wallet:a{i}" for i in range(n)))),
+    ("slots", "table", lambda n: rule(["c A"], *("code:0" + "/0" * i for i in range(n)))),
+    ("proofBytes", "proof", lambda n: filled(n, proof_head(b"", "PASS"))),
+    ("proofRows", "proof", lambda n: proof(["s 0"] * n)),
+    ("contract", "proof", lambda n: proof(["s 0"], bytes(n))),
+    ("premises", "proof", lambda n: proof(["s 0"], premises=n)),
+    ("namesBytes", "names", lambda n: filled(n, "ethotype-names-v1")),
+    ("namesRows", "names", lambda n: text("ethotype-names-v1", nested(n, "- "))),
+    ("nameBytes", "names", lambda n: names_block(("e", "A" * n, ("c", "B")))),
+    ("nameBytes", "names", lambda n: names_block(("l", "a" * n, ("c", "B"), ("b", 0)))),
+]
+
+
+def limits():
+    source = (ROOT / "lean/EthotypeLimits.lean").read_text()
+    numbers = LENGTHS | {name: int(number) for name, number in re.findall(r"^def (\w+) := (\d+)$", source, re.M)}
+    expected, lines = [], []
+    for name, kind, make in AT:
+        for size, answer in ((numbers[name], "yes"), (numbers[name] + 1, "no")):
+            expected.append((f"{name} {size} of a {kind}", answer))
+            lines.append(f"{kind}\t{make(size).hex()}")
+    return expected, lines
+
+
+def main():
+    definition = Definition(Path(sys.argv[1]).resolve() if sys.argv[1:] else ROOT / "tests/format")
+    golden = json.loads((DATA / "golden.json").read_text())
+    blocks = {key: b64decode(text) for key, text in golden["blocks"].items()}
+    checks = golden["checks"] | quickstart(blocks)
+    # A question has at most 100 rows of values.
+    for rows, answers in ((100, ["PASS"] * 100), (101, None)):
+        checks[f"{rows} rows"] = {**checks["PASS"], "values": [[]] * rows, "answers": answers}
+    with tempfile.TemporaryDirectory(prefix="ethotype-definition-") as folder:
+        for key, block in blocks.items():
+            (Path(folder) / key).write_bytes(block)
+            try:
+                text = unpack(block)
+            except (ValueError, zlib.error):
+                continue
+            if text:
+                (Path(folder) / f"{key}.unpacked").write_bytes(text)
+        asked = definition.compare("Question", *questions(checks), "check", folder)
+    listed = definition.compare("List", *lists(golden["lists"], blocks))
+    written = definition.compare("Document", *documents())
+    edges = definition.compare("Limit", *limits())
+    print(f"The definition in Lean agrees: {asked} questions, {listed} lists, {written} documents and {edges} blocks "
+          "at a limit")
+
+
+if __name__ == "__main__":
+    main()

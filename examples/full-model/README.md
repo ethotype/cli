@@ -258,6 +258,6 @@ These CIDs come from the files here, and `tests/full-model` compares the first o
 | Library for WETHHook | `bafyreigap3xnkk7ygluhods3l4hpdtelwd2dmrnugm5tcdzcb6xozehzgy` | 1.3 MB in 2 blocks | 216 KB | 1,363,840 |
 | Library for the account | `bafyreidw4caedlkhr6dhwruos7to4p32hssxpcype7ciudyl77jcgk2eka` | 0.9 MB in 1 block | 147 KB | 308,832 |
 
-Six proofs of 194 to 378 bytes and four files of [names](../../docs/format.md#names) for `ethotype show`, of 3 to 7 KB, come with them, and so does the bytecode of the four contracts. That makes 60 blocks and 11.4 MB. The first check takes a wallet about 50 seconds and 1.1 GB of memory, because the kernel goes through the model and the libraries once. After that a check takes about 4 seconds.
+Six proofs of 194 to 378 bytes and four files of [names](https://github.com/ethotype/format/blob/main/Ethotype/Labels.lean) for `ethotype show`, of 3 to 7 KB, come with them, and so does the bytecode of the four contracts. That makes 60 blocks and 11.4 MB. The first check takes a wallet about 50 seconds and 1.1 GB of memory, because the kernel goes through the model and the libraries once. After that a check takes about 4 seconds.
 
 The library for all contracts has what a proof about the next contract needs too: `kit/` and Blanc's lemmas for single instructions. So a proof for a further contract adds one library of a few hundred kilobytes and one small table. The certificate of a contract costs the kernel 140 to 240 steps for each byte.

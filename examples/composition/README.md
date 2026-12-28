@@ -74,7 +74,7 @@ This directory has all rules, contracts and theorems in one [ethotype.toml](etho
 
 ## Measured sizes
 
-The three property expressions and their DAG roots take 6,547 bytes, and their [model without parts](../../docs/format.md#models) another 48. The proxy certificate is 727 bytes compressed, the link theorem 2,614 bytes, and the implementation certificates 1,676 bytes for A and 1,454 bytes for B. Verifying A therefore uses 5,017 bytes of proof data.
+The three property expressions and their DAG roots take 6,547 bytes, and their [model without parts](https://github.com/ethotype/format/blob/main/Ethotype/Model.lean) another 48. The proxy certificate is 727 bytes compressed, the link theorem 2,614 bytes, and the implementation certificates 1,676 bytes for A and 1,454 bytes for B. Verifying A therefore uses 5,017 bytes of proof data.
 
 In one private run the wallet had already fetched the properties, proxy proof and link theorem when it checked for the missing implementation proof. After A was published, all 100 proxies passed in a single batch with 1,901 additional Bitswap bytes. That measurement excludes the earlier downloads, chain reads, protocol overhead and the local installation.
 

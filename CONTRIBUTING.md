@@ -11,4 +11,4 @@ tools/npm pack           # the npm packages, into dist/npm
 tools/npm trial          # install them from there into an empty home and check a contract
 ```
 
-`src` holds the program. `lean` holds the checker, which the program contains. It holds no model: models are published blocks like rules and proofs. [`docs/format.md`](docs/format.md) describes every format, and `lean/PccLimits.lean` has every limit.
+`src` holds the program. `lean` holds the checker, which the program contains. It holds no model: models are published blocks like rules and proofs. The formats are [defined in Lean](docs/format.md) in a repository of their own, and `lean/EthotypeLimits.lean` has every limit. To change a format, change it there first. `tests/lean/test-definition FOLDER` asks your checkout of it, and `tests/format` names the commit that counts.

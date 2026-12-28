@@ -1,4 +1,4 @@
-"""The published formats of Ethotype, written a second time from docs/format.md.
+"""The published formats of Ethotype, written a second time, beside the program and the definition in Lean.
 
 The tests compare the program with this module. It must never import or start the program.
 
