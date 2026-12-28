@@ -20,7 +20,7 @@ import threading
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
-from formats import DAG, RAW, Link, cid, document_block, undag  # noqa: E402
+from formats import DAG, RAW, Link, cid, document_block, page_block, undag  # noqa: E402
 from projects import Project  # noqa: E402
 from services import Handler, ethereum, named  # noqa: E402
 
@@ -218,6 +218,17 @@ def main():
             said = wallet("node-own", ETHOTYPE_INDEXES=address, **node).run(*check)
             assert said.stdout.startswith("PASS ") and f"proof={proof} " in said.stdout, said
             loaded()
+
+            # A long list has its older proofs in a page, which only the indexer has.
+            alone = service.document
+            page = page_block(undag(alone)["proofs"])
+            service.blocks[cid(page, DAG)] = page
+            service.document = document_block(older=[Link(cid(page, DAG))])
+            for name, more in {"paged": {}, "node-paged": {"ETHOTYPE_INDEXES": address, **node}}.items():
+                said = wallet(name, **more).run(*check)
+                assert said.stdout.startswith("PASS ") and f"proof={proof} " in said.stdout, said
+                assert f"GET /ipfs/{cid(page, DAG)}?format=raw" in service.asked(), name
+            service.document = alone
 
             # A good proof in this folder is enough.
             said = author.run("check", "short", "token.hex")

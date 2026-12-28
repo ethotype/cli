@@ -238,15 +238,19 @@ fn read(source: &str) -> Result<Listing> {
         return indexer(source).map_err(|err| ours(invalid!("{source} has no answer. {}", err.text)));
     }
     let source = &if root::is_key(source) { source.into() } else { domains::resolve(source, false)?.0 };
-    let codec = if valid(source, Codec::Raw) { Codec::Raw } else { Codec::Dag };
-    let raw = if use_kubo() {
+    let listed = gateway::is_listed(source);
+    let raw = if use_kubo() && !listed {
         let folder = |codec, limit| gateway::given(source, codec, limit);
         get_with(source, limits::BLOCK, &folder, None, &|args, data, _| kubo(args, data, 15)).map_err(ours)?
     } else {
-        gateway::read(source, codec, limits::BLOCK)?
+        get(source, limits::BLOCK)?
     };
-    if codec == Codec::Raw {
+    if valid(source, Codec::Raw) {
         return Listing::raw(&raw);
+    }
+    // A page of an indexer.
+    if listed && let Ok(page) = document::Page::decode(&raw) {
+        gateway::lists(blocks(&page.proofs));
     }
     if document::is_one(&raw) {
         return opened(&raw).map(Listing::from);
@@ -268,10 +272,14 @@ fn indexer(address: &str) -> Result<Listing> {
     let host = address.trim_start_matches("https://");
     let folder = cache::directory("indexers");
     let document = indexer_with(folder.as_deref(), &format!("{host}.document"), &ask)?;
-    // What it lists, it also has. So a proof is there before any gateway has found it.
-    let listed = document.proofs.iter().flat_map(|proof| [Some(&proof.proof), proof.library.as_ref()]);
-    gateway::also(host, listed.flatten().cloned());
+    gateway::also(host);
+    gateway::lists(blocks(&document.proofs).chain(document.older.clone()));
     Ok(document.into())
+}
+
+/// What an indexer lists, it also has. So a proof is there before any gateway has found it.
+fn blocks(proofs: &[document::Proof]) -> impl Iterator<Item = String> + '_ {
+    proofs.iter().flat_map(|proof| [Some(&proof.proof), proof.library.as_ref()]).flatten().cloned()
 }
 
 /// Asks for the document of an indexer. It gets the CID of the one that is here, and None means that this is the last one.

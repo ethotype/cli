@@ -367,10 +367,21 @@ impl Published {
     }
 }
 
+/// What a domain or the document behind a CID says, as this command has read it.
+#[derive(Clone)]
+struct Heard {
+    source: Source,
+    at: u64,
+    said: Published,
+    /// Anybody can forge an answer without a signature. It takes no notice away, so it only adds what `ethotype show` and
+    /// `ethotype list` print. No check reads one.
+    proved: bool,
+}
+
 thread_local! {
     /// The documents that this command has read itself, with the time at which their domain named them. What they say
     /// counts at once, and nobody has to be asked for it. A command runs in one thread.
-    static HEARD: RefCell<Vec<(Source, u64, Published)>> = const { RefCell::new(vec![]) };
+    static HEARD: RefCell<Vec<Heard>> = const { RefCell::new(vec![]) };
 }
 
 /// Begin a command. It has read nothing.
@@ -378,18 +389,22 @@ pub fn begin() {
     HEARD.with_borrow_mut(Vec::clear);
 }
 
-/// Note what this command has read from a domain or behind a CID.
-pub fn heard(source: &str, at: u64, Document { replaced, places, indexers, .. }: &Document) {
+/// Note what this command has read from a domain or behind a CID, and keep it for the next one.
+pub fn heard(source: &str, at: u64, Document { replaced, places, indexers, .. }: &Document, proved: bool) {
     let (replaced, places, indexers) = (replaced.clone(), places.clone(), indexers.clone());
     let said = Published::Document(Box::new(Document { replaced, places, indexers, ..Document::default() }));
-    HEARD.with_borrow_mut(|heard| heard.push((Source::new(source), at, said)));
+    let source = Source::new(source);
+    if proved {
+        take(&source, &Kept::default(), Answer { at, said: Ok(said.clone()) }, at, false);
+    }
+    HEARD.with_borrow_mut(|heard| heard.push(Heard { source, at, said, proved }));
 }
 
 /// What the publisher of a list of rules says there about each of them that is wrong or outdated, by the CID of the rule.
 pub fn remarks(source: &str) -> BTreeMap<String, String> {
     let source = Source::new(source);
-    let known = |heard: &Vec<(Source, u64, Published)>| {
-        heard.iter().rev().find(|(known, ..)| *known == source).map(|(.., published)| Rc::new(published.said()))
+    let known = |heard: &Vec<Heard>| {
+        heard.iter().rev().find(|heard| heard.source == source).map(|heard| Rc::new(heard.said.said()))
     };
     let Some(said) = HEARD.with_borrow(known) else { return BTreeMap::new() };
     let voices = [Voice { source: source.to_string(), author: true, home: source.is_default(), said: said.clone() }];
@@ -916,7 +931,8 @@ impl<'a> Watch<'a> {
         let places = if sys::present(&path) { catalog::places(&path)? } else { vec![] };
         let own = Rc::new(Said { places: vec![places], ..Said::default() });
         let now = world.now();
-        let heard = HEARD.with_borrow(|heard| heard.iter().map(|(source, ..)| source.clone()).collect::<Vec<_>>());
+        let known = |heard: &Heard| heard.proved.then(|| heard.source.clone());
+        let heard = HEARD.with_borrow(|heard| heard.iter().filter_map(known).collect::<Vec<_>>());
         let (mut asked, mut got, mut others) = (vec![], vec![], 0);
         // Nobody has to ask for what this command has read already.
         for source in sources(chosen.clone(), from).into_iter().filter(|source| !heard.contains(source)) {
@@ -991,11 +1007,14 @@ impl<'a> Watch<'a> {
     fn listen(&self) {
         let new = HEARD.with_borrow(|heard| heard.get(self.heard.get()..).unwrap_or_default().to_vec());
         self.heard.set(self.heard.get() + new.len());
-        for (source, at, published) in new {
+        // Whom the user leaves out says nothing here, not even which services there are.
+        let counts =
+            |heard: &Heard| heard.proved && self.chosen.as_ref().is_none_or(|chosen| chosen.contains(&heard.source));
+        for Heard { source, at, said, .. } in new.into_iter().filter(counts) {
             for waiting in [&self.asked, &self.late] {
                 waiting.borrow_mut().retain(|asked| asked.source != source);
             }
-            let answer = Answer { at, said: Ok(published) };
+            let answer = Answer { at, said: Ok(said) };
             self.replace(take(&source, &Kept::default(), answer, self.world.now(), false));
         }
     }
@@ -1113,7 +1132,18 @@ impl Scope<'_> {
     /// Everything that the sources say about this rule, its model and the programs that check, one line each, as
     /// `ethotype show` prints it.
     pub fn lines(&self, prop: &str, rule: &Rule) -> Result<Vec<String>> {
-        let (voices, _) = self.heard();
+        let (mut voices, _) = self.heard();
+        // Without a signature, what the document of the rule says is only more to read.
+        let named = |heard: &&Heard| !heard.proved && self.from.iter().any(|name| Source::new(name) == heard.source);
+        let voice = |Heard { source, said, .. }: &Heard| Voice {
+            source: source.to_string(),
+            author: true,
+            home: source.is_default(),
+            said: Rc::new(said.said()),
+        };
+        if !self.is_nobody_asked() {
+            voices.extend(HEARD.with_borrow(|heard| heard.iter().filter(named).map(voice).collect::<Vec<_>>()));
+        }
         let model = identity::model_cid(rule.model());
         let used = [Used::Rule(prop), Used::Model(&model)];
         let mut told: Vec<Told> = used.into_iter().flat_map(|used| replacements(&voices, used)).collect();
@@ -3436,7 +3466,19 @@ mod tests {
                 let (_, out, err) = run(&world, &[command, DOMAIN]);
                 assert!(out == format!("{rule}  {prop}\n") && err.contains(&line), "{out}{err}");
             }
-            // It takes the place of the copy, so a command that reads no document knows it too.
+            // Whoever saves the rule hears it too, and whoever asks for news about a saved one.
+            for command in [&["add", &rule][..], &["fetch", &rule, "--out", "copy"], &["fetch", "--predicate", &rule]] {
+                assert!(run(&world, command).2.contains(&line), "{command:?}");
+            }
+            let (exit, out, err) = run(&world, &["outdated"]);
+            assert!(exit == 0 && err.matches(&line.replace("/rule:", "/mine:")).count() == 1, "{out}{err}");
+            // It takes the place of the copy, so a command that reads no document knows it too. Any command that reads the
+            // document does that.
+            publish(&mut world, &[], &[]);
+            run(&world, &["show", &rule]);
+            answers(&world, "mine", true);
+            publish(&mut world, &[wrong_row(&prop)], &[]);
+            run(&world, &["list", DOMAIN]);
             asked(&world);
             answers(&world, "mine", false);
             assert_eq!(asked(&world), (0, 0));
@@ -3458,6 +3500,15 @@ mod tests {
             assert!(run(&world, &["show", &rule]).1.contains(&wrong));
             assert_eq!(run(&world, &["check", &rule, &code]).1, "UNKNOWN Unsigned\n");
             answers(&world, "mine", false);
+            // But what it says against a rule is worth reading, and no check uses it.
+            world.unsigned.clear();
+            publish(&mut world, &[], &[]);
+            answers(&world, &rule, true);
+            publish(&mut world, &[wrong_row(&prop)], &[]);
+            world.unsigned.push(DOMAIN.into());
+            assert!(run(&world, &["list", DOMAIN]).2.contains(&line));
+            assert!(run(&world, &["show", &rule]).1.contains(&wrong));
+            answers(&world, "mine", true);
             // Whoever leaves the publisher out has said so.
             world.unsigned.clear();
             publish(&mut world, &[wrong_row(&prop)], &[]);

@@ -165,13 +165,17 @@ pub fn bring(blocks: &[Vec<u8>]) {
     }
 }
 
-/// Ask this host for a block too, after the gateways. It has these blocks and what they link.
-pub fn also(host: &str, listed: impl Iterator<Item = String>) {
+/// Ask this host too, after the gateways, for a block that such a host lists.
+pub fn also(host: &str) {
     let mut also = locked(&ALSO);
     if !also.iter().any(|known| known == host) {
         also.push(host.into());
     }
-    locked(&LISTED).extend(listed);
+}
+
+/// One of these hosts has these blocks and what they link.
+pub fn lists(blocks: impl Iterator<Item = String>) {
+    locked(&LISTED).extend(blocks);
 }
 
 pub fn is_listed(key: &str) -> bool {

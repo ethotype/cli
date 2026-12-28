@@ -166,10 +166,7 @@ pub fn load(world: &dyn World, source: &str, browse: bool) -> Result<Found> {
     let publisher = Publisher::decode(&key, &raw)?;
     if let Publisher::Document(document) = &publisher {
         gateway::bring(&document.blocks);
-        // Whoever forges an answer must not take a notice away.
-        if proved {
-            notices::heard(source, at, document);
-        }
+        notices::heard(source, at, document, proved);
     }
     Ok(Found { key, raw, publisher })
 }

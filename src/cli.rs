@@ -162,6 +162,8 @@ impl<'a> Question<'a> {
         tried: &mut Tried,
         visit: &mut dyn FnMut(Vec<Evidence>) -> Result<bool>,
     ) -> Result<Option<String>> {
+        // Another rule of this command can have needed them. Here all others come first again.
+        library::ask_too(vec![]);
         if self.given.proof.is_none() {
             for (path, proof) in self.world.saved(self.given.reference.unwrap_or(self.prop), &codes[0]) {
                 let name = display::filename(&path);
@@ -577,6 +579,13 @@ fn local_terms(world: &dyn World, build: bool) -> Result<Option<Terms>> {
     if world.authored()? { world.terms(build).map(Some) } else { Ok(None) }
 }
 
+/// Say what the publisher of a rule says against it, as far as this command has read that. Nothing is refused for it.
+fn remark(world: &dyn World, source: Option<&str>, label: &str, key: &str) {
+    if let Some((source, text)) = source.and_then(|source| Some((source, notices::remarks(source).remove(key)?))) {
+        world.progress(&format!("Notice about {source}/{label}: {text}"));
+    }
+}
+
 /// Print the names of these rules, and what their publisher says against one of them.
 fn print_rules(world: &dyn World, rules: &Catalog, source: Option<&str>) -> Result {
     let remarks = source.map(notices::remarks).unwrap_or_default();
@@ -663,8 +672,9 @@ fn choice(world: &dyn World, reference: &str) -> Result<Choice> {
         return Ok(Choice::Own(reference.into()));
     }
     let (key, local) = resolve(world, reference, false)?;
-    let rule = read_rule(world, &key, local)?;
     let name = reference.split_once('/').map_or(reference, |(_, name)| name);
+    remark(world, origin(reference), name, &key);
+    let rule = read_rule(world, &key, local)?;
     let label = if local_name(name) { name.into() } else { format!("rule-{}", &key[key.len() - 8..]) };
     let source = origin(reference).map(String::from);
     Ok(Choice::Published { names: names(world, &key), rule, label, source })
@@ -1146,6 +1156,7 @@ fn fetch(world: &dyn World, args: &Args) -> Result {
     need!(!args.has("--out"), "--out names a property directory. Redirect block output with > FILE");
     let block = valid(reference, Codec::Raw);
     let (key, local) = if block { (reference.into(), None) } else { resolve(world, reference, true)? };
+    remark(world, origin(reference), reference.rsplit('/').next().unwrap_or_default(), &key);
     let get = |key: &str, limit: usize| world.get(key, limit);
     let (data, file) = if args.has("--predicate") {
         (read_rule(world, &key, local)?.to_vec(), "predicate.expr")
@@ -1172,6 +1183,7 @@ fn fetch_copy(world: &dyn World, args: &Args, reference: &str) -> Result {
     validate_name(name)?;
     need!(!sys::present(&out), "Refusing to overwrite {}. Choose a new directory with --out DIR", out.display());
     let (key, local) = resolve(world, reference, false)?;
+    remark(world, origin(reference), short, &key);
     let rule = read_rule(world, &key, local)?;
     let overview = display::overview(&rule, name, library::about(&key).as_ref())?;
     let text = format!("{overview}\n\n{}", render(world, &key, &rule, None)?);
@@ -1203,6 +1215,7 @@ fn track(world: &dyn World, reference: &str, update: bool, expected: Option<&str
         need!(!taken, "{label} already exists in ethotype.toml. Try ethotype outdated");
     }
     let (key, names) = catalog::find(world, reference, false)?;
+    remark(world, Some(source), label, &key);
     need!(expected.is_none_or(|expected| key == expected), "The published property differs from the reviewed CID");
     let rule = read_rule(world, &key, None)?;
     world.progress("Checking the property in Lean before saving…");
@@ -1223,6 +1236,7 @@ fn outdated(world: &dyn World) -> Result {
             snapshots.insert(domain, catalog::load(world, Some(domain), false)?.entries);
         }
         let (old, new) = (&entries[label], snapshots[domain].get(label));
+        remark(world, Some(domain), label, old);
         if new != Some(old) {
             world.print(&format!("{domain}/{label} {old} -> {}", new.map_or("removed", String::as_str)))?;
             if let Some(new) = new {
@@ -1407,7 +1421,6 @@ pub fn run(args: &[String]) -> i32 {
 
 pub(crate) fn run_in(world: &dyn World, args: &[String]) -> i32 {
     notices::begin();
-    library::ask_too(vec![]);
     let result = commands::parse(args).and_then(|args| args.map_or(Ok(0), |args| main(world, &args)));
     let err = match result {
         Ok(status) => return status,
@@ -1904,6 +1917,27 @@ mod tests {
             );
         }
         (world.chosen, world.notices) = (None, None);
+        // Also if the command has read ethotype.eth for the rule.
+        let rules =
+            Document { rules: rows(&[("rule", term())]), indexers: vec![INDEXER.into()], ..Document::default() };
+        world.domains.insert("ethotype.eth".into(), world.block(&rules.raw().unwrap(), Codec::Dag));
+        world.notices = Some("none".into());
+        let (status, _, err) = run(&world, &["check", "ethotype.eth/rule", &code]);
+        assert!(status == 2 && !err.contains("Asking"), "{err}");
+        world.notices = None;
+        // A rule without a proof does not change who is asked first for the next one.
+        library::start(None);
+        let (second, index) = (world.publish(&other()), cid(b"of the publisher", Codec::Dag));
+        let rules = catalog(&[("a", &cid(b"none", Codec::Dag)), ("b", &second)]);
+        world.domains.insert(DOMAIN.into(), world.root(&rules, std::slice::from_ref(&index)));
+        let first = world.list(&index, &second, b"\0", &made(&second, b"\0", "of the publisher"));
+        world.list(INDEXER, &second, b"\0", &made(&second, b"\0", "of the indexer"));
+        world.rules.insert(cid(b"none", Codec::Dag), Rule::plain(TERM.replace("True", "Nat")));
+        world.verified.take();
+        world.verdicts.borrow_mut().push_back(Pass);
+        let (_, out, err) = run(&world, &["check", DOMAIN, &code]);
+        assert!(out.contains(&format!("b PASS source=runtime proof={first} ")), "{out}{err}");
+        assert_eq!((world.verified.take().len(), err.matches("Asking").count()), (1, 1), "{err}");
         // One that does not answer is no answer.
         library::start(None);
         world.broken.push(INDEXER.into());

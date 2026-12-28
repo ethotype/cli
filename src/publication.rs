@@ -283,7 +283,7 @@ fn prove(new: &mut Document, part: &Part, said: &mut Vec<String>) {
     let fresh = part.proofs.iter().filter(|proof| !known.contains_key(&proof.order())).count();
     let mut count: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut seen = BTreeSet::new();
-    let (mut kept, mut left) = (vec![], 0);
+    let (mut kept, mut left, mut codes) = (vec![], 0, BTreeSet::new());
     for proof in part.proofs.iter().chain(&new.proofs) {
         if !seen.insert(proof.order()) {
             continue;
@@ -296,6 +296,9 @@ fn prove(new: &mut Document, part: &Part, said: &mut Vec<String>) {
         }
         // The code that is there already stays, also if this command does not send it.
         let (mut proof, before) = (proof.clone(), known.get(&proof.order()));
+        if before.is_some_and(|before| before.code.is_none()) {
+            codes.extend(proof.code.clone());
+        }
         proof.code = proof.code.or_else(|| before.and_then(|before| before.code.clone()));
         inherit(&mut proof.others, before.map(|before| &before.others));
         kept.push(proof);
@@ -305,6 +308,11 @@ fn prove(new: &mut Document, part: &Part, said: &mut Vec<String>) {
         0 => {}
         1 => said.push("1 new proof".into()),
         _ => said.push(format!("{fresh} new proofs")),
+    }
+    match codes.len() {
+        0 => {}
+        1 => said.push("the code of 1 contract is there now".into()),
+        count => said.push(format!("the code of {count} contracts is there now")),
     }
     if left > 0 {
         let most = document::TRIES;
@@ -556,6 +564,12 @@ mod tests {
         let shared = Part { proofs: vec![Proof { code: code.clone(), ..proof("9") }], ..Part::default() };
         let again = add(&put(&Document::default(), &shared).document, &["9"]);
         assert_eq!((&again.document.proofs[0].code, again.said.len()), (&code, 0));
+        // But it can add that code, and the publisher reads it.
+        let later = put(&add(&Document::default(), &["9"]).document, &shared);
+        assert_eq!(
+            (&later.document, &later.said[..]),
+            (&again.document, &["the code of 1 contract is there now".into()][..])
+        );
         let full = add(&old.document, &["4", "5"]);
         assert_eq!(full.document.proofs.len(), document::TRIES);
         for name in ["4", "5"] {
