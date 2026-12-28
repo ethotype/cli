@@ -276,12 +276,12 @@ The test starts a fresh Anvil chain and three temporary Kubo nodes with separate
 
 | Deployed contract | 48 hours | 0 hours | 48-hour proof bytes, raw → compressed |
 | --- | --- | --- | ---: |
-| ImmediateExit | PASS | PASS | 25,006 → 9,353 |
-| DelayedExit | PASS | FAIL | 84,801 → 30,374 |
-| VendorVeto | FAIL | FAIL | 31,025 → 11,669 |
+| ImmediateExit | PASS | PASS | 25,011 → 9,356 |
+| DelayedExit | PASS | FAIL | 84,806 → 30,380 |
+| VendorVeto | FAIL | FAIL | 31,030 → 11,674 |
 | Simple, an unrelated contract | UNKNOWN | UNKNOWN | — |
 
-These measurements exclude discovery and network overhead. In the 48-hour run the developer fetched 26,065 bytes for the property, its model and the document. The fresh wallet received 79,348 bytes over Bitswap for all four checks, the model once.
+These measurements exclude discovery and network overhead. In the 48-hour run the developer fetched 26,084 bytes for the property, its model and the document. The fresh wallet received 79,387 bytes over Bitswap for all four checks, the model once.
 
 The test also checks that ImmediateExit returns UNKNOWN before publication. It prints addresses, runtime hashes and Bitswap payload sizes, then removes the temporary chain and nodes.
 

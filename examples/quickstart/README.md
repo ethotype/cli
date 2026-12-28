@@ -25,8 +25,8 @@ Each file is a compressed block. The example uses runtime hex from [tests/contra
 
 | File | Compressed bytes | CID |
 | --- | ---: | --- |
-| ImmediateExit.zlib, a proof | 9,353 | `bafkreid6tey7osd6r52hzvg4l7qs5bmk7pqw5yqayy5jvnryq6uan5b73u` |
-| VendorVeto.zlib, a proof | 11,669 | `bafkreidx4evvfp26fl2kq7uydefyhomlugkeuf2mzs7owboj33qi4q7qva` |
+| ImmediateExit.zlib, a proof | 9,356 | `bafkreid6tey7osd6r52hzvg4l7qs5bmk7pqw5yqayy5jvnryq6uan5b73u` |
+| VendorVeto.zlib, a proof | 11,674 | `bafkreidx4evvfp26fl2kq7uydefyhomlugkeuf2mzs7owboj33qi4q7qva` |
 | Exit.zlib, the one part of the model | 25,539 | `bafkreicnq7ymdgzweftn57xztxi57s65jjgs6zll46pw3m2u7ba4exqzea` |
 
 ## Reproduce from source
