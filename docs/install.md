@@ -20,7 +20,7 @@ To remove everything, run `npm uninstall -g ethotype` and delete `~/.local/share
 Build the program from source. You need [Rust](https://rustup.rs/) 1.98 or later and a C compiler.
 
 ```sh
-cargo install --locked --git https://github.com/winterlock-eth/ethotype
+cargo install --locked --git https://github.com/ethotype/cli
 ```
 
 This puts one file at `~/.cargo/bin/ethotype`. It needs nothing else and installs Lean at the first check, as above. To remove it, run `cargo uninstall ethotype`.

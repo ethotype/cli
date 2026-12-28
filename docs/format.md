@@ -1,19 +1,19 @@
 # The formats
 
-**The formats are defined in [github.com/ethotype/format](https://github.com/ethotype/format), as a program in Lean.** Give it any bytes, and it says whether they are a rule, a model, a library, a proof, a document or names. Give it a question with its proofs, and it says PASS, FAIL or UNKNOWN. To write a checker of your own, begin there. It has diagrams and test files for every language. To use Ethotype you need none of it. Start with [IPFS](ipfs.md) or [authoring](authoring.md) instead.
+**The formats are defined in [github.com/ethotype/protocol](https://github.com/ethotype/protocol), as a program in Lean.** Give it any bytes, and it says whether they are a rule, a model, a library, a proof, a document or names. Give it a question with its proofs, and it says PASS, FAIL or UNKNOWN. To write a checker of your own, begin there. It has diagrams and test files for every language. To use Ethotype you need none of it. Start with [IPFS](ipfs.md) or [authoring](authoring.md) instead.
 
 | What | Defined in |
 | --- | --- |
-| Blocks, CIDs and the one spelling of DAG-CBOR | [Blocks.lean](https://github.com/ethotype/format/blob/main/Ethotype/Blocks.lean) |
-| A rule, its inputs and its rows | [Rule.lean](https://github.com/ethotype/format/blob/main/Ethotype/Rule.lean), [Table.lean](https://github.com/ethotype/format/blob/main/Ethotype/Table.lean) |
-| A type that a rule brings, named by its shape | [Table.lean](https://github.com/ethotype/format/blob/main/Ethotype/Table.lean) |
-| A model or a library, how it is cut, and its text | [Model.lean](https://github.com/ethotype/format/blob/main/Ethotype/Model.lean), [Text.lean](https://github.com/ethotype/format/blob/main/Ethotype/Text.lean) |
-| A proof and its first line | [Proof.lean](https://github.com/ethotype/format/blob/main/Ethotype/Proof.lean) |
-| What a proof has to prove | [Statement.lean](https://github.com/ethotype/format/blob/main/Ethotype/Statement.lean) |
-| From a question and its proofs to an answer | [Check.lean](https://github.com/ethotype/format/blob/main/Ethotype/Check.lean) |
-| The document of a publisher, and a page of older proofs | [Document.lean](https://github.com/ethotype/format/blob/main/Ethotype/Document.lean) |
-| What a verdict is worth after a rule was replaced or a chain had a fork | [Standing.lean](https://github.com/ethotype/format/blob/main/Ethotype/Standing.lean) |
-| Names for the parts of a rule | [Labels.lean](https://github.com/ethotype/format/blob/main/Ethotype/Labels.lean) |
+| Blocks, CIDs and the one spelling of DAG-CBOR | [Blocks.lean](https://github.com/ethotype/protocol/blob/main/Ethotype/Blocks.lean) |
+| A rule, its inputs and its rows | [Rule.lean](https://github.com/ethotype/protocol/blob/main/Ethotype/Rule.lean), [Table.lean](https://github.com/ethotype/protocol/blob/main/Ethotype/Table.lean) |
+| A type that a rule brings, named by its shape | [Table.lean](https://github.com/ethotype/protocol/blob/main/Ethotype/Table.lean) |
+| A model or a library, how it is cut, and its text | [Model.lean](https://github.com/ethotype/protocol/blob/main/Ethotype/Model.lean), [Text.lean](https://github.com/ethotype/protocol/blob/main/Ethotype/Text.lean) |
+| A proof and its first line | [Proof.lean](https://github.com/ethotype/protocol/blob/main/Ethotype/Proof.lean) |
+| What a proof has to prove | [Statement.lean](https://github.com/ethotype/protocol/blob/main/Ethotype/Statement.lean) |
+| From a question and its proofs to an answer | [Check.lean](https://github.com/ethotype/protocol/blob/main/Ethotype/Check.lean) |
+| The document of a publisher, and a page of older proofs | [Document.lean](https://github.com/ethotype/protocol/blob/main/Ethotype/Document.lean) |
+| What a verdict is worth after a rule was replaced or a chain had a fork | [Standing.lean](https://github.com/ethotype/protocol/blob/main/Ethotype/Standing.lean) |
+| Names for the parts of a rule | [Labels.lean](https://github.com/ethotype/protocol/blob/main/Ethotype/Labels.lean) |
 
 The definition says what is right. This page has what a program needs beside that.
 
@@ -23,7 +23,7 @@ The order matters. The meaning of the question is fixed before anything is read 
 
 1. Compare every block with its CID, and read the blocks of links and the heads. The rule comes from the CID that the question names, and the model from the rule. Compare the head of each proof with the rule and the contract that it is needed for.
 2. Load `Init` and `Std` of the Lean of the model from the installed Lean, and the text of the model on them.
-3. Read every rule of the graph on the model alone. The kernel adds the types that a rule brings and checks the rule against its type. Compare the table with [the one table](https://github.com/ethotype/format/blob/main/Ethotype/Table.lean) of this rule. What a rule and its types use is held to the same three axioms as a proof.
+3. Read every rule of the graph on the model alone. The kernel adds the types that a rule brings and checks the rule against its type. Compare the table with [the one table](https://github.com/ethotype/protocol/blob/main/Ethotype/Table.lean) of this rule. What a rule and its types use is held to the same three axioms as a proof.
 4. Write the statement of every proof, and let the kernel check on the model, with the types of the rules, that it is a proposition for every evaluator.
 5. Only now read the libraries, from the lowest one upwards.
 6. Add the types that the rules bring where no library has them. Where a library declares one, its shape must have the same hash there, and all that the kernel derived from it, the constructors and the recursors with their rules, must be the same as on the model alone.

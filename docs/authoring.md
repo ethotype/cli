@@ -47,9 +47,9 @@ ethotype show size-limit
 ethotype id size-limit
 ```
 
-`build` compiles what `ethotype.toml` names, writes each rule as a [table of its terms](https://github.com/ethotype/format/blob/main/Ethotype/Table.lean) and lets the installed kernel check it. It prints every rule that is new or has changed as its table says it, then the CIDs and sizes, and on stdout the CID of the [document](catalogs.md) that `publish` would send. It refuses unfinished terms and further axioms. Review what the rule really says. Lean also accepts a rule that is always true. Notation can hide something too, for example an unusual meaning of `<`. `show` then prints the rule a second time with everything spelled out.
+`build` compiles what `ethotype.toml` names, writes each rule as a [table of its terms](https://github.com/ethotype/protocol/blob/main/Ethotype/Table.lean) and lets the installed kernel check it. It prints every rule that is new or has changed as its table says it, then the CIDs and sizes, and on stdout the CID of the [document](catalogs.md) that `publish` would send. It refuses unfinished terms and further axioms. Review what the rule really says. Lean also accepts a rule that is always true. Notation can hide something too, for example an unusual meaning of `<`. `show` then prints the rule a second time with everything spelled out.
 
-Keep one file per rule. Put small helper definitions in that file. They are written out in the rule, so their names are not part of it. `build` puts the names into [a block of their own](https://github.com/ethotype/format/blob/main/Ethotype/Labels.lean), which the document names beside the rule. So `ethotype show` prints your definitions as you wrote them, for you and for everybody who reads it from your domain or document, and another name changes no CID but that of the document. Only names of ASCII letters are shown. A rule can name everything that Lean's own `Init` and `Std` declare. If one theorem imports several of your rules, and two of these files have a helper of the same name, make the helpers `private`. That changes no CID.
+Keep one file per rule. Put small helper definitions in that file. They are written out in the rule, so their names are not part of it. `build` puts the names into [a block of their own](https://github.com/ethotype/protocol/blob/main/Ethotype/Labels.lean), which the document names beside the rule. So `ethotype show` prints your definitions as you wrote them, for you and for everybody who reads it from your domain or document, and another name changes no CID but that of the document. Only names of ASCII letters are shown. A rule can name everything that Lean's own `Init` and `Std` declare. If one theorem imports several of your rules, and two of these files have a helper of the same name, make the helpers `private`. That changes no CID.
 
 A folder that you have cloned or got from somebody else is not built until you run `ethotype build` or `ethotype prove` there yourself. `show`, `check`, `id` and `publish` stop with a message until then.
 
@@ -115,7 +115,7 @@ Name the modules with lemmas for all contracts at the top of `ethotype.toml`. A 
 library = ["Lemmas", "kit"]
 ```
 
-They become a [library](https://github.com/ethotype/format/blob/main/Ethotype/Model.lean), which proofs name by its CID. With one, the theorems about each contract go into a further small library on it, so the size of a proof stays small whatever it uses. `build` prints how much of each [limit](format.md#limits) a library and a proof take. A library declares definitions and theorems, and no notation and no tactic: these are for authors only. `sorry`, `native_decide`, `partial` and `unsafe` definitions and `opaque` constants stay out too. `build` names what it had to leave out.
+They become a [library](https://github.com/ethotype/protocol/blob/main/Ethotype/Model.lean), which proofs name by its CID. With one, the theorems about each contract go into a further small library on it, so the size of a proof stays small whatever it uses. `build` prints how much of each [limit](format.md#limits) a library and a proof take. A library declares definitions and theorems, and no notation and no tactic: these are for authors only. `sorry`, `native_decide`, `partial` and `unsafe` definitions and `opaque` constants stay out too. `build` names what it had to leave out.
 
 ## Bring your own definitions
 
@@ -125,7 +125,7 @@ Some rules need more than the bytes, for example a list of all instructions, an 
 model = ["Opcodes"]
 ```
 
-Rules, libraries and proofs can then `import Opcodes`. New inductive types, structures and recursive functions are fine. Axioms, `sorry` and unsafe code are not. `build` writes what these modules define into a [model](https://github.com/ethotype/format/blob/main/Ethotype/Model.lean), and `publish` sends it with the rules that use it. It leaves out what `Init` and `Std` declare, because every wallet has them with the same Lean. Notation and tactics stay with you.
+Rules, libraries and proofs can then `import Opcodes`. New inductive types, structures and recursive functions are fine. Axioms, `sorry` and unsafe code are not. `build` writes what these modules define into a [model](https://github.com/ethotype/protocol/blob/main/Ethotype/Model.lean), and `publish` sends it with the rules that use it. It leaves out what `Init` and `Std` declare, because every wallet has them with the same Lean. Notation and tactics stay with you.
 
 A rule means what it says on the text of its model, because a wallet has nothing else. So `build` compiles each rule against that text too, and refuses one that your modules read differently, for example through a notation or an instance that the text lacks. The message shows both readings.
 
@@ -184,7 +184,7 @@ ethotype init example.org/size-limit
 ethotype prove size-limit runtime.hex
 ```
 
-`init` takes DOMAIN/NAME, CID/NAME with the CID of a document, or the CID of a rule. It fetches the rule, its model and the library that other proofs of this rule share, if the document leads to one, and names all of them in `ethotype.toml` by their CIDs. `ethotype show` prints the rule. `prove` writes a first theorem. If Lean cannot compute the answer, it says which file to edit. In your theorem, `import Ethotype.SizeLimit` gives you the rule, `import Model` its definitions and `import Library` the lemmas. If the publisher has [names](https://github.com/ethotype/format/blob/main/Ethotype/Labels.lean) for the rule, the entry in `ethotype.toml` has their CID, and a helper `small` of the author is `SizeLimit.small` in your theorem.
+`init` takes DOMAIN/NAME, CID/NAME with the CID of a document, or the CID of a rule. It fetches the rule, its model and the library that other proofs of this rule share, if the document leads to one, and names all of them in `ethotype.toml` by their CIDs. `ethotype show` prints the rule. `prove` writes a first theorem. If Lean cannot compute the answer, it says which file to edit. In your theorem, `import Ethotype.SizeLimit` gives you the rule, `import Model` its definitions and `import Library` the lemmas. If the publisher has [names](https://github.com/ethotype/protocol/blob/main/Ethotype/Labels.lean) for the rule, the entry in `ethotype.toml` has their CID, and a helper `small` of the author is `SizeLimit.small` in your theorem.
 
 A project of your own can have such a rule beside others: `ethotype prove example.org/size-limit runtime.hex` adds it. Its entry in `ethotype.toml` names the domain as its `source`, so [`outdated` and `update`](catalogs.md#inspect-and-adopt) work for it, and the [notices](notices.md#which-documents-are-read) of the domain count.
 
@@ -196,7 +196,7 @@ If the rule has a `match`, its table has that written out as the `casesOn` of th
 
 ## Rules with types of their own
 
-A rule can use a structure or an inductive type that its own file declares. Its table then [brings the type](https://github.com/ethotype/format/blob/main/Ethotype/Table.lean) under a name that is the SHA-256 of its shape.
+A rule can use a structure or an inductive type that its own file declares. Its table then [brings the type](https://github.com/ethotype/protocol/blob/main/Ethotype/Table.lean) under a name that is the SHA-256 of its shape.
 
 ```lean
 -- Three.lean
@@ -349,6 +349,6 @@ From the full checkout, run `tools/test flow/author` with the [local demo depend
 
 ## Identity
 
-The CID of a rule is the CID of a small [DAG-CBOR block](https://github.com/ethotype/format/blob/main/Ethotype/Rule.lean) that links the model and the table of the rule. The label belongs to the document. Changing the label preserves the CID of the rule and changes that of the document. Two rules that produce different expression tables have different CIDs, even if they are mathematically equivalent.
+The CID of a rule is the CID of a small [DAG-CBOR block](https://github.com/ethotype/protocol/blob/main/Ethotype/Rule.lean) that links the model and the table of the rule. The label belongs to the document. Changing the label preserves the CID of the rule and changes that of the document. Two rules that produce different expression tables have different CIDs, even if they are mathematically equivalent.
 
 For a real example, see [RightToExit.lean](../examples/wallet-rules/RightToExit.lean). The time limit is part of the predicate. The wallet applies every predicate to the deployed bytes in exactly the same way. See [the assumptions shared by all rules](assumptions.md).

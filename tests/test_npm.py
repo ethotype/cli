@@ -173,7 +173,7 @@ class Release(unittest.TestCase):
 
     def test_the_page_links_into_its_own_release(self):
         """The page of a package has no files beside it, so its links name the repository at the release."""
-        page, base = self.tool.page, "https://github.com/winterlock-eth/ethotype/blob/v9.9.9/"
+        page, base = self.tool.page, "https://github.com/ethotype/cli/blob/v9.9.9/"
         text = page((ROOT / "README.md").read_text(), "9.9.9")
         targets = re.findall(r"\]\(([^)\s]+)\)", text)
         self.assertIn(base + "docs/install.md", targets)

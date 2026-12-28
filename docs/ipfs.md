@@ -65,7 +65,7 @@ A public service has many machines. One of them names the latest block, and the 
 
 ### Two kinds of proof for a rule with inputs
 
-Such a proof brings a test of the inputs and proves a statement about all inputs. The checker writes the statement itself. The proof only [says which one it is](https://github.com/ethotype/format/blob/main/Ethotype/Statement.lean).
+Such a proof brings a test of the inputs and proves a statement about all inputs. The checker writes the statement itself. The proof only [says which one it is](https://github.com/ethotype/protocol/blob/main/Ethotype/Statement.lean).
 
 | Claim | Statement for all inputs | The test is true | The test is false |
 | --- | --- | --- | --- |
@@ -82,7 +82,7 @@ Run [the proxy example](../examples/composition/) with `./tools/examples composi
 
 A proof can use other rules as premises. It names the property of each one and the contracts that it is about. Position 0 is the target of that proof. Further positions follow its declared code inputs. The wallet looks for a proof of each premise by the property CID and the digest of the code that it has read, and goes on until no premise is left. It checks each distinct claim once per graph, even when two branches need it. Supplying `--proof` chooses the final proof only.
 
-Each compressed proof is an independent raw IPFS block. Its first line names premises as text and not as links, so a pin of the proof does not keep them. A proof of a premise needs a row of its own in a document. `publish` says which premise has none. A developer can publish a replacement implementation proof without republishing the composition theorem. [Compose proofs](authoring.md#compose-proofs) says how to write one, and [the format](https://github.com/ethotype/format/blob/main/Ethotype/Check.lean) what a wallet compares.
+Each compressed proof is an independent raw IPFS block. Its first line names premises as text and not as links, so a pin of the proof does not keep them. A proof of a premise needs a row of its own in a document. `publish` says which premise has none. A developer can publish a replacement implementation proof without republishing the composition theorem. [Compose proofs](authoring.md#compose-proofs) says how to write one, and [the format](https://github.com/ethotype/protocol/blob/main/Ethotype/Check.lean) what a wallet compares.
 
 ## Verify offline
 
@@ -113,7 +113,7 @@ ethotype check "$property" runtime.hex
 ethotype check "$property" runtime.hex --proof "$proof_cid"
 ```
 
-With a property CID these checks need only IPFS, the installed verifier and, without `--proof`, a [list of proofs](#where-a-check-looks-for-proofs) that Ethotype knows. A result marked `source=runtime` applies to the supplied bytes. The caller must establish which contract or deployment those bytes belong to. A rule still assumes that [its model](https://github.com/ethotype/format/blob/main/Ethotype/Model.lean) describes the EVM correctly.
+With a property CID these checks need only IPFS, the installed verifier and, without `--proof`, a [list of proofs](#where-a-check-looks-for-proofs) that Ethotype knows. A result marked `source=runtime` applies to the supplied bytes. The caller must establish which contract or deployment those bytes belong to. A rule still assumes that [its model](https://github.com/ethotype/protocol/blob/main/Ethotype/Model.lean) describes the EVM correctly.
 
 ## Where a check looks for proofs
 
@@ -161,7 +161,7 @@ The answer says which proofs are listed now. They come without your name. The in
 
 **For one reader.** Pass the CID of a proof, which `build` prints, to `ethotype check` with `--proof CID`.
 
-One document has room for the proofs of most publishers. When it gets larger than 256 KiB, Ethotype moves the proofs into a page of its own, which never changes again. There can be 16 of them, for about 85,000 proofs in all. For one rule and contract, a document lists at most four proofs. Every tool that reads DAG-CBOR shows a document, for example `ipfs dag get "$document"`, and [the format](https://github.com/ethotype/format/blob/main/Ethotype/Document.lean) describes it.
+One document has room for the proofs of most publishers. When it gets larger than 256 KiB, Ethotype moves the proofs into a page of its own, which never changes again. There can be 16 of them, for about 85,000 proofs in all. For one rule and contract, a document lists at most four proofs. Every tool that reads DAG-CBOR shows a document, for example `ipfs dag get "$document"`, and [the format](https://github.com/ethotype/protocol/blob/main/Ethotype/Document.lean) describes it.
 
 ### Mirror a release
 
@@ -197,7 +197,7 @@ ethotype fetch --definitions "$property" > model.ndjson
 ethotype fetch --raw "$property" > property.cbor
 ```
 
-Each property links a Lean expression and one [model](https://github.com/ethotype/format/blob/main/Ethotype/Model.lean), the definitions that the expression uses. A wallet downloads a model that it doesn't have. No model comes with the program. For the exit example the model is [Exit.lean](../examples/wallet-rules/Exit.lean). The 48-hour deadline lives in [the expression](../examples/wallet-rules/RightToExit.lean). `show` renders it in Lean. `fetch --definitions` checks all blocks and emits the exported text of the definitions (158,588 bytes).
+Each property links a Lean expression and one [model](https://github.com/ethotype/protocol/blob/main/Ethotype/Model.lean), the definitions that the expression uses. A wallet downloads a model that it doesn't have. No model comes with the program. For the exit example the model is [Exit.lean](../examples/wallet-rules/Exit.lean). The 48-hour deadline lives in [the expression](../examples/wallet-rules/RightToExit.lean). `show` renders it in Lean. `fetch --definitions` checks all blocks and emits the exported text of the definitions (158,588 bytes).
 
 ```mermaid
 flowchart TD
@@ -212,11 +212,11 @@ The root and the index of the model use DAG-CBOR. Each predicate is a raw expres
 
 A rule like `code.size < 512` needs no definitions of its own. Its model has no parts and is what the modules `Init` and `Std` of Lean declare. Its graph consists of a 99-byte root, a 179-byte predicate and the 53-byte index of the model that all such rules share.
 
-A model of the whole EVM is large. It is one text in up to sixteen parts, cut [in one way only](https://github.com/ethotype/format/blob/main/Ethotype/Model.lean). A model can use what `Init` and `Std` declare and repeats nothing of it. Its index names the version of Lean that it means. A wallet with another Lean answers UNKNOWN and says which one the model needs. [This version of Ethotype has Lean 4.37.1](assumptions.md#versions-of-lean).
+A model of the whole EVM is large. It is one text in up to sixteen parts, cut [in one way only](https://github.com/ethotype/protocol/blob/main/Ethotype/Model.lean). A model can use what `Init` and `Std` declare and repeats nothing of it. Its index names the version of Lean that it means. A wallet with another Lean answers UNKNOWN and says which one the model needs. [This version of Ethotype has Lean 4.37.1](assumptions.md#versions-of-lean).
 
 ### Libraries of theorems
 
-A proof about a real contract in a model of the whole EVM needs many theorems that no rule mentions. A proof table is too small for them, and the model is not their place: the model says what a rule means, so every line of it wants a reader. A [library](https://github.com/ethotype/format/blob/main/Ethotype/Model.lean) holds them. It is more text of the same kind, with theorems and the definitions that only proofs use, and a proof names it by its CID. It rests on the model or on another library. A proof can need up to four libraries, one on the other.
+A proof about a real contract in a model of the whole EVM needs many theorems that no rule mentions. A proof table is too small for them, and the model is not their place: the model says what a rule means, so every line of it wants a reader. A [library](https://github.com/ethotype/protocol/blob/main/Ethotype/Model.lean) holds them. It is more text of the same kind, with theorems and the definitions that only proofs use, and a proof names it by its CID. It rests on the model or on another library. A proof can need up to four libraries, one on the other.
 
 The wallet fetches the libraries like the blocks of a model, from [a folder that it is given](#blocks-from-a-folder), its folder of downloaded blocks, the gateways or Kubo. A [saved copy](saving.md) of a rule does not hold them.
 
@@ -226,9 +226,9 @@ The proofs of one graph can name different libraries, as long as all of them res
 
 ### Rules that bring types
 
-A table writes out every definition that a rule uses and its model lacks. A structure or an inductive type has no body that could be written out. So a rule that uses such a type of its own [brings it](https://github.com/ethotype/format/blob/main/Ethotype/Table.lean): a row of its table declares the type. The type is named by the SHA-256 of its shape, which covers what the type means and no name that its author chose. The CID of the rule is the same whatever the author called the type, its constructors and its fields.
+A table writes out every definition that a rule uses and its model lacks. A structure or an inductive type has no body that could be written out. So a rule that uses such a type of its own [brings it](https://github.com/ethotype/protocol/blob/main/Ethotype/Table.lean): a row of its table declares the type. The type is named by the SHA-256 of its shape, which covers what the type means and no name that its author chose. The CID of the rule is the same whatever the author called the type, its constructors and its fields.
 
-What the author called them is not in the rule. A document can lead to [a block of names](https://github.com/ethotype/format/blob/main/Ethotype/Labels.lean) beside it, and `ethotype build` writes one. With it, `ethotype show` prints the definitions, types and variables under the names of the author. Without it, the types have short names, like `T1`, and `show` says which shape each one stands for.
+What the author called them is not in the rule. A document can lead to [a block of names](https://github.com/ethotype/protocol/blob/main/Ethotype/Labels.lean) beside it, and `ethotype build` writes one. With it, `ethotype show` prints the definitions, types and variables under the names of the author. Without it, the types have short names, like `T1`, and `show` says which shape each one stands for.
 
 A library can declare the same types, so that its theorems can speak about them, see [authoring](authoring.md#rules-with-types-of-their-own).
 

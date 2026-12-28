@@ -3,5 +3,5 @@ name = "definition"
 
 [[require]]
 name = "ethotype"
-git = "https://github.com/ethotype/format.git"
+git = "https://github.com/ethotype/protocol.git"
 rev = "b089938fbecb7775512e0647a0b9ffb06fca6792"

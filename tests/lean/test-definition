@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -IB
-"""The definition of the formats, in github.com/ethotype/format, agrees with what our tests expect of the program.
+"""The definition of the formats, in github.com/ethotype/protocol, agrees with what our tests expect of the program.
 
   tests/lean/test-definition            the definition at the commit that tests/format names
   tests/lean/test-definition FOLDER     a checkout of it, to try a change

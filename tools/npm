@@ -47,8 +47,8 @@ KEYWORDS = ["ethereum", "evm", "smart-contracts", "solidity", "bytecode", "forma
             "lean4", "security", "wallet", "cli"]
 COMMON = {
     "license": "AGPL-3.0-or-later",
-    "repository": {"type": "git", "url": "git+https://github.com/winterlock-eth/ethotype.git"},
-    "homepage": "https://github.com/winterlock-eth/ethotype#readme",
+    "repository": {"type": "git", "url": "git+https://github.com/ethotype/cli.git"},
+    "homepage": "https://github.com/ethotype/cli#readme",
 }
 
 

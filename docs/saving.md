@@ -43,7 +43,7 @@ Use the short name here. The full name `wallet.winterlock.app/sole-exit-permissi
 | `statement.txt` | Readable rendering saved at download time. Use `ethotype show` to regenerate the expression from the checked data. |
 | `property.cbor` | The exact property block linking the predicate to its model. |
 | `predicate.expr` | The portable Lean expression table, including input declarations. |
-| `model.cbor`, `part-00.zlib`, … | The [model](https://github.com/ethotype/format/blob/main/Ethotype/Model.lean) as published: the list of its parts, and the parts if it has any. |
+| `model.cbor`, `part-00.zlib`, … | The [model](https://github.com/ethotype/protocol/blob/main/Ethotype/Model.lean) as published: the list of its parts, and the parts if it has any. |
 | `definitions.ndjson` | The model's declarations in decompressed form. It is empty for a model without parts. |
 
 Ethotype checks that the expression and model produce the recorded CID, compares the descriptor byte for byte and validates the export. It never runs code from the saved directory or trusts the text preview as evidence.
