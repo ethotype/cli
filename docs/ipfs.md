@@ -203,14 +203,14 @@ Each property links a Lean expression and one [model](format.md#models), the def
 flowchart TD
     A["Right to exit · 99 B"] --> P["Predicate · 193 B"]
     B["No outsider writes · 99 B"] --> Q["Predicate · 299 B"]
-    A --> C["Model · 89 B"]
+    A --> C["Model · 94 B"]
     B --> C
     C --> D["Its one part · 25,539 B"]
 ```
 
-The root and the index of the model use DAG-CBOR. Each predicate is a raw expression table. The part is a zlib stream. The entire right-to-exit graph occupies 25,920 bytes. Adding the second property costs 398 bytes. Pin each root recursively to retain all its dependencies.
+The root and the index of the model use DAG-CBOR. Each predicate is a raw expression table. The part is a zlib stream. The entire right-to-exit graph occupies 25,925 bytes. Adding the second property costs 398 bytes. Pin each root recursively to retain all its dependencies.
 
-A rule like `code.size < 512` needs no definitions of its own. Its model has no parts and is what the modules `Init` and `Std` of Lean declare. Its graph consists of a 99-byte root, a 179-byte predicate and the 48-byte index of the model that all such rules share.
+A rule like `code.size < 512` needs no definitions of its own. Its model has no parts and is what the modules `Init` and `Std` of Lean declare. Its graph consists of a 99-byte root, a 179-byte predicate and the 53-byte index of the model that all such rules share.
 
 A model of the whole EVM is large. It is one text in up to sixteen parts, cut [in one way only](format.md#the-parts). A model can use what `Init` and `Std` declare and repeats nothing of it. Its index names the version of Lean that it means. A wallet with another Lean answers UNKNOWN and says which one the model needs. [This version of Ethotype has Lean 4.37.1](assumptions.md#versions-of-lean).
 
