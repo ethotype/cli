@@ -164,9 +164,12 @@ pub fn load(world: &dyn World, source: &str, browse: bool) -> Result<Found> {
     let at = world.now();
     let raw = world.get(&key, if valid(&key, Codec::Dag) { limits::BLOCK } else { catalog::LIMIT })?;
     let publisher = Publisher::decode(&key, &raw)?;
-    if let Publisher::Document(document) = &publisher {
-        gateway::bring(&document.blocks);
-        notices::heard(source, at, world.now(), document, proved);
+    match &publisher {
+        Publisher::Document(document) => {
+            gateway::bring(&document.blocks);
+            notices::heard(source, at, world.now(), document, proved);
+        }
+        Publisher::Root(_) => notices::heard_root(source, at, proved),
     }
     Ok(Found { key, raw, publisher })
 }

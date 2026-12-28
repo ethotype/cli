@@ -372,7 +372,8 @@ impl Published {
 struct Heard {
     source: Source,
     at: u64,
-    said: Published,
+    /// None for a root of version 0.3. It has its notices elsewhere, and this command has not read them.
+    said: Option<Published>,
     /// Anybody can forge an answer without a signature. It takes no notice away, so it only adds what `ethotype show` and
     /// `ethotype list` print. No check reads one.
     proved: bool,
@@ -398,7 +399,12 @@ pub fn heard(source: &str, at: u64, now: u64, Document { replaced, places, index
     if proved {
         take(&source, &Kept::default(), Answer { at, said: Ok(said.clone()) }, now, false);
     }
-    HEARD.with_borrow_mut(|heard| heard.push(Heard { source, at, said, proved }));
+    HEARD.with_borrow_mut(|heard| heard.push(Heard { source, at, said: Some(said), proved }));
+}
+
+/// Note that this command has read a root of version 0.3 there.
+pub fn heard_root(source: &str, at: u64, proved: bool) {
+    HEARD.with_borrow_mut(|heard| heard.push(Heard { source: Source::new(source), at, said: None, proved }));
 }
 
 /// What the publisher of a list of rules says there about each of them that is wrong or outdated, by the CID of the rule.
@@ -407,9 +413,8 @@ pub fn remarks(source: &str) -> BTreeMap<String, String> {
     let known = |heard: &Vec<Heard>| heard.iter().rev().find(|heard| heard.source == source).cloned();
     let heard = HEARD.with_borrow(known);
     let proved = heard.as_ref().is_some_and(|heard| heard.proved);
-    let mut published: Vec<_> = heard.into_iter().map(|heard| heard.said).collect();
-    // An answer without a signature takes away nothing that an earlier one with a signature has said. A root of version
-    // 0.3 has its notices elsewhere, and this command has not read them.
+    let mut published: Vec<_> = heard.into_iter().filter_map(|heard| heard.said).collect();
+    // An answer without a signature takes away nothing that an earlier one with a signature has said.
     if let Source::Domain(domain) = &source
         && !proved
     {
@@ -949,7 +954,7 @@ impl<'a> Watch<'a> {
         let places = if sys::present(&path) { catalog::places(&path)? } else { vec![] };
         let own = Rc::new(Said { places: vec![places], ..Said::default() });
         let now = world.now();
-        let known = |heard: &Heard| heard.proved.then(|| heard.source.clone());
+        let known = |heard: &Heard| (heard.proved && heard.said.is_some()).then(|| heard.source.clone());
         let heard = HEARD.with_borrow(|heard| heard.iter().filter_map(known).collect::<Vec<_>>());
         let (mut asked, mut got, mut others) = (vec![], vec![], 0);
         // Nobody has to ask for what this command has read already.
@@ -1029,6 +1034,7 @@ impl<'a> Watch<'a> {
         let counts =
             |heard: &Heard| heard.proved && self.chosen.as_ref().is_none_or(|chosen| chosen.contains(&heard.source));
         for Heard { source, at, said, .. } in new.into_iter().filter(counts) {
+            let Some(said) = said else { continue };
             for waiting in [&self.asked, &self.late] {
                 waiting.borrow_mut().retain(|asked| asked.source != source);
             }
@@ -1176,13 +1182,11 @@ impl Scope<'_> {
             let author = self.from.iter().any(|name| Source::new(name) == heard.source);
             !heard.proved && author && counted.contains(&heard.source)
         };
-        let voice = |Heard { source, said, .. }: &Heard| Voice {
-            source: source.to_string(),
-            author: true,
-            home: source.is_default(),
-            said: Rc::new(said.said()),
+        let voice = |Heard { source, said, .. }: &Heard| {
+            let said = Rc::new(said.as_ref()?.said());
+            Some(Voice { source: source.to_string(), author: true, home: source.is_default(), said })
         };
-        voices.extend(HEARD.with_borrow(|heard| heard.iter().filter(named).map(voice).collect::<Vec<_>>()));
+        voices.extend(HEARD.with_borrow(|heard| heard.iter().filter(named).filter_map(voice).collect::<Vec<_>>()));
         let model = identity::model_cid(rule.model());
         let used = [Used::Rule(prop), Used::Model(&model)];
         let mut told: Vec<Told> = used.into_iter().flat_map(|used| replacements(&voices, used)).collect();
@@ -3584,6 +3588,10 @@ mod tests {
             for command in [&["list", DOMAIN][..], &["fetch", "--predicate", &rule]] {
                 assert!(run(&world, command).2.contains(&line), "{command:?}");
             }
+            // With a signature, the publisher has gone back to it, and the document no longer says anything.
+            let unsigned = std::mem::take(&mut world.unsigned);
+            assert!(!run(&world, &["list", DOMAIN]).2.contains(&line));
+            world.unsigned = unsigned;
             world.domains.insert(DOMAIN.into(), document);
             answers(&world, "mine", false);
             // But what it says against a rule is worth reading, and no check uses it.
