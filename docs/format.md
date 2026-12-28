@@ -617,7 +617,7 @@ The order matters. The meaning of the question is fixed before anything is read 
 
 Without values the answer is the claim of the last proof, `PASS` or `FAIL`.
 
-With values, a check has 1 to 100 rows of them. Each value is below 2^256. For each row the kernel is asked whether `Eq.refl.{1} Bool Bool.true` proves `Eq.{1} Bool (T x₁ … xₙ) Bool.true`, where the values are literals, and then the same for `Bool.false`. If the first question runs out of steps, the second one is not asked.
+With values, a check has 1 to 100 rows of them. Each value is below 2^256. A row with another value, or with too many or too few, has the answer UNKNOWN, and the other rows keep theirs. For each other row the kernel is asked whether `Eq.refl.{1} Bool Bool.true` proves `Eq.{1} Bool (T x₁ … xₙ) Bool.true`, where the values are literals, and then the same for `Bool.false`. If the first question runs out of steps, the second one is not asked.
 
 | The evaluator gives | `IFF` | `IF` |
 | --- | --- | --- |
