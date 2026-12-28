@@ -246,7 +246,7 @@ These CIDs come from the files here, and `tests/full-model` compares the first o
 
 | What | CID | Text | Compressed | Steps of the kernel |
 | --- | --- | --- | --- | --- |
-| Document | `bafyreibq2umwcrcedoj24r5ifwnoe2e476npx7uxtijswkasl37ol7naam` | | | |
+| Document | `bafyreig3oogn6volfjzgsda22kwxr4ctfzoij2mtmfzkbhepwmr2766wli` | | | |
 | Rule `quiet-transfer` | `bafyreig5nzbmfhvmfzd6qls2tkzptlyllmy6cylgp7uzyp6g6u5tcf6jja` | 2,459 bytes | | |
 | Rule `exact-transfer` | `bafyreihuwthmi5jmgoztjtwbbekpd4c32lwey546z2uwrudoxjbva4zu4u` | 5,488 bytes | | |
 | Rule `manager-only-entry` | `bafyreifxpuewxf3vr2rnqmbsd3znsscjsimqq62ms3by3a63gymqorseq4` | 4,076 bytes | | |
