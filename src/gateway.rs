@@ -4,13 +4,13 @@ use crate::{
     cache,
     content::{Codec, cid, valid},
     error::{Error, Result},
-    http, invalid, need, property_dag, sys,
+    http, invalid, library, need, property_dag, sys,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::Path,
-    sync::{Arc, Mutex, MutexGuard, Once, mpsc},
+    sync::{Arc, Mutex, MutexGuard, Once, OnceLock, mpsc},
     thread,
     time::Duration,
 };
@@ -252,8 +252,8 @@ pub fn read(key: &str, codec: Codec, limit: usize) -> Result<Vec<u8>> {
     let folder = sys::setting("BLOCKS");
     let lacking = || lacking(folder.as_deref().map(Path::new), key, limit);
     let ask = || {
-        // Without gateways these are services that the user has named. They hear of nothing but what they list.
-        let more = if hosts.is_empty() && !is_listed(key) { vec![] } else { locked(&ALSO).clone() };
+        // They hear of nothing but what they list.
+        let more = if is_listed(key) { locked(&ALSO).clone() } else { vec![] };
         let hosts = together(&hosts, &more);
         need!(!hosts.is_empty(), "{}", unasked(key, &lacking()));
         let wanted = key.to_string();
@@ -263,7 +263,12 @@ pub fn read(key: &str, codec: Codec, limit: usize) -> Result<Vec<u8>> {
     if sys::setting("NO_CACHE").as_deref() == Some("1") {
         return ask();
     }
-    let load = || cache::load_block(key, limit);
+    // A document that an earlier command has read is still here, and it can have this block in it.
+    static KEPT: OnceLock<BTreeMap<String, Vec<u8>>> = OnceLock::new();
+    let load = || {
+        let kept = || KEPT.get_or_init(library::blocks).get(key).filter(|block| block.len() <= limit).cloned();
+        cache::load_block(key, limit).or_else(kept)
+    };
     cached(&MEMORY, key, codec, limit, load, |data| cache::save_block(key, data), ask)
 }
 

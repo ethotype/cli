@@ -30,7 +30,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     fmt,
     fs::File,
@@ -367,6 +367,38 @@ impl Published {
     }
 }
 
+thread_local! {
+    /// The documents that this command has read itself, with the time at which their domain named them. What they say
+    /// counts at once, and nobody has to be asked for it. A command runs in one thread.
+    static HEARD: RefCell<Vec<(Source, u64, Published)>> = const { RefCell::new(vec![]) };
+}
+
+/// Begin a command. It has read nothing.
+pub fn begin() {
+    HEARD.with_borrow_mut(Vec::clear);
+}
+
+/// Note what this command has read from a domain or behind a CID.
+pub fn heard(source: &str, at: u64, Document { replaced, places, indexers, .. }: &Document) {
+    let (replaced, places, indexers) = (replaced.clone(), places.clone(), indexers.clone());
+    let said = Published::Document(Box::new(Document { replaced, places, indexers, ..Document::default() }));
+    HEARD.with_borrow_mut(|heard| heard.push((Source::new(source), at, said)));
+}
+
+/// What the publisher of a list of rules says there about each of them that is wrong or outdated, by the CID of the rule.
+pub fn remarks(source: &str) -> BTreeMap<String, String> {
+    let source = Source::new(source);
+    let known = |heard: &Vec<(Source, u64, Published)>| {
+        heard.iter().rev().find(|(known, ..)| *known == source).map(|(.., published)| Rc::new(published.said()))
+    };
+    let Some(said) = HEARD.with_borrow(known) else { return BTreeMap::new() };
+    let voices = [Voice { source: source.to_string(), author: true, home: source.is_default(), said: said.clone() }];
+    let about = |old: &String| (old.clone(), replacements(&voices, Used::Rule(old)).into_iter().map(|told| told.text));
+    let found = said.replaced.iter().map(|row| about(&row.old));
+    let found = found.map(|(old, texts)| (old, texts.collect::<Vec<_>>().join(" ")));
+    found.filter(|(_, text)| !text.is_empty()).collect()
+}
+
 /// What a source answered, and when.
 #[derive(Debug)]
 pub struct Answer {
@@ -596,6 +628,31 @@ fn settle(source: &Source, kept: &mut Kept, answer: Answer, now: u64) -> Got {
     }
 }
 
+/// Take an answer in, and keep it for the next command. `before` is what the machine kept when this command began to ask.
+/// `late`: there was no answer in the time for it.
+fn take(source: &Source, before: &Kept, answer: Answer, now: u64, late: bool) -> Got {
+    let mut kept = before.clone();
+    let _turn = match source {
+        Source::Domain(domain) => {
+            let turn = turn();
+            // Another command can have written the copy meanwhile, or somebody has removed it.
+            if let Some(copy) = load(domain, now) {
+                kept = Kept { read: copy.read.clone().or(kept.read), ..copy };
+            }
+            turn
+        }
+        Source::Cid(_) => None,
+    };
+    let got = settle(source, &mut kept, answer, now);
+    if late {
+        kept.slow = (before.slow + 1).min(LONGER);
+    }
+    if let Source::Domain(domain) = source {
+        store(domain, &kept);
+    }
+    got
+}
+
 /// A lookup that is under way.
 struct Asked {
     source: Source,
@@ -638,6 +695,20 @@ pub struct Told {
     fields: Value,
     /// Whether it speaks against this check.
     against: bool,
+}
+
+/// Every row once, with all sources that say the same.
+fn together<'a>(told: impl Iterator<Item = &'a Told>) -> Vec<(String, &'a Told)> {
+    let mut found: Vec<(Vec<&str>, &Told)> = vec![];
+    for told in told {
+        let same = |known: &&mut (Vec<&str>, &Told)| (&known.1.text, known.1.against) == (&told.text, told.against);
+        match found.iter_mut().find(same) {
+            Some((sources, _)) if sources.contains(&&*told.source) => {}
+            Some((sources, _)) => sources.push(&told.source),
+            None => found.push((vec![&told.source], told)),
+        }
+    }
+    found.into_iter().map(|(sources, told)| (sources.join(" and "), told)).collect()
 }
 
 /// Whether this version knows what a replacement says. One without a reason was a notice of version 0.3 that it cannot
@@ -798,12 +869,12 @@ impl Report {
 
     /// The lines of a result for people.
     pub fn rows(&self) -> Vec<(&str, String)> {
-        let row = |told: &Told| {
+        let row = |(sources, told): (String, &Told)| {
             let aside = if told.against { "" } else { ASIDE };
-            ("Notice", format!("{}: {}{aside}", told.source, told.text))
+            ("Notice", format!("{sources}: {}{aside}", told.text))
         };
         // The reason of a verdict that was withheld names everything that speaks against it.
-        let rows = self.notices.iter().filter(|told| self.accepted || !told.against).map(row);
+        let rows = together(self.notices.iter().filter(|told| self.accepted || !told.against)).into_iter().map(row);
         let place = self.unknown_place.iter().filter(|_| self.accepted).map(|why| ("Chain", why.clone()));
         let fork = self.unconfirmed.iter().map(|why| ("Fork", why.clone()));
         let accepted = format!("the model {} in spite of this", self.model);
@@ -828,6 +899,8 @@ pub struct Watch<'a> {
     /// Lookups that had no answer in time. An answer that still comes is kept for the next command.
     late: RefCell<Vec<Asked>>,
     got: RefCell<Vec<Got>>,
+    /// How much of what this command has read itself is among these.
+    heard: Cell<usize>,
     /// The sources whose problem the user has read.
     told: RefCell<Vec<Source>>,
     /// The lines about notices that the user has read. A catalog has many rules on one model.
@@ -843,8 +916,10 @@ impl<'a> Watch<'a> {
         let places = if sys::present(&path) { catalog::places(&path)? } else { vec![] };
         let own = Rc::new(Said { places: vec![places], ..Said::default() });
         let now = world.now();
+        let heard = HEARD.with_borrow(|heard| heard.iter().map(|(source, ..)| source.clone()).collect::<Vec<_>>());
         let (mut asked, mut got, mut others) = (vec![], vec![], 0);
-        for source in sources(chosen.clone(), from) {
+        // Nobody has to ask for what this command has read already.
+        for source in sources(chosen.clone(), from).into_iter().filter(|source| !heard.contains(source)) {
             let default = source.is_default();
             let copy = match &source {
                 Source::Domain(domain) => load(domain, now).unwrap_or_default(),
@@ -877,6 +952,7 @@ impl<'a> Watch<'a> {
             asked: RefCell::new(asked),
             late: RefCell::default(),
             got: RefCell::new(got),
+            heard: Cell::default(),
             told: RefCell::default(),
             noted: RefCell::default(),
         })
@@ -901,27 +977,27 @@ impl<'a> Watch<'a> {
             let seconds = self.time(asked).as_secs_f32();
             Answer { at: now, said: Err(invalid!("No answer within {seconds} seconds")) }
         });
-        let mut kept = asked.copy.clone();
-        let _turn = match &asked.source {
-            Source::Domain(domain) => {
-                let turn = turn();
-                // Another command can have written the copy meanwhile, or somebody has removed it.
-                if let Some(copy) = load(domain, now) {
-                    kept = Kept { read: copy.read.clone().or(kept.read), ..copy };
-                }
-                turn
+        self.replace(take(&asked.source, &asked.copy, answer, now, late));
+    }
+
+    fn replace(&self, new: Got) {
+        let mut got = self.got.borrow_mut();
+        got.retain(|got| got.source != new.source);
+        got.push(new);
+    }
+
+    /// Take in what this command has read itself since the last call. Then nobody waits for another answer of the same
+    /// source.
+    fn listen(&self) {
+        let new = HEARD.with_borrow(|heard| heard.get(self.heard.get()..).unwrap_or_default().to_vec());
+        self.heard.set(self.heard.get() + new.len());
+        for (source, at, published) in new {
+            for waiting in [&self.asked, &self.late] {
+                waiting.borrow_mut().retain(|asked| asked.source != source);
             }
-            Source::Cid(_) => None,
-        };
-        let got = settle(&asked.source, &mut kept, answer, now);
-        if late {
-            kept.slow = (asked.copy.slow + 1).min(LONGER);
+            let answer = Answer { at, said: Ok(published) };
+            self.replace(take(&source, &Kept::default(), answer, self.world.now(), false));
         }
-        if let Source::Domain(domain) = &asked.source {
-            store(domain, &kept);
-        }
-        self.got.borrow_mut().retain(|got| got.source != asked.source);
-        self.got.borrow_mut().push(got);
     }
 
     /// How long this command waits for this answer, counted from the start of the lookups.
@@ -932,6 +1008,7 @@ impl<'a> Watch<'a> {
     /// Wait for the answers that are still to come, until the time of this command for them is over. One that came
     /// after its time counts for the rules that follow.
     fn collect(&self) {
+        self.listen();
         let late = self.late.take();
         for asked in self.asked.take() {
             let left = (self.started + self.time(&asked)).saturating_duration_since(Instant::now());
@@ -1053,7 +1130,8 @@ impl Scope<'_> {
             }
         }
         told.extend(display::programs().iter().flat_map(|name| replacements(&voices, Used::Program(name))));
-        Ok(told.iter().map(|told| format!("Notice       {}: {}", told.source, told.text)).collect())
+        let lines = together(told.iter()).into_iter();
+        Ok(lines.map(|(sources, told)| format!("Notice       {sources}: {}", told.text)).collect())
     }
 
     /// Say something once for all the rules of a catalog that it is true of.
@@ -1189,10 +1267,10 @@ impl Scope<'_> {
         let unconfirmed = placed.unconfirmed.filter(|_| !withheld);
         if !self.watch.shown {
             const ACCEPTED: &str = "You accept the model with --accept-model, so the verdict stands.";
-            for Told { source, text, against, .. } in &notices {
+            for (sources, Told { text, against, .. }) in together(notices.iter()) {
                 match against {
-                    false => self.note(format!("Notice from {source}: {text}{ASIDE}")),
-                    true if accepted => self.note(format!("Notice from {source}: {text} {ACCEPTED}")),
+                    false => self.note(format!("Notice from {sources}: {text}{ASIDE}")),
+                    true if accepted => self.note(format!("Notice from {sources}: {text} {ACCEPTED}")),
                     // The reason below says it.
                     true => {}
                 }
@@ -1206,8 +1284,8 @@ impl Scope<'_> {
             let place = "because nobody says that the model of this rule describes this chain now";
             let causes = [(!spoken.is_empty(), &*notice), (placed.unknown.is_some(), place)];
             let causes: Vec<&str> = causes.into_iter().filter(|(counts, _)| *counts).map(|(_, why)| why).collect();
-            let against = notices.iter().filter(|told| told.against);
-            let mut texts: Vec<String> = against.map(|told| format!("{}: {}", told.source, told.text)).collect();
+            let against = together(notices.iter().filter(|told| told.against)).into_iter();
+            let mut texts: Vec<String> = against.map(|(sources, told)| format!("{sources}: {}", told.text)).collect();
             texts.extend(placed.unknown.clone());
             let advice = match (program_gone, rule_gone) {
                 (true, _) => "A newer Ethotype is needed, and no option lets the verdict count.".into(),
@@ -2191,8 +2269,7 @@ mod tests {
                 "example.org: The model describes eip155:1 from 1970-01-01T00:00:05Z on with the fork 0x5167e2a6.",
                 "example.org: The model describes eip155:1 from 1970-01-01T00:00:09Z on with the fork 0x07c9462e, and \
                  only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.",
-                "example.org: The model describes eip155:8453.",
-                "ethotype.eth: The model describes eip155:8453.",
+                "example.org and ethotype.eth: The model describes eip155:8453.",
                 &format!("ethotype.eth: The program {lean} is known to be wrong. SSTORE refunds are wrong."),
             ]
             .map(|line| format!("Notice       {line}"))
@@ -3305,6 +3382,89 @@ mod tests {
             assert!(record["accepted_model"].is_null() && record["verdict"] == "UNKNOWN", "{record}");
         }
 
+        /// Whoever publishes a notice in the document of a rule reaches the next check that reads this document, whatever
+        /// the machine has kept.
+        #[test]
+        fn a_document_that_a_command_has_read_counts_at_once() {
+            let (mut world, cache) = (Fake::new(), TempDir::new().unwrap());
+            library::start(Some(cache.path().join("library")));
+            let (prop, code) = proved(&mut world);
+            world.notices = None;
+            says(&mut world, DEFAULT, &document(&[], &[place(1, 0, Some(&another()))]));
+            let rules =
+                vec![document::Rule { name: "rule".into(), rule: prop.clone(), model: model(), ..Default::default() }];
+            let publish = |world: &mut Fake, replaced: &[Replaced], proofs: &[document::Proof]| {
+                let (rules, proofs) = (rules.clone(), proofs.to_vec());
+                let mut said = Document { rules, proofs, ..document(replaced, &[]) };
+                said.sort();
+                let key = published(world, &said);
+                world.domains.insert(DOMAIN.into(), key.clone());
+                key
+            };
+            let saved = format!("[properties]\nmine = {{ cid = \"{prop}\", source = \"{DOMAIN}\" }}\n");
+            world.file(catalog::FILE, saved);
+            let rule = format!("{DOMAIN}/rule");
+            let asked = |world: &Fake| {
+                let calls = world.calls.take();
+                let count = |word: &str| calls.iter().filter(|call| **call == format!("{word} {DOMAIN}")).count();
+                (count("domain"), count("notices"))
+            };
+            let wrong = format!("{DOMAIN}: The rule is known to be wrong. SSTORE refunds are wrong.");
+            let answers = |world: &Fake, name: &str, good: bool| {
+                let (exit, out, err) = checked(world, Pass, &["check", name, &code]);
+                assert_eq!(
+                    (exit, out.contains(&wrong)),
+                    if good { (0, false) } else { (2, true) },
+                    "{name} {out}{err}"
+                );
+                assert!(!err.contains("could not be read"), "{err}");
+            };
+            publish(&mut world, &[], &[]);
+            world.calls.take();
+            answers(&world, &rule, true);
+            // The domain is looked up once for the rule and its notices.
+            assert_eq!(asked(&world), (1, 0));
+            answers(&world, "mine", true);
+            assert_eq!(asked(&world), (0, 0));
+            // The copy is new, and the document is newer.
+            publish(&mut world, &[wrong_row(&prop)], &[]);
+            answers(&world, &rule, false);
+            answers(&world, DOMAIN, false);
+            assert!(run(&world, &["show", &rule]).1.contains(&format!("\nNotice       {wrong}\n")));
+            let line = format!("Notice about {rule}: The rule is known to be wrong. SSTORE refunds are wrong.\n");
+            for command in ["list", "show"] {
+                let (_, out, err) = run(&world, &[command, DOMAIN]);
+                assert!(out == format!("{rule}  {prop}\n") && err.contains(&line), "{out}{err}");
+            }
+            // It takes the place of the copy, so a command that reads no document knows it too.
+            asked(&world);
+            answers(&world, "mine", false);
+            assert_eq!(asked(&world), (0, 0));
+            // The publisher can take a notice back in the same way.
+            publish(&mut world, &[], &[]);
+            answers(&world, &rule, true);
+            answers(&world, "mine", true);
+            // A document that is read only for its proofs counts as well.
+            let block = made(&prop, b"\x01");
+            world.proofs.clear();
+            let row = document::Proof::of(&block).unwrap();
+            let key = publish(&mut world, &[wrong_row(&prop)], &[row]);
+            world.list(&key, &prop, b"\x01", &block);
+            answers(&world, "mine", false);
+            // Anybody can forge an answer without a signature. It takes no notice away.
+            world.offer(&prop, b"\x01", &block);
+            publish(&mut world, &[], &[]);
+            world.unsigned.push(DOMAIN.into());
+            assert!(run(&world, &["show", &rule]).1.contains(&wrong));
+            assert_eq!(run(&world, &["check", &rule, &code]).1, "UNKNOWN Unsigned\n");
+            answers(&world, "mine", false);
+            // Whoever leaves the publisher out has said so.
+            world.unsigned.clear();
+            publish(&mut world, &[wrong_row(&prop)], &[]);
+            world.notices = Some("none".into());
+            assert_eq!(checked(&world, Pass, &["check", &rule, &code]).0, 0);
+        }
+
         #[test]
         fn an_outdated_rule_keeps_its_verdict_and_names_the_current_one() {
             let mut world = Fake::new();
@@ -3384,7 +3544,7 @@ mod tests {
                         &ended,
                         &ended,
                         Some(format!(
-                            "{DOMAIN}: {gone} This block has the time 1970-01-01T00:16:40Z. {DEFAULT}: {gone}"
+                            "{DOMAIN} and {DEFAULT}: {gone} This block has the time 1970-01-01T00:16:40Z. To let"
                         )),
                     ),
                     // Nobody knows it here.
@@ -3557,7 +3717,8 @@ mod tests {
             world.notices = None;
             world.file(catalog::FILE, &begins);
             let shown = run(&world, &["show", &rule]).1;
-            assert!(shown.contains("\nNotice       ethotype.toml: The model describes eip155:31337.\n"), "{shown}");
+            let line = "\nNotice       example.org and ethotype.toml: The model describes eip155:31337.\n";
+            assert!(shown.contains(line), "{shown}");
             // Places that nobody can read are an error, and never none. Nothing is checked and nobody is asked.
             for bad in [begins.replace("from = 0", "from = 1.5"), begins.replace("eip155:31337", "31337"), begins + "x"]
             {

@@ -14,7 +14,7 @@ use crate::{
     invalid, json, lean, library, limits,
     models::Rule,
     need,
-    notices::{Effect, Scope, Watch},
+    notices::{self, Effect, Scope, Watch},
     pending,
     project::{self, Choice, Code, Terms},
     property_dag,
@@ -158,6 +158,8 @@ impl<'a> Question<'a> {
     fn candidates(
         &self,
         codes: &[Vec<u8>],
+        // Lean sees each proof once, however many searches there are.
+        tried: &mut Tried,
         visit: &mut dyn FnMut(Vec<Evidence>) -> Result<bool>,
     ) -> Result<Option<String>> {
         if self.given.proof.is_none() {
@@ -186,23 +188,14 @@ impl<'a> Question<'a> {
             Some(Proof::Cid(_)) => self.world.progress("Fetching this proof from IPFS…"),
             None => self.world.progress("Looking for a published proof…"),
         }
-        // Whether one of the published proofs gave an answer. Lean sees each of them once, however many searches there are.
-        let mut tried = Tried::default();
+        // Whether one of the published proofs gave an answer.
         let mut published = || {
             let mut done = false;
-            resolver::resolve(
-                self.world,
-                self.prop,
-                &self.rule,
-                codes,
-                self.given.proof,
-                &mut tried,
-                &mut |evidence| {
-                    self.world.progress("Checking the proof with Lean…");
-                    done = !visit(evidence)?;
-                    Ok(!done)
-                },
-            )?;
+            resolver::resolve(self.world, self.prop, &self.rule, codes, self.given.proof, tried, &mut |evidence| {
+                self.world.progress("Checking the proof with Lean…");
+                done = !visit(evidence)?;
+                Ok(!done)
+            })?;
             Ok::<_, Error>(done)
         };
         // What this search asks. With the user's own choice or many publishers, that is not every remembered one.
@@ -220,7 +213,7 @@ impl<'a> Question<'a> {
             Err(err) if err.kind != Kind::Ipfs => return Err(err),
             _ => {}
         }
-        // Nobody who is known has one. Services that collect the proofs of everybody come last.
+        // Nobody who is known has one, or a block of it is gone. Services that collect the proofs of everybody come last.
         let indexers = if self.world.asks_indexers() { self.given.notices.indexers() } else { vec![] };
         let asked = self.world.sources();
         library::ask_too(indexers);
@@ -292,7 +285,8 @@ impl<'a> Question<'a> {
         let mut attempted = false;
         let mut uncovered = vec![false; rows.len()];
         let mut results: Vec<Option<Outcome>> = vec![None; rows.len()];
-        let searched = self.candidates(&codes, &mut |evidence| {
+        let mut tried = Tried::default();
+        let searched = self.candidates(&codes, &mut tried, &mut |evidence| {
             attempted = true;
             world.require()?;
             // Each target keeps the answer that it has. Another proof can still have one for the others.
@@ -341,12 +335,14 @@ impl<'a> Question<'a> {
             results = self.noticed(first, record, results)?;
         }
         let known = answered || uncovered.contains(&true);
+        let left = tried.left();
         let mut lines = vec![];
         for (at, result) in results.into_iter().enumerate() {
             let outcome = match result {
                 Some(outcome) => outcome,
                 None => {
-                    let reason = self.reason(record, attempted, known, uncovered[at], unread.as_deref())?;
+                    let reason =
+                        self.reason(record, attempted, known, uncovered[at], left.as_deref(), unread.as_deref())?;
                     let line = harmless(&format!("UNKNOWN {provenance} {reason}"));
                     if at == 0 {
                         (record.verdict, record.reason) = ("UNKNOWN".into(), Some(reason));
@@ -359,13 +355,15 @@ impl<'a> Question<'a> {
         Ok(lines)
     }
 
-    /// Why there is no verdict. known: Lean accepted a proof, which says something about other values at least.
+    /// Why there is no verdict. known: Lean accepted a proof, which says something about other values at least. left: why
+    /// a listed proof could not be used.
     fn reason(
         &self,
         record: &Record,
         attempted: bool,
         known: bool,
         uncovered: bool,
+        left: Option<&str>,
         unread: Option<&str>,
     ) -> Result<String> {
         let silent = "has no answer for these values.";
@@ -379,7 +377,12 @@ impl<'a> Question<'a> {
         }
         if attempted {
             let refused = "No valid proof found for this contract and rule. Lean refused the ones that exist.";
-            return Ok(format!("{refused}{}", unread.unwrap_or_default()));
+            let left = left.map_or(String::new(), |why| format!(" Another one that is listed cannot be used. {why}"));
+            return Ok(format!("{refused}{left}{}", unread.unwrap_or_default()));
+        }
+        if let Some(why) = left {
+            let listed = "A proof is listed for this contract and rule, but it cannot be used.";
+            return Ok(format!("{listed} {why}{}", unread.unwrap_or_default()));
         }
         // Without an index nothing was looked up. That is not the same as nothing found, and the user can change it.
         let mut reason = if self.world.indexed()? {
@@ -389,7 +392,7 @@ impl<'a> Question<'a> {
             let nowhere = "No proof can be found without a document that lists proofs, or a proof file.";
             format!("{nowhere}{}", unread.unwrap_or(advice))
         };
-        if let Some(name) = self.given.reference.filter(|name| content::slug(name)) {
+        if let Some(name) = self.given.reference.filter(|name| content::slug(name) || origin(name).is_some()) {
             let chain = record.target.is_empty() || record.target.starts_with("0x");
             let file = if chain { "FILE".into() } else { display::shell(&record.target) };
             reason += &format!(" To prove it yourself, run ethotype prove {name} {file}");
@@ -543,11 +546,13 @@ fn check_all(
     let mut results: BTreeMap<&str, Outcome> = BTreeMap::new();
     for (label, prop) in &entries {
         if !results.contains_key(prop.as_str()) {
+            let reference = source.map_or(label.clone(), |source| format!("{source}/{label}"));
             let mut ask = || {
                 let local = terms.as_mut().and_then(|terms| terms.remove(label));
                 let source = sources.get(label).map(String::as_str);
                 let notices = watch.scope(&named[prop.as_str()]);
-                let given = Given { reference: Some(label), source, wallet, proof: None, shared: true, notices };
+                let reference = Some(&*reference);
+                let given = Given { reference, source, wallet, proof: None, shared: true, notices };
                 let question = Question::new(world, prop, local, given)?;
                 used.extend(question.labels()?);
                 question.verdict(&snapshot, &mut Record::default(), false)
@@ -570,6 +575,18 @@ fn local_terms(world: &dyn World, build: bool) -> Result<Option<Terms>> {
         return Ok(Some(saved));
     }
     if world.authored()? { world.terms(build).map(Some) } else { Ok(None) }
+}
+
+/// Print the names of these rules, and what their publisher says against one of them.
+fn print_rules(world: &dyn World, rules: &Catalog, source: Option<&str>) -> Result {
+    let remarks = source.map(notices::remarks).unwrap_or_default();
+    world.print(&display::listing(rules, source, world.terminal(), &remarks))?;
+    if !world.terminal() {
+        for (label, text) in rules.entries.iter().filter_map(|(label, key)| Some((label, remarks.get(key)?))) {
+            world.progress(&format!("Notice about {}/{label}: {text}", source.unwrap_or_default()));
+        }
+    }
+    Ok(())
 }
 
 fn listing(world: &dyn World, source: Option<&str>) -> Result<Catalog> {
@@ -880,18 +897,22 @@ fn undescribed(world: &dyn World, document: &Document) -> Result<Vec<String>> {
     Ok(models.map(line).collect())
 }
 
-/// The proofs of others that a file lists, and all blocks that go along with them.
-fn adopted(world: &dyn World, keys: &[String]) -> Result<(Vec<document::Proof>, Vec<String>)> {
+/// The proofs of others that a file lists, and all blocks that go along with them. With `code`, that includes the code of
+/// a contract if the node has it. Its CID follows from the hash that each proof names.
+fn adopted(world: &dyn World, keys: &[String], code: bool) -> Result<(Vec<document::Proof>, Vec<String>)> {
     let (mut rows, mut blocks) = (vec![], vec![]);
     let get = |key: &str, limit: usize| world.get(key, limit);
     for key in keys {
-        let row = document::Proof::of(&world.get(key, limits::BLOCK)?)?;
+        let mut row = document::Proof::of(&world.get(key, limits::BLOCK)?)?;
+        row.code = content::cid_of(&row.contract).filter(|key| code && world.holds(key));
         // Whoever keeps the document keeps the question of each proof too.
         for below in [Some(&row.rule), row.library.as_ref()].into_iter().flatten() {
             property_dag::blocks(&get, below, &mut blocks)?;
         }
-        if !blocks.contains(key) {
-            blocks.push(key.clone());
+        for key in row.code.iter().chain([key]) {
+            if !blocks.contains(key) {
+                blocks.push(key.clone());
+            }
         }
         rows.push(row);
     }
@@ -941,7 +962,7 @@ fn publish_project(world: &dyn World, args: &Args) -> Result<String> {
     if args.has("--without-code") {
         part.proofs.iter_mut().for_each(|proof| proof.code = None);
     }
-    let (rows, more) = adopted(world, &parcel.others)?;
+    let (rows, more) = adopted(world, &parcel.others, !args.has("--without-code"))?;
     part.proofs.extend(rows);
     known(world, &part)?;
     let plan = plan(world, args, &part)?;
@@ -971,6 +992,20 @@ fn publish_project(world: &dyn World, args: &Args) -> Result<String> {
     plan.finish(world)
 }
 
+/// The domains that the rules of these proofs were saved from. An indexer that does not know a rule yet can look there.
+fn origins(world: &dyn World, proofs: &[document::Proof]) -> Result<Vec<String>> {
+    const MOST: usize = 8;
+    let file = world.folder().join(catalog::FILE);
+    if !sys::present(&file) {
+        return Ok(vec![]);
+    }
+    let (entries, sources) = catalog::saved(&file)?;
+    let proved = |label: &String| proofs.iter().any(|proof| entries.get(label) == Some(&proof.rule));
+    let names = sources.into_iter().filter(|(label, source)| !root::is_key(source) && proved(label));
+    let names: BTreeSet<String> = names.map(|(_, source)| source).collect();
+    Ok(names.into_iter().take(MOST).collect())
+}
+
 /// Hand the proofs of the last build to an indexer. That needs neither a domain nor an IPFS node.
 fn hand_over(world: &dyn World, args: &Args, address: &str) -> Result<String> {
     need!(world.authored()?, "No proof of your own here");
@@ -984,7 +1019,9 @@ fn hand_over(world: &dyn World, args: &Args, address: &str) -> Result<String> {
     let raw = document.raw()?;
     let key = cid(&raw, Codec::Dag);
     let count = |count: usize| if count == 1 { "1 proof".into() } else { format!("{count} proofs") };
-    world.progress(&format!("Sending {} to {address}, {} bytes…", count(document.proofs.len()), raw.len()));
+    let names = origins(world, &document.proofs)?;
+    let from = if names.is_empty() { String::new() } else { format!(" The rules are from {}.", names.join(", ")) };
+    world.progress(&format!("Sending {} to {address}, {} bytes…{from}", count(document.proofs.len()), raw.len()));
     if !left.is_empty() {
         world.progress(&format!(
             "WARNING there is no room for {}, so somebody has to keep that online on IPFS, or nobody can check the \
@@ -992,7 +1029,10 @@ fn hand_over(world: &dyn World, args: &Args, address: &str) -> Result<String> {
             left.join(", ")
         ));
     }
-    let answer = world.hand_over(address, &raw)?;
+    let failed = |err: Error| {
+        Error::new(err.kind, format!("{address} has not answered like an indexer of proofs. {}", err.text))
+    };
+    let answer = world.hand_over(address, &names, &raw).map_err(failed)?;
     let answer = json::parse(&answer).map_err(|_| invalid!("{address} is no indexer of proofs"))?;
     if let Some(why) = answer["error"].as_str() {
         return Err(invalid!("{address} did not take the proofs. {}", http::escaped(why, 300)));
@@ -1018,7 +1058,7 @@ fn publish_file(world: &dyn World, args: &Args) -> Result<String> {
     let rows = |source: &Catalog| {
         publication::rules(source, &|label| Ok(identity::model_cid(rules[&source.entries[label]].model())))
     };
-    let (proofs, blocks) = adopted(world, &said.proofs)?;
+    let (proofs, blocks) = adopted(world, &said.proofs, true)?;
     let part = Part {
         whole: true,
         rules: source.as_ref().map(rows).transpose()?,
@@ -1081,7 +1121,7 @@ fn render(world: &dyn World, key: &str, rule: &Rule, definition: Option<&str>) -
 
 fn show(world: &dyn World, reference: &str, definition: Option<&str>) -> Result {
     if definition.is_none() && root::is_publisher(world, reference) {
-        world.print(&display::listing(&listing(world, Some(reference))?, Some(reference), world.terminal()))?;
+        print_rules(world, &listing(world, Some(reference))?, Some(reference))?;
         world.progress(&format!("Read one of these rules with ethotype show {reference}/NAME."));
         return Ok(());
     }
@@ -1185,6 +1225,12 @@ fn outdated(world: &dyn World) -> Result {
         let (old, new) = (&entries[label], snapshots[domain].get(label));
         if new != Some(old) {
             world.print(&format!("{domain}/{label} {old} -> {}", new.map_or("removed", String::as_str)))?;
+            if let Some(new) = new {
+                world.progress(&format!(
+                    "Read the new one with ethotype show {domain}/{label}, and take it with\n  \
+                     ethotype update {domain}/{label} --expect {new}"
+                ));
+            }
         }
     }
     Ok(())
@@ -1323,18 +1369,18 @@ fn main(world: &dyn World, args: &Args) -> Result<i32> {
         }
         "list" => {
             let source = args.get("SOURCE");
-            let text = if args.has("--all") || source.is_none() && !file.exists() {
+            if args.has("--all") || source.is_none() && !file.exists() {
                 let data = library::overview();
-                if args.has("--json") { json::canonical(&data.json()) } else { display::library_overview(&data) }
+                let whole = args.has("--json").then(|| json::canonical(&data.json()));
+                world.print(&whole.unwrap_or_else(|| display::library_overview(&data)))?;
             } else {
                 let found = listing(world, source)?;
                 if args.has("--json") {
-                    json::canonical(&serde_json::json!(found.entries))
+                    world.print(&json::canonical(&serde_json::json!(found.entries)))?;
                 } else {
-                    display::listing(&found, source, world.terminal())
+                    print_rules(world, &found, source)?;
                 }
-            };
-            world.print(&text)?;
+            }
         }
         "show" => show(world, args.need("PROPERTY")?, args.get("--print"))?,
         "fetch" => fetch(world, args)?,
@@ -1360,6 +1406,8 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 pub(crate) fn run_in(world: &dyn World, args: &[String]) -> i32 {
+    notices::begin();
+    library::ask_too(vec![]);
     let result = commands::parse(args).and_then(|args| args.map_or(Ok(0), |args| main(world, &args)));
     let err = match result {
         Ok(status) => return status,
@@ -1861,6 +1909,37 @@ mod tests {
         world.broken.push(INDEXER.into());
         let (status, out, _) = run(&world, &["check", &prop, &code]);
         assert!(status == 2 && out.starts_with("UNKNOWN IPFS proof discovery failed."), "{out}");
+    }
+
+    /// "No proof found" would hide that there is one, and which block is missing.
+    #[test]
+    fn a_listed_proof_that_cannot_be_used_is_named() {
+        let mut world = Fake::new();
+        let (prop, code) = (world.publish(&term()), world.file("one.hex", "0x00"));
+        world.domains.insert(DOMAIN.into(), world.root(&catalog(&[("rule", &prop)]), &[]));
+        let rule = format!("{DOMAIN}/rule");
+        for args in [["check", &rule, &code], ["check", DOMAIN, &code]] {
+            let (_, out, _) = run(&world, &args);
+            // The advice works in every directory.
+            assert!(out.contains(&format!("run ethotype prove {rule} ")), "{out}");
+        }
+        let library = cid(b"library", Codec::Dag);
+        let header = Header { library: Some(library.clone()), ..Header::new(Claim::Pass) };
+        world.offer(&prop, b"\0", &proof_of(&prop, &header, b"\0", ""));
+        let (status, out, _) = run(&world, &["check", &prop, &code]);
+        let why = format!("it cannot be used. No block {library}\n");
+        assert!(status == 2 && out.ends_with(&format!("listed for this contract and rule, but {why}")), "{out}");
+        world.offer(&prop, b"\0", &made(&prop, b"\0", "refused"));
+        world.verdicts.borrow_mut().push_back(Unknown);
+        let (status, out, _) = run(&world, &["check", &prop, &code]);
+        let refused = format!(
+            "Lean refused the ones that exist. Another one that is listed cannot be used. No block {library}\n"
+        );
+        assert!(status == 2 && out.ends_with(&refused), "{out}");
+        // One that is good leaves nothing to say.
+        world.verdicts.borrow_mut().push_back(Pass);
+        let (status, out, _) = run(&world, &["check", &prop, &code]);
+        assert!(status == 0 && !out.contains("cannot be used"), "{out}");
     }
 
     #[test]
@@ -2579,6 +2658,12 @@ mod tests {
         // The rule comes with its model and its expression, and before the proof.
         assert_eq!((puts.len(), puts[3]), (5, &*proof));
         assert!(puts[..3].contains(&&*rule));
+        // The node may not have the code. If it does, whoever keeps the document keeps the code too.
+        assert_eq!(row.code, None);
+        let code = world.block(b"\x05", Codec::Raw);
+        let (_, out, _) = run(&world, &["publish", "catalog", "proofs.toml"]);
+        assert_eq!(sent(&world, &out).proofs[0].code.as_ref(), Some(&code));
+        assert_eq!(world.called(&format!("put {code}")), 1);
         // Something else is no proof, and then nothing goes out.
         let raw = world.block(b"no proof", Codec::Raw);
         world.file("proofs.toml", format!("proofs = [\"{raw}\"]\n"));
@@ -2825,6 +2910,18 @@ mod tests {
             world.blocks.borrow_mut().remove(&sent.0);
             sent
         };
+        // Whoever does not know the rule can look where it was saved from. A CID is no name.
+        let saved =
+            |source: &str| format!("[properties]\na = {{ cid = \"{}\", source = \"{source}\" }}\n", key(&term()));
+        for (source, names) in [("vendor.eth", " vendor.eth"), (&*cid(b"root", Codec::Raw), "")] {
+            world.file(catalog::FILE, saved(source));
+            let (_, _, err) = run(&world, &command);
+            assert_eq!(err.contains("bytes… The rules are from vendor.eth.\n"), !names.is_empty(), "{err}");
+            assert!(err.contains(&format!("{INDEXER} has not answered like an indexer of proofs. offline")), "{err}");
+            assert!(world.calls.borrow().contains(&format!("hand over {INDEXER}{names}")));
+            document(&world, &[]);
+        }
+        std::fs::remove_file(world.folder.path().join(catalog::FILE)).unwrap();
         let (key, whole) = document(&world, &[]);
         assert!(whole.rules.is_empty() && whole.proofs == parcel.part.proofs && whole.blocks.len() == 2);
         let (other, less) = document(&world, &["--without-code"]);
@@ -3009,7 +3106,9 @@ mod tests {
         let saved = read();
         assert_eq!(run(&world, &["add", reference]).0, 2);
         serve(&mut world, &new);
-        assert_eq!(run(&world, &["outdated"]).1, format!("example.org/rule {old} -> {new}\n"));
+        let (_, out, err) = run(&world, &["outdated"]);
+        assert_eq!(out, format!("example.org/rule {old} -> {new}\n"));
+        assert!(err.ends_with(&format!("\n  ethotype update example.org/rule --expect {new}\n")), "{err}");
         let (status, _, err) = run(&world, &["update", reference, "--expect", &old]);
         assert_eq!(
             (status, &err[..]),

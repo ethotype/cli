@@ -69,14 +69,14 @@ pub fn record(domain: &str, key: &str) -> Result<String> {
     ))
 }
 
-/// The CID of the root of a domain. browse accepts unsigned DNS after a warning.
-pub fn resolve(domain: &str, browse: bool) -> Result<String> {
+/// The CID that a domain names, and whether that is proved. browse accepts unsigned DNS after a warning.
+pub fn resolve(domain: &str, browse: bool) -> Result<(String, bool)> {
     let host = name(domain)?;
     if !host.ends_with(".eth") {
         return dns()?.link(&host, browse);
     }
     match chain(&host, CALM)? {
-        Record::Link(key) => Ok(key),
+        Record::Link(key) => Ok((key, true)),
         Record::Nothing { .. } => Err(invalid!("Nothing is published at {host}. Check the name.")),
     }
 }
@@ -289,7 +289,7 @@ impl Dns {
         Ok(found)
     }
 
-    fn link(&self, host: &str, browse: bool) -> Result<String> {
+    fn link(&self, host: &str, browse: bool) -> Result<(String, bool)> {
         let query = format!("_dnslink.{host}.");
         let (status, lines) = match self.reply(&query) {
             Some(Reply::Records(answer)) => answer,
@@ -313,12 +313,13 @@ impl Dns {
                 ));
             }
         };
-        if status != Status::Validated {
+        let proved = status == Status::Validated;
+        if !proved {
             need!(browse, "Unsigned DNSLink. Verify the CID independently or enable DNSSEC");
             sys::progress("WARNING unsigned DNSLink, verify the CID independently");
         }
         match &Self::links(&query, &lines)?[..] {
-            [key] => Ok(key.clone()),
+            [key] => Ok((key.clone(), proved)),
             _ => Err(invalid!("Expected one DNSLink at {query}")),
         }
     }
@@ -452,7 +453,9 @@ mod tests {
         let lookup =
             move |query: &str, server: Option<&str>| answers.get(log(&asked, query, server)).cloned().flatten();
         let dns = Dns { delv: run, builtin: Arc::new(lookup), server: server.map(String::from), private };
-        let found = dns.link(&name(DOMAIN).unwrap(), browse).map_err(|err| err.text);
+        // What nothing proves gets a mark here.
+        let marked = |(key, proved)| if proved { key } else { format!("unproved {key}") };
+        let found = dns.link(&name(DOMAIN).unwrap(), browse).map(marked).map_err(|err| err.text);
         let asked = |log: Log| log.lock().unwrap().clone();
         (found, asked(one), asked(two))
     }
@@ -503,7 +506,7 @@ mod tests {
         assert_eq!(read(&split, false), Ok(key()));
         assert_eq!(read(&format!("{valid}\n{QUERY}\tTXT  \"v=spf1\""), false), Ok(key()));
         assert_eq!(read(&valid.replace("example.org", "Example.ORG"), false), Ok(key()));
-        assert_eq!(read(&unsigned, true), Ok(key()));
+        assert_eq!(read(&unsigned, true), Ok(format!("unproved {}", key())));
         let document = cid(b"{}", Codec::Dag);
         assert_eq!(read(&valid.replace(&key(), &document), false), Ok(document));
         for bad in [

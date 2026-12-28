@@ -14,7 +14,7 @@ use crate::{
 use std::{
     collections::{BTreeMap, VecDeque},
     mem,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
     time::{Duration, Instant},
@@ -26,9 +26,7 @@ const MAX_INDEXES: usize = 32;
 type Kubo<'a> = &'a dyn Fn(&[&str], &[u8], u64) -> Result<Vec<u8>>;
 
 fn kubo(args: &[&str], data: &[u8], timeout: u64) -> Result<Vec<u8>> {
-    let program = sys::which("ipfs")
-        .ok_or_else(|| invalid!("IPFS_PATH is set, but the ipfs command from Kubo is not installed."))?;
-    let mut command = Command::new(program);
+    let mut command = Command::new(program()?);
     command.arg(format!("--timeout={timeout}s")).args(args);
     let limit = Duration::from_secs(timeout + 2);
     let output = sys::run(&mut command, data, limit, sys::Limits::default()).map_err(|err| match err.kind {
@@ -45,6 +43,10 @@ fn kubo(args: &[&str], data: &[u8], timeout: u64) -> Result<Vec<u8>> {
     );
     need!(!text.trim().is_empty(), "Kubo failed");
     Err(invalid!("{}", http::escaped(text.trim(), 300)))
+}
+
+fn program() -> Result<PathBuf> {
+    sys::which("ipfs").ok_or_else(|| invalid!("IPFS_PATH is set, but the ipfs command from Kubo is not installed."))
 }
 
 /// The answer to a short question.
@@ -66,6 +68,9 @@ pub fn use_kubo() -> bool {
 
 /// Fail before compiling a proof or creating a key. An ipfs program on this machine is no consent to use it.
 pub fn require_publisher() -> Result {
+    if use_kubo() {
+        program().map_err(ours)?;
+    }
     publisher(use_kubo(), &kubo).map_err(ours)
 }
 
@@ -74,7 +79,7 @@ fn publisher(chosen: bool, kubo: Kubo) -> Result {
         chosen,
         "Publishing uses your own IPFS node, and none is configured. Start your node with ipfs daemon \
          and set IPFS_PATH to its repository, for example export IPFS_PATH=\"$HOME/.ipfs\". \
-         To share a proof as a file instead, use ethotype prove."
+         Without a node, ethotype publish --to ADDRESS hands the proofs of a project to an indexer."
     );
     kubo(&["swarm", "addrs", "local"], b"", 12)
         .map_err(|err| invalid!("The IPFS node in IPFS_PATH does not answer. Start it with ipfs daemon. {err}"))?;
@@ -111,6 +116,11 @@ fn keep_with(data: &[u8], kubo: Kubo) -> Result<(String, Option<Error>)> {
     let Err(err) = kubo(&["pin", "add", "--progress=false", &key], b"", 60) else { return Ok((key, None)) };
     kubo(&["pin", "add", "--recursive=false", &key], b"", 12)?;
     Ok((key, Some(err)))
+}
+
+/// Whether the user's own node has this block already. Nobody else is asked.
+pub fn holds(key: &str) -> bool {
+    use_kubo() && kubo(&["block", "stat", "--offline", key], b"", 12).is_ok()
 }
 
 /// Read one raw or DAG-CBOR block and check it against its CID.
@@ -170,7 +180,8 @@ fn is_source(value: &str) -> bool {
 }
 
 /// Who a search asks, in this order: the user's choice, then the publishers in use. Without a choice other known
-/// publishers follow, and in the end services that collect the proofs of everybody.
+/// publishers follow. If all of them had no proof, services that collect the proofs of everybody come first in one more
+/// search. So they can also deliver a block of a proof that the others list and nobody has.
 pub fn indexes(chosen: Option<&str>, sources: &Sources) -> Result<Vec<String>> {
     let mut found: Vec<String> = vec![];
     let mut add = |names: &[String], most: usize| {
@@ -182,11 +193,11 @@ pub fn indexes(chosen: Option<&str>, sources: &Sources) -> Result<Vec<String>> {
     };
     match chosen {
         None => {
+            // Nobody names services before all the others were asked. So they have the only news then.
+            add(&sources.indexers, usize::MAX);
             // A file can name many proofs, and each of them is a source here. They leave the others their place.
             add(&sources.named, usize::MAX);
-            let named = sources.named.len();
-            add(&sources.known, named + MAX_INDEXES);
-            add(&sources.indexers, usize::MAX);
+            add(&sources.known, sources.indexers.len() + sources.named.len() + MAX_INDEXES);
         }
         Some(NONE) => add(&sources.named, usize::MAX),
         Some(chosen) => {
@@ -226,7 +237,7 @@ fn read(source: &str) -> Result<Listing> {
     if document::is_address(source) {
         return indexer(source).map_err(|err| ours(invalid!("{source} has no answer. {}", err.text)));
     }
-    let source = &if root::is_key(source) { source.into() } else { domains::resolve(source, false)? };
+    let source = &if root::is_key(source) { source.into() } else { domains::resolve(source, false)?.0 };
     let codec = if valid(source, Codec::Raw) { Codec::Raw } else { Codec::Dag };
     let raw = if use_kubo() {
         let folder = |codec, limit| gateway::given(source, codec, limit);
@@ -485,7 +496,7 @@ mod tests {
             indexers: vec![service.clone()],
         };
         let (first, both) = ([named.clone()], [known.clone(), named.clone()]);
-        assert_eq!(indexes(None, &of(&first, &both)).unwrap(), [&*named, &*known, &*service]);
+        assert_eq!(indexes(None, &of(&first, &both)).unwrap(), [&*service, &*named, &*known]);
         assert_eq!(indexes(None, &Sources::default()).unwrap().len(), 0);
         let both = [named.clone(), own.clone()];
         // The choice of the user takes the place of the services and of what this machine remembers.
@@ -493,10 +504,10 @@ mod tests {
         assert_eq!(indexes(Some(NONE), &of(&both, &[known])).unwrap(), both);
         let many: Vec<_> = (0..40u8).map(|n| cid(&[n], Codec::Dag)).collect();
         // A file can name many proofs. The publishers that this machine remembers have their place beside them, up to 32.
-        assert_eq!(indexes(None, &of(&many, &[])).unwrap(), [&many[..], std::slice::from_ref(&service)].concat());
+        assert_eq!(indexes(None, &of(&many, &[])).unwrap(), [std::slice::from_ref(&service), &many[..]].concat());
         let asked =
             indexes(None, &of(&many, &(100..150u8).map(|n| cid(&[n], Codec::Dag)).collect::<Vec<_>>())).unwrap();
-        assert_eq!((asked.len(), &asked[..40]), (40 + MAX_INDEXES + 1, &many[..]));
+        assert_eq!((asked.len(), &asked[1..41]), (40 + MAX_INDEXES + 1, &many[..]));
         assert_eq!(indexes(Some(&own), &of(&many, &[])).unwrap().len(), 41);
         for good in ["example.org", "alice.eth", &rule(), &cid(b"root", Codec::Raw), &service, "https://a.example:444"]
         {

@@ -160,11 +160,16 @@ impl Found {
 
 /// What a domain says now, or what the block with this CID says.
 pub fn load(world: &dyn World, source: &str, browse: bool) -> Result<Found> {
-    let key = if is_key(source) { source.into() } else { world.domain(source, browse)? };
+    let (key, proved) = if is_key(source) { (source.into(), true) } else { world.domain(source, browse)? };
+    let at = world.now();
     let raw = world.get(&key, if valid(&key, Codec::Dag) { limits::BLOCK } else { catalog::LIMIT })?;
     let publisher = Publisher::decode(&key, &raw)?;
     if let Publisher::Document(document) = &publisher {
         gateway::bring(&document.blocks);
+        // Whoever forges an answer must not take a notice away.
+        if proved {
+            notices::heard(source, at, document);
+        }
     }
     Ok(Found { key, raw, publisher })
 }

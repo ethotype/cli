@@ -196,6 +196,23 @@ fn records() -> (BTreeMap<String, Said>, Vec<Saved>) {
     (domains, copies)
 }
 
+/// The blocks that came inside the last document of each domain, by both CIDs that their bytes can have.
+pub fn blocks() -> BTreeMap<String, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let entries = directory().and_then(|root| fs::read_dir(root).ok());
+    for path in entries.into_iter().flatten().flatten().map(|entry| entry.path()) {
+        if path.extension().is_some_and(|kind| kind == "document")
+            && sys::regular(&path)
+            && let Ok(Some(raw)) = sys::read_limited(&path, limits::BLOCK)
+            && let Ok(document) = Document::decode(&raw)
+        {
+            let both = |block: Vec<u8>| [Codec::Raw, Codec::Dag].map(|codec| (cid(&block, codec), block.clone()));
+            found.extend(document.blocks.into_iter().flat_map(both));
+        }
+    }
+    found
+}
+
 /// What was last seen of each domain.
 fn remembered() -> BTreeMap<String, Said> {
     records().0
@@ -377,6 +394,11 @@ mod tests {
         let Publisher::Document(document) = &found.publisher else { panic!("a document") };
         assert_eq!(names, document.rules.iter().map(|rule| (rule.name.clone(), rule.rule.clone())).collect::<Vec<_>>());
         assert_eq!(sources().known, [key]);
+        // What came inside it needs no request, also in a later command.
+        assert!(!document.blocks.is_empty());
+        for block in &document.blocks {
+            assert!([Codec::Raw, Codec::Dag].iter().all(|codec| blocks().get(&cid(block, *codec)) == Some(block)));
+        }
         let rule = &document.rules[0];
         let (source, note) = about(&rule.rule).unwrap();
         assert_eq!((&*source, note.get("summary")), ("example.org", rule.summary.as_ref()));

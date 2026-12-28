@@ -14,6 +14,7 @@ use crate::{
     world::World,
 };
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
@@ -37,7 +38,14 @@ pub enum Proof {
 type Visit<'a, T> = &'a mut dyn FnMut(T) -> Result<bool>;
 
 /// Published proof blocks for one property and runtime, or only the chosen one.
-fn offers(world: &dyn World, prop: &str, code: &[u8], chosen: Option<&Proof>, visit: Visit<Vec<u8>>) -> Result {
+fn offers(
+    world: &dyn World,
+    prop: &str,
+    code: &[u8],
+    chosen: Option<&Proof>,
+    left: &Left,
+    visit: Visit<Vec<u8>>,
+) -> Result {
     match chosen {
         Some(Proof::Block(block)) => visit(block.clone()).map(|_| ()),
         Some(Proof::Cid(key)) => {
@@ -47,11 +55,24 @@ fn offers(world: &dyn World, prop: &str, code: &[u8], chosen: Option<&Proof>, vi
         None => world.discover(prop, &hex(&sha256(code)), &mut |key| match world.get(&key, limits::BLOCK) {
             Ok(block) => visit(block),
             Err(err) => {
-                // Somebody lists it, so "nothing found" alone would hide the reason.
-                world.progress(&format!("Leaving out a proof that is listed. {err}"));
+                left.add(world, err);
                 Ok(true)
             }
         }),
+    }
+}
+
+/// Why listed proofs could not be used. "Nothing found" alone would hide that.
+#[derive(Default)]
+struct Left(RefCell<Vec<String>>);
+
+impl Left {
+    fn add(&self, world: &dyn World, why: Error) {
+        let mut known = self.0.borrow_mut();
+        if !known.contains(&why.text) {
+            world.progress(&format!("Leaving out a proof that is listed. {why}"));
+            known.push(why.text);
+        }
     }
 }
 
@@ -71,6 +92,7 @@ struct Search<'a> {
     /// Proofs by property and code: those in this directory, and published ones.
     cache: HashMap<(String, Vec<u8>, bool), Blocks>,
     steps: usize,
+    left: &'a Left,
     /// Whether the user has chosen the proof that answers the question. Then they learn why its library fails.
     chosen: bool,
 }
@@ -106,7 +128,7 @@ impl Search<'_> {
                 header.is_ok_and(|header| header.claim == Claim::Pass)
             };
             let mut fetched = 0;
-            offers(self.world, prop, code, None, &mut |block| {
+            offers(self.world, prop, code, None, self.left, &mut |block| {
                 fetched += 1;
                 if usable(&block) && !own.contains(&block) {
                     blocks.push(block);
@@ -169,9 +191,18 @@ impl Search<'_> {
         let libraries = match libraries {
             Ok(libraries) => libraries,
             Err(err) if self.chosen && top => return Err(err),
-            Err(_) => return Ok(true),
+            Err(err) => {
+                self.left.add(self.world, err);
+                return Ok(true);
+            }
         };
-        let Ok(needed) = self.dependencies(fact, &header) else { return Ok(true) };
+        let needed = match self.dependencies(fact, &header) {
+            Ok(needed) => needed,
+            Err(err) => {
+                self.left.add(self.world, err);
+                return Ok(true);
+            }
+        };
         let active = [active, std::slice::from_ref(fact)].concat();
         self.extend(&needed, &active, plan.clone(), &mut |search, mut extended| {
             let (positions, rule) = (fact.1.clone(), search.rules[&fact.0].clone());
@@ -196,6 +227,15 @@ impl Search<'_> {
 pub struct Tried {
     offers: BTreeSet<[u8; 32]>,
     evidence: BTreeSet<Vec<[u8; 32]>>,
+    /// Only those of the last search. A later one can have found what an earlier one lacked.
+    left: Left,
+}
+
+impl Tried {
+    /// Why the last search could not use a proof that somebody lists.
+    pub fn left(&self) -> Option<String> {
+        self.left.0.borrow().last().cloned()
+    }
 }
 
 /// Visit complete, untrusted candidates. The wallet can replay these after disconnecting.
@@ -210,6 +250,9 @@ pub fn resolve(
 ) -> Result {
     let (paths, _) = inputs::split(&inputs::names(rule)?);
     let target = (prop.to_string(), (0..codes.len()).collect());
+    let Tried { offers: known, evidence: seen, left } = before;
+    left.0.borrow_mut().clear();
+    let left = &*left;
     let mut search = Search {
         world,
         target: target.clone(),
@@ -217,18 +260,19 @@ pub fn resolve(
         rules: BTreeMap::from([(prop.to_string(), rule.clone())]),
         cache: HashMap::new(),
         steps: 0,
+        left,
         chosen: proof.is_some(),
     };
     let (mut tried, mut replays, mut stopped) = (0, 0, None);
-    let result = offers(world, prop, &codes[0], proof, &mut |block| {
-        tried += usize::from(before.offers.insert(sha256(&block)));
+    let result = offers(world, prop, &codes[0], proof, left, &mut |block| {
+        tried += usize::from(known.insert(sha256(&block)));
         let more = search.offer(&target, &[], &vec![], &block, &mut |_, plan| {
             let linked = plan.len() > 1;
             if linked && replays == MAX_REPLAYS {
                 return Ok(true);
             }
             let evidence: Vec<_> = plan.into_iter().map(|(_, evidence)| evidence).collect();
-            if !before.evidence.insert(evidence.iter().map(|part| sha256(&part.proof)).collect()) {
+            if !seen.insert(evidence.iter().map(|part| sha256(&part.proof)).collect()) {
                 return Ok(true);
             }
             // One check loads one chain of libraries. Another proof of a premise can still fit.

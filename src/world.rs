@@ -42,8 +42,8 @@ pub trait World {
         project::described(terms)
     }
 
-    /// The CID of the root that a domain names.
-    fn domain(&self, domain: &str, browse: bool) -> Result<String> {
+    /// The CID that a domain names, and whether that is proved. Without a proof it is an error unless browse is set.
+    fn domain(&self, domain: &str, browse: bool) -> Result<(String, bool)> {
         domains::resolve(domain, browse)
     }
 
@@ -71,9 +71,17 @@ pub trait World {
         ipfs::keep(data)
     }
 
-    /// Hand a document to the indexer at this address. Returns its answer.
-    fn hand_over(&self, address: &str, document: &[u8]) -> Result<Vec<u8>> {
-        http::send(&format!("{address}/document"), document, limits::BLOCK)
+    /// Whether the node that publishes has this block already.
+    fn holds(&self, key: &str) -> bool {
+        ipfs::holds(key)
+    }
+
+    /// Hand a document to the indexer at this address, with the domains that have published its rules. Returns its
+    /// answer.
+    fn hand_over(&self, address: &str, names: &[String], document: &[u8]) -> Result<Vec<u8>> {
+        let names: Vec<_> = names.iter().map(|name| format!("name={name}")).collect();
+        let query = if names.is_empty() { String::new() } else { format!("?{}", names.join("&")) };
+        http::send(&format!("{address}/document{query}"), document, limits::BLOCK)
     }
 
     /// The folder with what this user has published for a domain. None if someone else could change it.
@@ -272,6 +280,8 @@ pub mod fake {
         pub name: Option<String>,
         /// The CIDs of roots by domain.
         pub domains: BTreeMap<String, String>,
+        /// Domains whose record has no signature.
+        pub unsigned: Vec<String>,
         /// Domains whose record is not there, with a proof.
         pub absent: Vec<String>,
         /// Domains that have no record, which nothing proves.
@@ -464,9 +474,11 @@ pub mod fake {
             Catalog::new(entries.collect::<Result<_>>()?, BTreeMap::new(), BTreeMap::new())
         }
 
-        fn domain(&self, domain: &str, _: bool) -> Result<String> {
+        fn domain(&self, domain: &str, browse: bool) -> Result<(String, bool)> {
             self.call(format!("domain {domain}"));
-            self.domains.get(domain).cloned().ok_or_else(|| invalid!("offline"))
+            let proved = !self.unsigned.iter().any(|known| known == domain);
+            crate::need!(proved || browse, "Unsigned");
+            self.domains.get(domain).map(|key| (key.clone(), proved)).ok_or_else(|| invalid!("offline"))
         }
 
         fn present(&self, domain: &str) -> Result<Record> {
@@ -504,8 +516,12 @@ pub mod fake {
             self.put(data, Codec::Dag).map(|key| (key, None))
         }
 
-        fn hand_over(&self, address: &str, document: &[u8]) -> Result<Vec<u8>> {
-            self.call(format!("hand over {address}"));
+        fn holds(&self, key: &str) -> bool {
+            self.blocks.borrow().contains_key(key)
+        }
+
+        fn hand_over(&self, address: &str, names: &[String], document: &[u8]) -> Result<Vec<u8>> {
+            self.call(format!("hand over {address} {}", names.join(" ")).trim_end().into());
             self.block(document, Codec::Dag);
             self.answers.get(address).cloned().ok_or_else(|| invalid!("offline"))
         }

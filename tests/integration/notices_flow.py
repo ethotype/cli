@@ -139,9 +139,9 @@ def run_flow():
         assert "because nobody says that the model of this rule describes this chain now. " in out, out
         assert len(unread(err)) == 1 and "There is no earlier copy" in err, err
         assert f"The document of {DEFAULT} could not be read." in err, err
-        # One lookup is for the rule and one for the notices. Where nobody answers, the wallet may ask again.
+        # One lookup is for the rule, and its document has the notices too. Where nobody answers, the wallet may ask again.
         asked = lab.asked()
-        assert set(asked) == {record(DOMAIN), DEFAULT} and asked.count(record(DOMAIN)) == 2, asked
+        assert set(asked) == {record(DOMAIN), DEFAULT} and asked.count(record(DOMAIN)) == 1, asked
         print(f"A check without any place took {time.monotonic() - started:.1f}s and said so.")
         # A lookup that failed is not tried again for an hour, so the next check does not wait for it.
         err = alone()
@@ -156,8 +156,7 @@ def run_flow():
             lab.later(3600)
             _, err = lab.wallet("check", ref, addr, status=2)
             assert len(unread(err)) == 1 and f"but {DEFAULT} {why}. There is no earlier copy" in err, err
-        # One that knows another chain is an answer, but it does not know this one. What the first domain has said counts
-        # for a day, so one lookup is only for the rule.
+        # One that knows another chain is an answer, but it does not know this one.
         lab.answer(DEFAULT, "")
         none, err = lab.publish(place(chain + 2, 0, model), DEFAULT)
         assert "\nA new document:\n" in err and set(lab.document(none)) == {"format", "places"}, err
@@ -204,19 +203,27 @@ def run_flow():
         before, after = lab.document(first), lab.document(key)
         assert after.pop("places") and after == before, (before, after)
         lab.answer(DOMAIN, f"signed {key}")
-        # The wallet asked less than a day ago, so it does not ask again and does not know the notice yet.
-        lab.asked()
-        out, err = lab.wallet("check", ref, addr)
-        passes(out)
-        assert f"Notice from {DOMAIN}" not in err and lab.asked() == [record(DOMAIN)], err
-        lab.later(DAY)
-        out, err = lab.wallet("check", ref, addr)
-        passes(out)
         about = f"{DOMAIN}: The model describes eip155:{chain} only before {date}. The next fork changes the EVM."
         ended = f"{DOMAIN}: The model does not describe eip155:{chain} as it is since {date}. The next fork changes the EVM."
-        assert f"Notice from {about} It does not speak against this check." in err.splitlines(), err
-        asked = sorted(lab.asked())
-        assert asked == [record(DOMAIN), record(DOMAIN), DEFAULT], asked
+        # A saved rule needs no document. The wallet asked less than a day ago, so it does not ask again for one, and does
+        # not know the notice yet. Whoever names the domain reads the document, and it counts at once and from then on.
+        choice = Path(lab.lab.client["HOME"]) / "choice"
+        choice.mkdir()
+        (choice / "ethotype.toml").write_text(f'[properties]\nexit = {{ cid = "{prop}", source = "{DOMAIN}" }}\n')
+        lab.asked()
+        for name, known_now, wanted in (("exit", False, []), (ref, True, [record(DOMAIN)]), ("exit", True, [])):
+            out, err = lab.wallet("check", name, addr, cwd=choice)
+            passes(out)
+            assert (f"Notice from {about} It does not speak against this check." in err.splitlines()) == known_now, (name, err)
+            assert known_now or f"Notice from {DOMAIN}" not in err, err
+            asked = lab.asked()
+            assert asked == wanted, (name, asked)
+        # After a day the wallet asks both again.
+        for name in ("exit", ref):
+            lab.later(DAY)
+            passes(lab.wallet("check", name, addr, cwd=choice)[0])
+            asked = sorted(lab.asked())
+            assert asked == [record(DOMAIN), DEFAULT], asked
         shown, _ = lab.wallet("show", ref)
         assert f"Definitions  {model}\nNotice       {about}\nNotice       {DOMAIN}: " in shown, shown
 

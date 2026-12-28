@@ -748,7 +748,7 @@ An indexer is a service with a document that lists the proofs of everybody. It h
 | --- | --- |
 | `GET ADDRESS/document` | The bytes of its document, as `application/vnd.ipld.dag-cbor`, with the CID in quotation marks as `ETag`. With the same `If-None-Match` the answer is 304. |
 | `GET ADDRESS/ipfs/CID` | The bytes of a block that the document or one of its pages links, as `application/vnd.ipld.raw` |
-| `POST ADDRESS/document` | Takes a document with `proofs`, and with the proofs themselves in `blocks`. The answer is JSON, `{"document": CID, "proofs": [CID]}` with the proofs that it lists now, or `{"error": TEXT}`. |
+| `POST ADDRESS/document` | Takes a document with `proofs`, and with the proofs themselves in `blocks`. The answer is JSON, `{"document": CID, "proofs": [CID]}` with the proofs that it lists now, or `{"error": TEXT}`. `?name=DOMAIN`, up to 8 times, says who has published the rules. An indexer that does not know a rule can read these documents before it answers. |
 
 Both answers to `GET` have the header `Access-Control-Allow-Origin: *`, so that a page in a browser can read them. All answers have at most 1,048,576 bytes, and a reader follows no redirect. It checks each block against its CID, and the form of the document, because it knows no CID for that one.
 

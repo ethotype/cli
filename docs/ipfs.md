@@ -134,7 +134,7 @@ A check looks in this order and stops at the first proof that Lean accepts:
 3. in the other documents that you have read on this machine,
 4. at the indexers that `ethotype.eth` names, if it names any. An indexer is a service that collects the proofs of everybody.
 
-If nothing is found, the answer is UNKNOWN and says why. Pinning a proof alone does not advertise it to anybody.
+If nothing is found, the answer is UNKNOWN and says why. If a list has a proof and one of its blocks is gone, the answer names that block. An indexer that lists the same proof can still deliver it. Pinning a proof alone does not advertise it to anybody.
 
 Ethotype loads each list as a whole and searches it on your machine. So no publisher and no indexer learns from this which rule and contract you ask about. Whoever delivers a proof sees that you load it, unless it came with the document.
 
@@ -145,7 +145,7 @@ export ETHOTYPE_INDEXES="$document"
 ethotype check "$property" runtime.hex
 ```
 
-With `ETHOTYPE_GATEWAYS=none`, or with a node of your own in `IPFS_PATH`, no indexer is asked unless you name one in `ETHOTYPE_INDEXES`. One that you name also delivers the proofs that it lists, with their libraries, and is asked for nothing else.
+With `ETHOTYPE_GATEWAYS=none`, or with a node of your own in `IPFS_PATH`, no indexer is asked unless you name one in `ETHOTYPE_INDEXES`. No indexer is ever asked for anything but its list and the proofs on it, with their libraries.
 
 ### List your proofs
 
@@ -157,7 +157,7 @@ With `ETHOTYPE_GATEWAYS=none`, or with a node of your own in `IPFS_PATH`, no ind
 ethotype publish --to https://index.example.org
 ```
 
-The answer says which proofs are listed now. They come without your name. If you want the credit, publish them under a domain too.
+The answer says which proofs are listed now. They come without your name. The indexer gets the names of the domains that you took the rules from, as `ethotype.toml` has them. If it does not know a rule yet, it can look there. If you want the credit, publish them under a domain too.
 
 **For one reader.** Pass the CID of a proof, which `build` prints, to `ethotype check` with `--proof CID`.
 
@@ -165,7 +165,7 @@ One document has room for the proofs of most publishers. When it gets larger tha
 
 ### Mirror a release
 
-Pin the document on any node. That one pin keeps the rules with their models, the proofs with their libraries, and the code of the contracts that the publisher shares.
+Pin the document on any node. That one pin keeps the rules with their models, the proofs with their libraries, and the code of the contracts that the publisher shares. For a proof of somebody else, the document links the code if the node of the publisher has it.
 
 ```sh
 ipfs pin add "$document"

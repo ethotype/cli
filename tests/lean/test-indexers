@@ -176,6 +176,26 @@ def main():
             service.down = False
             service.asked()
 
+            # A document lists the proof and keeps its library, but a part of that is gone. The indexer has it.
+            partly = work / "partly-blocks"
+            partly.mkdir()
+            part = next(str(link) for link in undag(service.blocks[library])["parts"])
+            whole = undag((built / note["document"]).read_bytes())
+            theirs = document_block(rules=whole["rules"], proofs=whole["proofs"])
+            for block in (built / name for name in {path.name for path in built.iterdir()} - {part}):
+                (partly / block.name).write_bytes(block.read_bytes())
+            for block in (home, theirs):
+                (partly / cid(block, DAG)).write_bytes(block)
+            by_name = ("check", f"{cid(theirs, DAG)}/short", "token.hex")
+            said = wallet("partly", ETHOTYPE_BLOCKS=str(partly)).run(*by_name)
+            assert said.stdout.startswith("PASS ") and f"Could not retrieve {part}." in said.stderr, said
+            asked = service.asked()
+            assert asked[0] == "GET /document" and {line.removeprefix("GET /ipfs/").split("?")[0] for line in asked[1:]} == {part}, asked
+            # Without the indexer, the answer names the block and not only that there is no proof.
+            said = wallet("gap", ETHOTYPE_BLOCKS=str(partly), ETHOTYPE_INDEXES="none").run(*by_name, status=2)
+            assert "A proof is listed for this contract and rule, but it cannot be used." in said.stdout, said
+            assert f"Could not retrieve {part}." in said.stdout and not service.asked(), said
+
             # Whoever turns the gateways off, names other places or asks nobody has not asked for an indexer.
             quiet = {"off": {"ETHOTYPE_GATEWAYS": "none"}, "alone": {"ETHOTYPE_INDEXES": "none"},
                      "chosen": {"ETHOTYPE_INDEXES": cid(home, DAG)}, "nobody": {"ETHOTYPE_NOTICES": "none"}}

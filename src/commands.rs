@@ -395,7 +395,7 @@ pub static COMMANDS: [Command; 15] = [
              earlier one under the same name leaves a note that leads from the old one to the new one. ",
             publisher!(),
             " Without a domain and a node, --to hands the proofs to an indexer. It lists proofs of rules that others \
-             have published, so that a check finds them."
+             have published, so that a check finds them. It also learns which domains the rules were saved from."
         ),
         more: concat!(
             "In ethotype.toml, a project can say more for its document:\n",

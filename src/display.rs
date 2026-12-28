@@ -14,7 +14,7 @@ use crate::{
     world::World,
 };
 use serde_json::json;
-use std::{fmt::Write, path::Path, sync::OnceLock};
+use std::{collections::BTreeMap, fmt::Write, path::Path, sync::OnceLock};
 
 /// ethotype --version
 pub fn version() -> String {
@@ -262,8 +262,9 @@ impl Record {
     }
 }
 
-/// Print usable names. Descriptions only go to people, so that scripts can split each line.
-pub fn listing(catalog: &Catalog, source: Option<&str>, people: bool) -> String {
+/// Print usable names. Descriptions and what the publisher says against a rule only go to people, so that scripts can
+/// split each line.
+pub fn listing(catalog: &Catalog, source: Option<&str>, people: bool, remarks: &BTreeMap<String, String>) -> String {
     let prefix = source.map_or(String::new(), |source| format!("{source}/"));
     let width = catalog.entries.keys().map(String::len).max().unwrap_or(0);
     let mut lines = vec![];
@@ -271,6 +272,7 @@ pub fn listing(catalog: &Catalog, source: Option<&str>, people: bool) -> String 
         lines.push(format!("{prefix}{label:<width$}  {key}"));
         let summary = catalog.notes.get(label).and_then(|note| note.get("summary"));
         lines.extend(summary.filter(|_| people).map(|summary| format!("  {summary}")));
+        lines.extend(remarks.get(key).filter(|_| people).map(|text| format!("  Notice: {text}")));
     }
     if source.is_none() {
         lines.push("\nUse ethotype list --all for known catalogs and fetched copies.".into());
@@ -418,10 +420,15 @@ mod tests {
         let entries = BTreeMap::from([("a".to_string(), "bafyx".to_string()), ("long".into(), "bafyy".into())]);
         let notes = BTreeMap::from([("a".to_string(), note(&[("summary", "Is it?")]).1)]);
         let known = Catalog { entries, notes, ..Catalog::default() };
-        assert_eq!(listing(&known, Some("a.b"), false), "a.b/a     bafyx\na.b/long  bafyy");
-        assert_eq!(listing(&known, Some("a.b"), true), "a.b/a     bafyx\n  Is it?\na.b/long  bafyy");
+        let none = BTreeMap::new();
+        assert_eq!(listing(&known, Some("a.b"), false, &none), "a.b/a     bafyx\na.b/long  bafyy");
+        assert_eq!(listing(&known, Some("a.b"), true, &none), "a.b/a     bafyx\n  Is it?\na.b/long  bafyy");
+        let remarks = BTreeMap::from([("bafyx".to_string(), "It is wrong.".to_string())]);
+        assert_eq!(listing(&known, Some("a.b"), false, &remarks), "a.b/a     bafyx\na.b/long  bafyy");
+        let text = "a.b/a     bafyx\n  Is it?\n  Notice: It is wrong.\na.b/long  bafyy";
+        assert_eq!(listing(&known, Some("a.b"), true, &remarks), text);
         assert!(
-            listing(&known, None, false)
+            listing(&known, None, false, &none)
                 .ends_with("\n\nUse ethotype list --all for known catalogs and fetched copies.")
         );
         let data = Overview { catalogs: BTreeMap::from([("a.b".to_string(), known.entries)]), fetched: vec![] };

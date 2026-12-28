@@ -120,7 +120,8 @@ Ethotype downloads a whole document and looks for the rule and its model on your
 
 A check must not get slow or fail because of a list. So Ethotype keeps what the last document of each domain says about this, with the time, in `$XDG_CACHE_HOME/ethotype/notices`, normally `~/.cache/ethotype/notices`.
 
-- A copy that is less than a day old is used, and nobody is asked.
+- A command that names a domain, like `ethotype check example.org/size-limit`, reads its document in any case. What it says counts at once and takes the place of the copy.
+- Otherwise a copy that is less than a day old is used, and nobody is asked. This is so for `ethotype.eth` and for a rule that you have saved.
 - After a day Ethotype asks again, beside the check. It waits at most four seconds for the answer, counted from the start of the lookup.
 - If asking fails, the check uses the copy and gives its verdict. It asks again after an hour at the earliest.
 - If no answer came in the four seconds, the next lookup gets eight, and those after it sixteen, until the domain answers. So a slow network gets the list in the end. Where the lookup is blocked, one check in an hour takes up to sixteen seconds.
@@ -137,7 +138,7 @@ A document that is named by its CID is read each time and has no copy. The check
 
 This has a price, and you should know it:
 
-- **A new notice reaches a machine up to a day late.**
+- **A new notice of `ethotype.eth`, or one about a rule that you have saved, reaches a machine up to a day late.**
 - **Whoever can block the lookup can hide a new notice.** That is somebody who controls your network, your resolver or the gateways. For a name in ENS one of the two Ethereum services is enough, with an answer that differs. For a week after the last read nothing shows this. After that every check says that the list could not be read, for as long as the lookup is blocked, and still gives its verdict. A script that does not read stderr or `unread_notice_lists` never notices.
 - **Whoever can answer DNS in place of the domain can repeat an old signed answer.** It names the old document, and the machine takes that for a fresh read. So a new notice stays hidden without a sign until the old signature expires. The zone decides when that is, often after days or weeks. Then the week above begins.
 - **Two Ethereum services that lie in the same way can replace the list of `ethotype.eth`**, or of another name in ENS. They can name an old document, which hides a new notice for as long as they do. They can also name one of their own, with notices that nobody has published, or without one that your machine has read before.
