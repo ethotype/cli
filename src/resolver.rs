@@ -129,13 +129,18 @@ impl Search<'_> {
                 header.is_ok_and(|header| header.claim == Claim::Pass)
             };
             let mut fetched = 0;
-            offers(self.world, prop, code, None, self.left, &mut |block| {
+            let found = offers(self.world, prop, code, None, self.left, &mut |block| {
                 fetched += 1;
                 if usable(&block) && !own.contains(&block) {
                     blocks.push(block);
                 }
                 Ok(blocks.len() < MAX_PREMISE && fetched < MAX_OFFERS)
-            })?;
+            });
+            // Then nobody knows whether there is one. The next proof can do without this premise.
+            match found {
+                Err(err) if !self.chosen => self.left.add(self.world, err),
+                found => found?,
+            }
         } else {
             blocks.extend(self.world.saved(prop, code).into_iter().take(MAX_PREMISE).map(|(_, block)| block));
         }
@@ -576,6 +581,23 @@ mod tests {
         assert_eq!(search(&world).len(), MAX_OFFERS);
         let last = world.offer(&target, PROXY, &proof_of(&target, PROXY, &Header::new(Claim::Pass), "last"));
         assert_eq!(search(&world), [last]);
+    }
+
+    #[test]
+    fn a_list_that_is_gone_ends_no_search() {
+        let mut world = world();
+        let gone = key("gone");
+        (world.chosen, world.broken) = (Some(gone.clone()), vec![gone]);
+        // Nobody can say whether there is a proof of its premise.
+        let needy = offer(&mut world, "target", PROXY, &["0:root"], "");
+        let good = offer(&mut world, "target", PROXY, &[], "");
+        assert_eq!(candidates(&world, &[PROXY], 9), [[(good, vec![0])]]);
+        // Whoever has chosen it learns why it cannot be used.
+        let (target, codes) = (key("target"), [PROXY.to_vec()]);
+        let (rule, mut before) = (&world.rules[&target], Tried::default());
+        let ask = &mut |_| panic!("no evidence");
+        let found = resolve(&world, &target, rule, &codes, Some(&Proof::Cid(needy)), &mut before, ask);
+        assert_eq!(found.unwrap_err().text, "Could not read a list of proofs. It is gone");
     }
 
     #[test]

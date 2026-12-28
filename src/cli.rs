@@ -2126,7 +2126,8 @@ mod tests {
             world.list(UP, &prop, b"\0", &lacks(premise));
             prop
         });
-        assert!(out.starts_with("UNKNOWN IPFS proof discovery failed.") && !out.contains(UP), "{out}");
+        assert!(out.starts_with("UNKNOWN source=runtime No valid proof found") && !out.contains(UP), "{out}");
+        assert!(out.contains("cannot be used. Could not read a list of proofs. It is gone"), "{out}");
     }
 
     /// The search stops at the first proof that Lean accepts. What it has not needed can be slow, down or incomplete.
