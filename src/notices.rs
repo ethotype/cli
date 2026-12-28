@@ -404,14 +404,28 @@ pub fn heard(source: &str, at: u64, now: u64, Document { replaced, places, index
 /// What the publisher of a list of rules says there about each of them that is wrong or outdated, by the CID of the rule.
 pub fn remarks(source: &str) -> BTreeMap<String, String> {
     let source = Source::new(source);
-    let known = |heard: &Vec<Heard>| {
-        heard.iter().rev().find(|heard| heard.source == source).map(|heard| Rc::new(heard.said.said()))
+    let known = |heard: &Vec<Heard>| heard.iter().rev().find(|heard| heard.source == source).cloned();
+    let Some(Heard { at, said, proved, .. }) = HEARD.with_borrow(known) else { return BTreeMap::new() };
+    let mut published = vec![said];
+    // An answer without a signature takes away nothing that an earlier one with a signature has said.
+    if let Source::Domain(domain) = &source
+        && !proved
+    {
+        published.extend(load(domain, at).and_then(|kept| kept.read).map(|read| read.published));
+    }
+    let voice = |published: &Published| Voice {
+        source: source.to_string(),
+        author: true,
+        home: source.is_default(),
+        said: Rc::new(published.said()),
     };
-    let Some(said) = HEARD.with_borrow(known) else { return BTreeMap::new() };
-    let voices = [Voice { source: source.to_string(), author: true, home: source.is_default(), said: said.clone() }];
-    let about = |old: &String| (old.clone(), replacements(&voices, Used::Rule(old)).into_iter().map(|told| told.text));
-    let found = said.replaced.iter().map(|row| about(&row.old));
-    let found = found.map(|(old, texts)| (old, texts.collect::<Vec<_>>().join(" ")));
+    let voices: Vec<_> = published.iter().map(voice).collect();
+    let about = |old: &String| {
+        let told = replacements(&voices, Used::Rule(old));
+        let texts: Vec<_> = together(told.iter()).into_iter().map(|(_, told)| &*told.text).collect();
+        (old.clone(), texts.join(" "))
+    };
+    let found = voices.iter().flat_map(|voice| &voice.said.replaced).map(|row| about(&row.old));
     found.filter(|(_, text)| !text.is_empty()).collect()
 }
 
@@ -1078,21 +1092,31 @@ impl Scope<'_> {
         self.watch.chosen.as_ref().is_some_and(Vec::is_empty)
     }
 
-    /// Every source that counts here, and those that could not be read. The user reads once about each of these.
-    fn heard(&self) -> (Vec<Voice>, Vec<Unread>) {
-        self.watch.collect();
+    /// Every source that counts here, as far as the command knows it by now.
+    fn voices(&self) -> Vec<Voice> {
         let got = self.watch.got.borrow();
-        let (mut voices, mut unread) = (vec![], vec![]);
         // Whom the user names stands for the author and for the default, so everything that one of them says counts.
         let named = self.watch.chosen.is_some();
-        for source in sources(self.watch.chosen.clone(), self.from) {
-            let known = got.iter().find(|got| got.source == source);
-            voices.extend(known.map(|got| Voice {
+        let voice = |source: Source| {
+            let got = got.iter().find(|got| got.source == source)?;
+            Some(Voice {
                 source: source.to_string(),
                 author: named || self.from.iter().any(|name| Source::new(name) == source),
                 home: named || source.is_default(),
                 said: got.said.clone(),
-            }));
+            })
+        };
+        let own = Voice { source: catalog::FILE.into(), author: true, home: false, said: self.watch.own.clone() };
+        sources(self.watch.chosen.clone(), self.from).into_iter().filter_map(voice).chain([own]).collect()
+    }
+
+    /// Every source that counts here, and those that could not be read. The user reads once about each of these.
+    fn heard(&self) -> (Vec<Voice>, Vec<Unread>) {
+        self.watch.collect();
+        let got = self.watch.got.borrow();
+        let mut unread = vec![];
+        for source in sources(self.watch.chosen.clone(), self.from) {
+            let known = got.iter().find(|got| got.source == source);
             let unasked = Problem { why: "It was not asked".into(), instead: Instead::Nothing };
             let Some(problem) = known.map_or(Some(&unasked), |got| got.problem.as_ref()) else { continue };
             unread.push((source.to_string(), problem.instead));
@@ -1109,8 +1133,7 @@ impl Scope<'_> {
                 self.watch.told.borrow_mut().push(source);
             }
         }
-        voices.push(Voice { source: catalog::FILE.into(), author: true, home: false, said: self.watch.own.clone() });
-        (voices, unread)
+        (self.voices(), unread)
     }
 
     /// The services that know more proofs, as `DEFAULT` names them. None if it has the format of version 0.3, if it
@@ -1128,6 +1151,16 @@ impl Scope<'_> {
         let got = got.iter().find(|got| got.source.is_default())?;
         let lost = got.problem.as_ref().is_some_and(|problem| matches!(problem.instead, Instead::Nothing));
         (!lost).then(|| got.said.places.iter().flatten().any(|row| row.names(model)))
+    }
+
+    /// What the sources say against this rule. For a check that found no proof, so nobody is told whose document could not
+    /// be read: there is no verdict that a notice could change.
+    pub fn against(&self, prop: &str) -> Option<String> {
+        self.watch.collect();
+        let told = replacements(&self.voices(), Used::Rule(prop));
+        let told = together(told.iter().filter(|told| told.against));
+        let texts: Vec<_> = told.iter().map(|(sources, told)| format!("{sources}: {}", told.text)).collect();
+        (!texts.is_empty()).then(|| texts.join(" "))
     }
 
     /// Everything that the sources say about this rule, its model and the programs that check, one line each, as
@@ -3513,8 +3546,19 @@ mod tests {
             asked(&world);
             answers(&world, "mine", false);
             assert_eq!(asked(&world), (0, 0));
+            // Without a proof the answer still names the notice, and nobody is told to prove such a rule.
+            let proofs = std::mem::take(&mut world.proofs);
+            let indexed = std::mem::replace(&mut world.indexed, false);
+            let none = format!("UNKNOWN source=runtime {DOMAIN} lists no proof for this contract and rule.");
+            for name in [&*rule, "mine"] {
+                let (exit, out, _) = run(&world, &["check", name, &code]);
+                assert_eq!((exit, out), (2, format!("{none} {wrong}\n")), "{name}");
+            }
             // The publisher can take a notice back in the same way.
             publish(&mut world, &[], &[]);
+            let hint = format!("To prove it yourself, run ethotype prove {rule} {}", display::shell(&code));
+            assert_eq!(run(&world, &["check", &rule, &code]).1, format!("{none} {hint}\n"));
+            (world.proofs, world.indexed) = (proofs, indexed);
             answers(&world, &rule, true);
             answers(&world, "mine", true);
             // A document that is read only for its proofs counts as well.
@@ -3529,6 +3573,7 @@ mod tests {
             publish(&mut world, &[], &[]);
             world.unsigned.push(DOMAIN.into());
             assert!(run(&world, &["show", &rule]).1.contains(&wrong));
+            assert!(run(&world, &["list", DOMAIN]).2.contains(&line));
             assert_eq!(run(&world, &["check", &rule, &code]).1, "UNKNOWN Unsigned\n");
             answers(&world, "mine", false);
             // But what it says against a rule is worth reading, and no check uses it.

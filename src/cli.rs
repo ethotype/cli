@@ -394,27 +394,37 @@ impl<'a> Question<'a> {
             let refused = if known { silent } else { "is not valid for this contract and rule." };
             return Ok(format!("The supplied proof {}", if uncovered { UNCOVERED } else { refused }));
         }
+        let unread = unread.unwrap_or_default();
         if known {
             let why = if uncovered { UNCOVERED } else { silent };
-            return Ok(format!("The proof for this contract and rule {why}{}", unread.unwrap_or_default()));
+            return Ok(format!("The proof for this contract and rule {why}{unread}"));
         }
         if attempted {
             let refused = "No valid proof found for this contract and rule. Lean refused the ones that exist.";
             let left = left.map_or(String::new(), |why| format!(" Another one that is listed cannot be used. {why}"));
-            return Ok(format!("{refused}{left}{}", unread.unwrap_or_default()));
+            return Ok(format!("{refused}{left}{unread}"));
         }
         if let Some(why) = left {
             let listed = "A proof is listed for this contract and rule, but it cannot be used.";
-            return Ok(format!("{listed} {why}{}", unread.unwrap_or_default()));
+            return Ok(format!("{listed} {why}{unread}"));
         }
-        // Without an index nothing was looked up. That is not the same as nothing found, and the user can change it.
+        let publisher = self.given.reference.and_then(origin).or(self.given.source);
         let mut reason = if self.world.indexed()? {
-            format!("No published proof found for this contract and rule.{}", unread.unwrap_or_default())
+            format!("No published proof found for this contract and rule.{unread}")
+        } else if let Some(source) = publisher.filter(|_| unread.is_empty()) {
+            // It was read, and it is all there was to ask.
+            let source = if root::is_key(source) { "The document" } else { source };
+            format!("{source} lists no proof for this contract and rule.")
         } else {
+            // Nothing was looked up. That is not the same as nothing found, and the user can change it.
             let advice = " Name the rule as DOMAIN/NAME, or use --proof CID_OR_FILE.";
             let nowhere = "No proof can be found without a document that lists proofs, or a proof file.";
-            format!("{nowhere}{}", unread.unwrap_or(advice))
+            format!("{nowhere}{}", if unread.is_empty() { advice } else { unread })
         };
+        // Nobody should put work into a proof of a rule that is wrong.
+        if let Some(notice) = self.given.notices.against(self.prop) {
+            return Ok(format!("{reason} {notice}"));
+        }
         if let Some(name) = self.given.reference.filter(|name| content::slug(name) || origin(name).is_some()) {
             let chain = record.target.is_empty() || record.target.starts_with("0x");
             let file = if chain { "FILE".into() } else { display::shell(&record.target) };
@@ -2012,10 +2022,11 @@ mod tests {
     fn a_source_is_only_asked_if_it_can_help() {
         let (mut world, index) = (Fake::new(), cid(b"index", Codec::Dag));
         let (prop, code) = choice(&world);
-        // The root names no index. Nothing new to look at, and the answer is the one without a root.
+        // The root names no index. Nothing new to look at, and the answer says so.
         name_index(&mut world, None);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
-        assert!(status == 2 && out.starts_with(&format!("UNKNOWN source=runtime {NOWHERE}")), "{out}");
+        let none = format!("UNKNOWN source=runtime {DOMAIN} lists no proof for this contract and rule. To prove it");
+        assert!(status == 2 && out.starts_with(&none), "{out}");
         let calls = world.calls.take();
         let count = |word: &str| calls.iter().filter(|call| call.starts_with(word)).count();
         assert_eq!((count("discover"), count("domain")), (1, 1));
