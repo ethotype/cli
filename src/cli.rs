@@ -11,7 +11,7 @@ use crate::{
     ethereum::{Snapshot, Target},
     http, identity,
     inputs::{self, Wallet},
-    invalid, json, lean, library, limits,
+    invalid, ipfs, json, lean, library, limits,
     models::Rule,
     need,
     notices::{self, Effect, Scope, Watch},
@@ -126,6 +126,22 @@ struct Given<'a> {
     notices: Scope<'a>,
 }
 
+/// What a search could not read. The answer says so.
+#[derive(Default)]
+struct Unread {
+    /// The source of a saved choice, if its document was needed to find proofs.
+    source: Option<String>,
+    /// Everything else, as sentences with a space before each.
+    more: String,
+}
+
+impl Unread {
+    fn text(&self) -> String {
+        let source = self.source.as_ref().map(|source| format!(" The document of {source} could not be read."));
+        source.unwrap_or_default() + &self.more
+    }
+}
+
 /// One rule to check.
 struct Question<'a> {
     world: &'a dyn World,
@@ -202,20 +218,19 @@ impl<'a> Question<'a> {
         Ok(done)
     }
 
-    /// Unverified evidence. Proofs in this directory come first, then published ones. Returns a sentence about what could
-    /// not be read: the document of a saved choice if it was needed to find proofs, or the list of a default indexer.
+    /// Unverified evidence. Proofs in this directory come first, then published ones. Returns what could not be read.
     fn candidates(
         &self,
         codes: &[Vec<u8>],
         // Lean sees each proof once, however many searches there are.
         tried: &mut Tried,
         visit: &mut dyn FnMut(Vec<Evidence>) -> Result<bool>,
-    ) -> Result<Option<String>> {
+    ) -> Result<Unread> {
         // Another rule of this command can have needed them. Here all others come first again.
         library::ask_too(vec![]);
         let mut here = Tried::default();
         if self.given.proof.is_none() && self.saved(codes, false, &mut here, visit)? {
-            return Ok(None);
+            return Ok(Unread::default());
         }
         match self.given.proof {
             Some(Proof::Block(_)) => {}
@@ -226,16 +241,16 @@ impl<'a> Question<'a> {
         let asked = self.world.sources();
         let first = self.published(codes, tried, visit);
         if self.given.proof.is_some() {
-            return first.map(|_| None);
+            return first.map(|_| Unread::default());
         }
         let mut again = || Ok(self.saved(codes, true, &mut here, visit)? || self.published(codes, tried, visit)?);
-        let (found, unread) = match self.given.source {
+        let (found, source) = match self.given.source {
             Some(source) => self.source(source, &asked, first, &mut again),
             None => (first, None),
         };
-        let unread = unread.map(|source| format!(" The document of {source} could not be read."));
+        let mut unread = Unread { source, more: String::new() };
         match found {
-            Ok(true) => return Ok(None),
+            Ok(true) => return Ok(Unread::default()),
             Err(err) if err.kind != Kind::Ipfs => return Err(err),
             _ => {}
         }
@@ -250,16 +265,27 @@ impl<'a> Question<'a> {
             return found.map(|_| unread);
         }
         self.world.progress(&format!("Asking {} for its proofs…", new.join(", ")));
+        // The user has not chosen these services. One that is down only leaves a remark, and no search asks it. So each
+        // of them is read before, with its pages.
+        let read = |source: &String| {
+            let ask = |part: &str| self.world.index(part);
+            matches!(ipfs::each(std::slice::from_ref(source), &ask, &mut |_| Ok(true)), Ok(None))
+        };
+        let (new, down): (Vec<_>, Vec<_>) = new.into_iter().partition(read);
+        if !down.is_empty() {
+            unread.more = format!(" The list of {} could not be read.", down.join(" and of "));
+        }
+        let failed = |err: Error| Error::new(err.kind, format!("{err}{}", unread.more));
+        library::ask_too(new.clone());
+        if new.is_empty() {
+            return found.map_err(failed).map(|_| unread);
+        }
         match (again(), found) {
-            (Ok(true), _) => Ok(None),
+            (Ok(true), _) => Ok(Unread::default()),
             (Err(err), _) if err.kind != Kind::Ipfs => Err(err),
             // What failed before has failed again.
-            (_, Err(err)) => Err(err),
-            // The user has not chosen these services. So one that is down leaves the answer as it is without it.
-            (Err(_), Ok(_)) => {
-                let lost = format!(" The list of {} could not be read.", new.join(", "));
-                Ok(Some(unread.unwrap_or_default() + &lost))
-            }
+            (_, Err(err)) => Err(failed(err)),
+            (Err(err), Ok(_)) if unread.source.is_none() => Err(failed(err)),
             _ => Ok(unread),
         }
     }
@@ -353,7 +379,7 @@ impl<'a> Question<'a> {
         let unread = match searched {
             Ok(unread) => unread,
             // What is known about other targets stays.
-            Err(err) if answered => Some(format!(" The search for another one failed. {err}")),
+            Err(err) if answered => Unread { source: None, more: format!(" The search for another one failed. {err}") },
             Err(err) if uncovered[0] => {
                 let text =
                     format!("The proof for this contract and rule {UNCOVERED} The search for another one failed.");
@@ -371,8 +397,7 @@ impl<'a> Question<'a> {
             let outcome = match result {
                 Some(outcome) => outcome,
                 None => {
-                    let reason =
-                        self.reason(record, attempted, known, uncovered[at], left.as_deref(), unread.as_deref())?;
+                    let reason = self.reason(record, attempted, known, uncovered[at], left.as_deref(), &unread)?;
                     let line = harmless(&format!("UNKNOWN {provenance} {reason}"));
                     if at == 0 {
                         (record.verdict, record.reason) = ("UNKNOWN".into(), Some(reason));
@@ -394,14 +419,14 @@ impl<'a> Question<'a> {
         known: bool,
         uncovered: bool,
         left: Option<&str>,
-        unread: Option<&str>,
+        unread: &Unread,
     ) -> Result<String> {
         let silent = "has no answer for these values.";
         if self.given.proof.is_some() {
             let refused = if known { silent } else { "is not valid for this contract and rule." };
             return Ok(format!("The supplied proof {}", if uncovered { UNCOVERED } else { refused }));
         }
-        let unread = unread.unwrap_or_default();
+        let (source, unread) = (&unread.source, unread.text());
         if known {
             let why = if uncovered { UNCOVERED } else { silent };
             return Ok(format!("The proof for this contract and rule {why}{unread}"));
@@ -417,15 +442,15 @@ impl<'a> Question<'a> {
         }
         let mut reason = if self.world.indexed()? {
             format!("No published proof found for this contract and rule.{unread}")
-        } else if let Some(source) = self.given.publisher.filter(|_| unread.is_empty()) {
+        } else if let Some(source) = self.given.publisher.filter(|_| source.is_none()) {
             // It was read, and it is all there was to ask.
             let source = if root::is_key(source) { "The document" } else { source };
-            format!("{source} lists no proof for this contract and rule.")
+            format!("{source} lists no proof for this contract and rule.{unread}")
         } else {
             // Nothing was looked up. That is not the same as nothing found, and the user can change it.
             let advice = " Name the rule as DOMAIN/NAME, or use --proof CID_OR_FILE.";
             let nowhere = "No proof can be found without a document that lists proofs, or a proof file.";
-            format!("{nowhere}{}", if unread.is_empty() { advice } else { unread })
+            format!("{nowhere}{}{unread}", if source.is_none() { advice } else { "" })
         };
         // Nobody should put work into a proof of a rule that is wrong.
         if let Some(notice) = self.given.notices.against(self.prop) {
@@ -1986,25 +2011,97 @@ mod tests {
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, err) = run(&world, &["check", &top, &code]);
         assert!(status == 0 && out.contains(&format!("components={leaf}")) && err.contains(&asking), "{out}{err}");
-        // One that is down leaves the answer as it is without it, with a word about the service.
+    }
+
+    const DOWN: &str = "https://down.example.org";
+    const UP: &str = "https://up.example.org";
+
+    /// What a check says if ethotype.eth names these services, and how many proofs Lean has seen. DOWN has no answer, and
+    /// UP lists a proof of another rule. fill makes the rest of the world and returns the rule to check.
+    fn beside(services: &[&str], fill: &dyn Fn(&mut Fake) -> String) -> (String, usize) {
         library::start(None);
-        world.saved = vec![];
-        world.broken.push(INDEXER.into());
-        let (status, out, _) = run(&world, &["check", &prop, &code]);
-        let nothing = "UNKNOWN source=runtime No published proof found for this contract and rule.";
-        let lost = format!("The list of {INDEXER} could not be read.");
-        assert!(status == 2 && out.starts_with(&format!("{nothing} {lost}")), "{out}");
-        // The user hears of the source of a saved choice too.
-        library::start(None);
-        world.file(catalog::FILE, format!("[properties]\nmine = {{ cid = \"{prop}\", source = \"gone.example\" }}\n"));
-        let (status, out, _) = run(&world, &["check", "mine", &code]);
-        let gone = "The document of gone.example could not be read.";
-        assert!(status == 2 && out.contains(&format!("{gone} {lost}")), "{out}");
-        // Whoever names a service wants its answer.
-        library::start(None);
-        world.chosen = Some(INDEXER.into());
-        let (status, out, _) = run(&world, &["check", &prop, &code]);
-        assert!(status == 2 && out.starts_with("UNKNOWN IPFS proof discovery failed."), "{out}");
+        let mut world = Fake { notices: None, broken: vec![DOWN.into()], ..Fake::new() };
+        let model = Some(identity::model_cid(term().model()));
+        let place = Place { chain: "eip155:1".into(), model, ..Place::default() };
+        let indexers = services.iter().map(|name| name.to_string()).collect();
+        let home =
+            world.block(&Document { indexers, places: vec![place], ..Document::default() }.raw().unwrap(), Codec::Dag);
+        world.lists.insert("ethotype.eth".into(), Some(home));
+        world.list(UP, &key(&other()), b"\0", &made(&key(&other()), b"\0", "another rule"));
+        let rule = fill(&mut world);
+        let code = world.file("one.hex", "0x00");
+        let (status, out, err) = run(&world, &["check", &rule, &code]);
+        assert!(status == 2 && err.contains("Asking") != services.is_empty(), "{out}{err}");
+        let place = world.folder.path().display().to_string();
+        (out.replace(&place, ""), world.verified.take().len())
+    }
+
+    /// The user has not chosen these services. So one that is down changes nothing but a remark.
+    #[test]
+    fn an_indexer_that_is_down_leaves_every_answer_as_it_is_without_it() {
+        let remark = format!(" The list of {DOWN} could not be read.");
+        let same = |start: &str, seen: usize, fill: &dyn Fn(&mut Fake) -> String| {
+            let without = beside(&[], fill);
+            assert!(without.0.starts_with(&format!("UNKNOWN {start}")) && without.1 == seen, "{start} {without:?}");
+            let (out, verified) = beside(&[DOWN], fill);
+            assert_eq!(out.matches(&remark).count(), 1, "{out}");
+            assert_eq!((out.replace(&remark, ""), verified), without);
+            // One that works has nothing here, and is not named with the other one.
+            let (out, verified) = beside(&[DOWN, UP], fill);
+            assert!(out.contains(&remark) && !out.contains(UP) && verified == seen, "{start} {out}");
+            assert_eq!(out.contains("discovery failed"), without.0.contains("discovery failed"), "{out}");
+        };
+        let index = || cid(b"of the publisher", Codec::Dag);
+        let lacks = |lacking: Header| proof_of(&key(&term()), &lacking, b"\0", "");
+        let library = || Header { library: Some(cid(b"library", Codec::Dag)), ..Header::new(Claim::Pass) };
+        let known = |world: &mut Fake, proofs: &[Vec<u8>]| {
+            let prop = world.publish(&term());
+            library::saw(DOMAIN, None, &[index()]);
+            for proof in proofs {
+                world.list(&index(), &prop, b"\0", proof);
+            }
+            prop
+        };
+        // Nobody else is there to ask. The advice stays.
+        same("source=runtime No proof can be found without a document that", 0, &|world| world.publish(&term()));
+        same(&format!("source=runtime {DOMAIN} lists no proof for this contract and rule."), 0, &|world| {
+            let rules = catalog(&[("rule", &world.publish(&term()))]);
+            world.domains.insert(DOMAIN.into(), world.root(&rules, &[]));
+            format!("{DOMAIN}/rule")
+        });
+        // Another list has a proof that is refused, or that lacks something. The answer says what.
+        same("source=runtime No valid proof found for this contract and rule.", 1, &|world| {
+            world.verdicts.borrow_mut().push_back(Unknown);
+            known(world, &[made(&key(&term()), b"\0", "refused")])
+        });
+        let unusable = "source=runtime A proof is listed for this contract and rule, but it cannot be used. No block";
+        same(unusable, 0, &|world| known(world, &[lacks(library())]));
+        same(unusable, 0, &|world| {
+            let premise = Header { premises: vec![(vec![0], key(&other()))], ..Header::new(Claim::Pass) };
+            world.publish(&other());
+            // UP has the other rule, but not this proof of it.
+            world.indexes.clear();
+            world.list(UP, &key(&term()), b"\x01", b"about another contract");
+            known(world, &[lacks(premise), lacks(library())])
+        });
+        // The document of a publisher cannot be read. That was an error before, and it stays one.
+        same("IPFS proof discovery failed.", 0, &|world| {
+            world.broken.push(index());
+            known(world, &[])
+        });
+        // If the search with a service that works fails because of somebody else, the service is not to blame.
+        let (out, _) = beside(&[UP], &|world| {
+            let gone = cid(b"gone", Codec::Dag);
+            let prop = known(world, &[made(&key(&term()), b"\0", "refused")]);
+            library::saw("gone.example", None, std::slice::from_ref(&gone));
+            world.broken.push(gone);
+            world.verdicts.borrow_mut().push_back(Unknown);
+            world.indexes.remove(UP);
+            let premise = Header { premises: vec![(vec![0], world.publish(&other()))], ..Header::new(Claim::Pass) };
+            world.list(UP, &prop, b"\0", &lacks(premise));
+            prop
+        });
+        assert!(out.starts_with("UNKNOWN IPFS proof discovery failed.") && !out.contains(UP), "{out}");
     }
 
     /// "No proof found" would hide that there is one, and which block is missing.

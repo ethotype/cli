@@ -172,8 +172,9 @@ def main():
             assert one.run(*check).stdout.startswith("PASS ") and service.asked() == ["GET /document"]
             # A wallet without one has the answer that it would have without the indexer, and a word about that.
             said = wallet("late").run(*check, status=2)
-            nothing = "UNKNOWN source=runtime No published proof found for this contract and rule."
-            assert said.stdout.startswith(f"{nothing} The list of {address} could not be read. To prove it yourself, "), said
+            remark = f" The list of {address} could not be read."
+            alone = wallet("late-alone", ETHOTYPE_INDEXES="none").run(*check, status=2)
+            assert remark in said.stdout and said.stdout.replace(remark, "") == alone.stdout, (said, alone)
             # Whoever has chosen this one wants to know why it has no answer.
             said = wallet("late-own", ETHOTYPE_INDEXES=address).run(*check, status=2)
             assert said.stdout.startswith("UNKNOWN IPFS proof discovery failed.") and f"{address} has no answer." in said.stdout, said

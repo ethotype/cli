@@ -555,13 +555,20 @@ pub mod fake {
         }
 
         fn index(&self, source: &str) -> Result<Listing> {
+            if self.indexes.contains_key(source) || self.broken.iter().any(|known| known == source) {
+                return self.listing(source);
+            }
             let raw = self.get(source, crate::limits::BLOCK)?;
             if valid(source, Codec::Raw) { Listing::raw(&raw) } else { Listing::decode(&raw) }
         }
 
         fn indexed(&self) -> Result<bool> {
-            let known =
-                |source: &String| self.indexes.contains_key(source) || self.blocks.borrow().contains_key(source);
+            // One that is down is a place to look all the same.
+            let known = |source: &String| {
+                self.indexes.contains_key(source)
+                    || self.blocks.borrow().contains_key(source)
+                    || self.broken.contains(source)
+            };
             Ok(self.indexed || self.sources()?.iter().any(known))
         }
 
