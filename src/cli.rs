@@ -881,7 +881,15 @@ fn plan<'a>(world: &dyn World, args: &'a Args, part: &Part) -> Result<Plan<'a>> 
         );
         base = None;
     }
-    let whole = make(base.as_ref().map(read).transpose().map_err(unread)?)?;
+    let from = |key: &String| {
+        read(key).map_err(|err| {
+            // The block is there, so another try will not help: it is damaged, or another version has written it.
+            let hopeless = is_document(key).unwrap_or(false);
+            let anew = if hopeless { ". To give up all that it says and begin anew, add --on none" } else { "" };
+            unread(Error::new(err.kind, format!("{err}{anew}")))
+        })
+    };
+    let whole = make(base.as_ref().map(from).transpose()?)?;
     let undescribed = undescribed(world, &whole.document)?;
     Ok(Plan { domain: Some(domain), present, trusted, base, whole, undescribed })
 }
@@ -3050,11 +3058,17 @@ mod tests {
                     "what {domain} publishes now could not be read, and a new document could drop its warnings"
                 );
                 refused(&args, &[&why, reason]);
+                // Only what will never be readable is worth giving up, and not what nobody has sent this time.
+                let err = run(&world, &args).2;
+                assert_eq!(err.contains("begin anew, add --on none\n"), domain == "later.org", "{err}");
                 // The word of the user is no way around it. A document that is there is an error of its own.
                 let first = [&args[..], &["--first"]].concat();
                 let found = format!("{domain} has a document already");
                 refused(&first, &[if domain == "later.org" { &found } else { &why }]);
             }
+            // That way out works.
+            let (status, _, err) = run(&world, &[&command[..], &["--domain", "later.org", "--on", "none"]].concat());
+            assert!(status == 0 && err.contains("Put this record in place of the present one:"), "{err}");
             // No record, and nothing proves that. The message has the command for somebody who knows better.
             let args = [&command[..], &["--domain", "plain.org"]].concat();
             let next = format!("publish its first document with ethotype {} --first", args.join(" "));

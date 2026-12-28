@@ -285,12 +285,13 @@ fn patient(call: Call, waiting: &Waiting, method: &str, params: Value) -> Result
 
 fn chain(method: &str, params: Value) -> Result<Value> {
     static BLOCKS: Waiting = Waiting::new(PAUSE, PATIENCE);
-    static CHAIN: Waiting = Waiting::new(PAUSE, PATIENCE);
     if method == CHAIN_ID && endpoint("ETH_RPC_URL").is_none() {
         // A public service was chosen because it has named mainnet. Nothing else can come out of asking it again.
         return public().map(|_| json!("0x1"));
     }
-    patient(&|method, params| rpc(method, params), if method == CHAIN_ID { &CHAIN } else { &BLOCKS }, method, params)
+    // Lean can run for minutes between two such questions, so each of them has its own time.
+    let chain = Waiting::new(PAUSE, PATIENCE);
+    patient(&|method, params| rpc(method, params), if method == CHAIN_ID { &chain } else { &BLOCKS }, method, params)
 }
 
 #[derive(Debug, Clone, Default)]
