@@ -2377,7 +2377,6 @@ mod tests {
         let row = |rule: &String, proof: &String| document::Proof {
             rule: rule.clone(),
             contract: hex(&sha256(b"\0")),
-            claim: Claim::Pass,
             proof: proof.clone(),
             library: None,
             code: None,

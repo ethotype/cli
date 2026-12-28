@@ -523,7 +523,7 @@ def documents(v, found, rules, names):
     v.list("document", "a document with a rule that Lean refuses", example("the contract in a rule", rules["three-bytes"]), codec=DAG)
 
     # This one has every key, and leads to a verdict.
-    proofs = [proof_row(rule, sha256(code).hexdigest(), proof, "FAIL" if code == TWO else "PASS", code=v.block(code))
+    proofs = [proof_row(rule, sha256(code).hexdigest(), proof, code=v.block(code))
               for (rule, code), proof in found.items()]
     older = page_block(proofs)
     v.list("page", "a page", older, codec=DAG)
@@ -584,7 +584,6 @@ def documents(v, found, rules, names):
              changed(proofs=ordered["proofs"][::-1])),
             ("a document with five proofs for one question", "One question has at most four proofs in a block",
              document_block(**{**whole, "proofs": [*others, *ordered["proofs"][1:]]})),
-            ("a document with an unknown claim", "A claim is PASS, FAIL, IFF or IF", changed(**first("proofs", claim="MAYBE"))),
             ("a document with a short digest", "A SHA-256 has 32 bytes", changed(**first("proofs", contract=proof["contract"][:31]))),
             ("a document with the code of another contract", "The CID of the code has the hash of the contract",
              changed(**first("proofs", code=Link(cid(b"\0"))))),

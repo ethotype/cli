@@ -41,7 +41,6 @@
   ],
   "proofs": [
    {
-    "claim": "IF",
     "contract": "91c081a7c4a440e2cfaf44e4d515b6620d21376de3f726dd3dd9080e2c77ae72",
     "library": "bafyreidxxcelghgkmbu5nzucw2vgbt3vjisxln2an25gidjca72fe5566e",
     "proof": "bafkreidf7sdlyfvvubr6sj5tqrwgswonojvxp63x6oho4qqbfil572jl6e",
@@ -111,31 +110,26 @@
   ],
   "proofs": [
    {
-    "claim": "FAIL",
     "contract": "1ece7ea47320bc2592793481bf3c66cb6d45c82c7a4255d3b629fa6ff542e287",
     "proof": "bafkreieck4m4keox33avsw4yzs3jme453bvalxjxwnpjnbmvyqnu63g2ai",
     "rule": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
    },
    {
-    "claim": "PASS",
     "contract": "eabc7a708f9d7225e58e6d35fd2a7bce80702a0bc2d347ddae21ee6cee48566d",
     "proof": "bafkreia4dtgxtgabpppriguj7sg27wwvjsecwofxodva3y2dwswn6rkopi",
     "rule": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
    },
    {
-    "claim": "FAIL",
     "contract": "2669a6fa8bf38a3967e721e5750af553a3dafb07016d69565ae0925ba283a0a6",
     "proof": "bafkreig34vbcddun7njuwew2zlmmbmpitttq3fzfyc2sgcwdqpqxrqs6q4",
     "rule": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
    },
    {
-    "claim": "PASS",
     "contract": "582c10d8afe81884f7e43ee6c5a82d705942aa141f89a5de514334f0e6ad7955",
     "proof": "bafkreian64a2obuvp3qjcqkv6xc3mx67d3yrcvfeqd6im53ajqb5snsbuy",
     "rule": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
    },
    {
-    "claim": "IFF",
     "contract": "a8a0fbd3cdf49e751346664e01b529a58322a814cf8df8d85deb20e63bd6415e",
     "proof": "bafkreigoqqutthqt5av24aniiwilxgwzisdb6qb5z2gru25bw46k7w6kbq",
     "rule": "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue"
@@ -216,28 +210,24 @@
   ],
   "proofs": [
    {
-    "claim": "PASS",
     "contract": "5566bf50796faf93c9b6f6adacd3b32c70bfe16b48ffc59db6cd144cbdc89739",
     "library": "bafyreiclbl4pcgryoj4uhjfhilgjdrtwisfej3qyofcopb4kujmztljwxm",
     "proof": "bafkreigcbfiyj2374soeolvgemejtysyr3vu2g3crwsp2yb6jotrkabss4",
     "rule": "bafyreid3i7mbv4mq6qp6jdb4ypfswc5ve4w4ssqfbp6bbztng332htkghy"
    },
    {
-    "claim": "PASS",
     "contract": "5ce810033426a017721777f241665c27bdd4663ca8a1c27558b4b372a1731f4e",
     "library": "bafyreiggtvlodgoyvckllhffb6skeygpo4duvw7xfyi3ufc6fx6cuphc24",
     "proof": "bafkreigsxwvqflxkjh6mnxqluaeuc7cghimk2bsqji6j4h2gzubcpiwdrm",
     "rule": "bafyreid3i7mbv4mq6qp6jdb4ypfswc5ve4w4ssqfbp6bbztng332htkghy"
    },
    {
-    "claim": "PASS",
     "contract": "5566bf50796faf93c9b6f6adacd3b32c70bfe16b48ffc59db6cd144cbdc89739",
     "library": "bafyreiclbl4pcgryoj4uhjfhilgjdrtwisfej3qyofcopb4kujmztljwxm",
     "proof": "bafkreiet552jd7iepukjbibmip3qsyjv3letucbfj4ronj3eptih3xv6le",
     "rule": "bafyreiep2fzcoz7hr2ljh4kb6kqmuiv4xifvnywt6di6qdihiq6svfvcca"
    },
    {
-    "claim": "PASS",
     "contract": "5ce810033426a017721777f241665c27bdd4663ca8a1c27558b4b372a1731f4e",
     "library": "bafyreiggtvlodgoyvckllhffb6skeygpo4duvw7xfyi3ufc6fx6cuphc24",
     "proof": "bafkreibls3onmo26relzavfpbof57hxbtfcwl65a6365oprohatn2t3tj4",
@@ -318,38 +308,32 @@
   ],
   "proofs": [
    {
-    "claim": "FAIL",
     "contract": "1ece7ea47320bc2592793481bf3c66cb6d45c82c7a4255d3b629fa6ff542e287",
     "proof": "bafkreieck4m4keox33avsw4yzs3jme453bvalxjxwnpjnbmvyqnu63g2ai",
     "rule": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
    },
    {
-    "claim": "PASS",
     "contract": "eabc7a708f9d7225e58e6d35fd2a7bce80702a0bc2d347ddae21ee6cee48566d",
     "proof": "bafkreia4dtgxtgabpppriguj7sg27wwvjsecwofxodva3y2dwswn6rkopi",
     "rule": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
    },
    {
-    "claim": "FAIL",
     "contract": "2669a6fa8bf38a3967e721e5750af553a3dafb07016d69565ae0925ba283a0a6",
     "proof": "bafkreig34vbcddun7njuwew2zlmmbmpitttq3fzfyc2sgcwdqpqxrqs6q4",
     "rule": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
    },
    {
-    "claim": "PASS",
     "contract": "582c10d8afe81884f7e43ee6c5a82d705942aa141f89a5de514334f0e6ad7955",
     "proof": "bafkreian64a2obuvp3qjcqkv6xc3mx67d3yrcvfeqd6im53ajqb5snsbuy",
     "rule": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
    },
    {
-    "claim": "IFF",
     "contract": "21f1259e0255fe972db477894d213bb7ef2ad4912c0c971f5a9b95893746c9bc",
     "library": "bafyreiff4npmucolay7i7klkxrtge27bz2iyipuhe5l6fgmlxrx4ebymri",
     "proof": "bafkreig46czxlq2iuz4y23vrugtrj7j7ogc3rhzqe5dfidjv5ye7m4penm",
     "rule": "bafyreifcgdxacndgz6pujwrsrlreggumjwyfeqy3mkwn2j5bceysoo7pxe"
    },
    {
-    "claim": "IFF",
     "contract": "a8a0fbd3cdf49e751346664e01b529a58322a814cf8df8d85deb20e63bd6415e",
     "proof": "bafkreigoqqutthqt5av24aniiwilxgwzisdb6qb5z2gru25bw46k7w6kbq",
     "rule": "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue"

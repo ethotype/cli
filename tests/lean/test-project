@@ -292,9 +292,9 @@ def document_of(folder, note, codes):
     assert {row["model"] for row in document["rules"]} == {note["model"], cid(model_block(), DAG)}, document["rules"]
     rows = {}
     for proof in {proof["proof"] for proof in note["proofs"]}:
-        _, claim, rule, _, digest, library, *_ = unpack((folder / proof).read_bytes()).split(b"\n")[0].decode().split(" ")
+        _, _, rule, _, digest, library, *_ = unpack((folder / proof).read_bytes()).split(b"\n")[0].decode().split(" ")
         code = {sha256(code).hexdigest(): cid(code) for code in codes.values()}.get(digest)
-        rows[proof] = proof_row(rule, digest, proof, claim, library if library != "-" else None, code)
+        rows[proof] = proof_row(rule, digest, proof, library if library != "-" else None, code)
     assert document["proofs"] == in_order(rows.values()), document["proofs"]
     # The blocks that a reader asks for next come along, and are the same as those beside the document.
     along = {key for block in document["blocks"] for key in (cid(block), cid(block, DAG)) if (folder / key).is_file()}

@@ -6,7 +6,7 @@
 use crate::{
     catalog,
     cbor::{self, Value},
-    composition::{self, Claim},
+    composition,
     content::{self, Codec, binary, cid, hex, unhex, valid},
     display,
     error::{Error, Result},
@@ -109,14 +109,14 @@ pub struct Place {
     pub others: Others,
 }
 
-/// A proof, and a copy of what its first line says. Only Lean decides whether it is true.
+/// Where a proof is, and which question it is about. What it answers is only in the proof, and only Lean decides
+/// whether that is true.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Proof {
     /// The CID of the rule.
     pub rule: String,
     /// The SHA-256 of the contract in lowercase hex.
     pub contract: String,
-    pub claim: Claim,
     /// The CID of the proof.
     pub proof: String,
     pub library: Option<String>,
@@ -454,7 +454,6 @@ impl Row for Proof {
         Ok(Self {
             rule: entries.take("rule", link)?,
             contract: entries.take("contract", |value| bytes(value).map(|digest| hex(&digest)))?,
-            claim: entries.take("claim", |value| Claim::named(&text(value)?))?,
             proof: entries.take("proof", link)?,
             library: entries.maybe("library", link)?,
             code: entries.maybe("code", link)?,
@@ -466,7 +465,6 @@ impl Row for Proof {
         let known = [
             ("rule", Some(to_link(&self.rule))),
             ("contract", Some(Value::Bytes(unhex(self.contract.as_bytes()).unwrap_or_default()))),
-            ("claim", Some(Value::Text(self.claim.name().into()))),
             ("proof", Some(to_link(&self.proof))),
             ("library", self.library.as_deref().map(to_link)),
             ("code", self.code.as_deref().map(to_link)),
@@ -761,12 +759,10 @@ impl Proof {
         let key = cid(block, Codec::Raw);
         let about = composition::about(&composition::unpack(block)?);
         let about = about.ok_or_else(|| invalid!("The block {key} is no proof"))?;
-        let claim =
-            about.claim.ok_or_else(|| invalid!("The proof {key} makes a claim that this version does not know"));
+        need!(about.claim.is_some(), "The proof {key} makes a claim that this version does not know");
         let row = Self {
             rule: about.rule,
             contract: about.digest,
-            claim: claim?,
             proof: key,
             library: about.library,
             code: None,
@@ -786,7 +782,6 @@ impl Proof {
         for (what, same) in [
             ("rule", about.rule == self.rule),
             ("contract", about.digest == self.contract),
-            ("claim", about.claim == Some(self.claim)),
             ("library", about.library == self.library),
         ] {
             need!(same, "The document of the publisher contradicts the proof {proof}, which names another {what}");
@@ -1052,7 +1047,6 @@ mod tests {
         Proof {
             rule: dag(rule),
             contract: digest(contract),
-            claim: Claim::Pass,
             proof: raw(name),
             library: None,
             code: None,
@@ -1099,7 +1093,6 @@ mod tests {
             ],
             proofs: vec![
                 Proof {
-                    claim: Claim::Iff,
                     library: Some(dag("library")),
                     code: Some(raw("code")),
                     others: unknown(),
@@ -1233,8 +1226,8 @@ mod tests {
             add("places", places.collect());
             let proofs = document.proofs.iter().map(|proof| {
                 assert!(proof.others.is_empty());
-                row(json!({"rule": proof.rule, "contract": proof.contract, "claim": proof.claim.name(),
-                    "proof": proof.proof, "library": proof.library, "code": proof.code}))
+                row(json!({"rule": proof.rule, "contract": proof.contract, "proof": proof.proof,
+                    "library": proof.library, "code": proof.code}))
             });
             add("proofs", proofs.collect());
             add("blocks", document.blocks.iter().map(|block| hex(&content::sha256(block)).into()).collect());
@@ -1255,12 +1248,12 @@ mod tests {
     fn a_false_copy_ends_its_row_and_no_other_one() {
         let mut document = lending();
         document.rules[0].model = document.rules[0].rule.clone();
-        document.proofs[0].claim = Claim::Fail;
+        document.proofs[0].library = Some(dag("other"));
         let document = Document::decode(&document.raw().unwrap()).unwrap();
         let rule = |at: usize| document.rules[at].agrees(document.block(&document.rules[at].rule).unwrap());
         let proof = |at: usize| document.proofs[at].agrees(document.block(&document.proofs[at].proof).unwrap());
         assert!(rule(0).unwrap_err().text.contains("contradicts the rule"));
-        assert!(proof(0).unwrap_err().text.contains("names another claim"));
+        assert!(proof(0).unwrap_err().text.contains("names another library"));
         assert!(rule(1).is_ok() && proof(1).is_ok());
     }
 
@@ -1277,29 +1270,25 @@ mod tests {
         let other = Rule { rule: cid(b"other", Codec::Dag), ..rule };
         assert!(other.agrees(b"other").unwrap_err().text.contains("Invalid property"));
 
-        let header = Header { library: Some(library.clone()), ..Header::new(Claim::If) };
+        let header = Header { library: Some(library.clone()), ..Header::new(composition::Claim::If) };
         let line = header.line(&dag("rule"), b"code");
         let block = models::deflate(format!("{line}\nc True\n").as_bytes(), 6);
-        let good = Proof {
-            claim: Claim::If,
-            library: Some(library),
-            proof: cid(&block, Codec::Raw),
-            ..proof("rule", "code", "")
-        };
+        let good = Proof { library: Some(library), proof: cid(&block, Codec::Raw), ..proof("rule", "code", "") };
         good.agrees(&block).unwrap();
         for (bad, what) in [
             (Proof { rule: dag("other"), ..good.clone() }, "names another rule"),
             (Proof { contract: digest("other"), ..good.clone() }, "names another contract"),
-            (Proof { claim: Claim::Iff, ..good.clone() }, "names another claim"),
             (Proof { library: Some(dag("other")), ..good.clone() }, "names another library"),
             (Proof { library: None, ..good.clone() }, "names another library"),
             (Proof { proof: raw("other"), ..good.clone() }, "not the block of the proof"),
         ] {
             assert!(bad.agrees(&block).unwrap_err().text.contains(what), "{what}");
         }
+        // Nobody publishes a proof with a claim that no version knows.
+        let later = models::deflate((line.replace(" IF ", " EVAL ") + "\n").as_bytes(), 6);
+        assert!(Proof::of(&later).unwrap_err().text.contains("makes a claim that this version does not know"));
         for (block, what) in [
             (models::deflate(line.replace(" IF ", " EVAL ").as_bytes(), 6), "is no proof"),
-            (models::deflate((line.replace(" IF ", " EVAL ") + "\n").as_bytes(), 6), "names another claim"),
             (models::deflate(b"other\n", 6), "is no proof"),
             (line.into_bytes(), "oversized proof stream"),
         ] {
@@ -1400,7 +1389,7 @@ mod tests {
             ("rules", &["name", "rule", "model"][..], &["summary", "fail", "details", "names"][..]),
             ("replaced", &["old", "kind", "reason"], &["by"]),
             ("places", &["chain", "from"], &["fork", "model", "reason"]),
-            ("proofs", &["rule", "contract", "claim", "proof"], &["library", "code"]),
+            ("proofs", &["rule", "contract", "proof"], &["library", "code"]),
         ] {
             let edit = |name: &str, value: Option<Value>| {
                 misread(|entries| {
@@ -1423,7 +1412,7 @@ mod tests {
                 }
             }
         }
-        // A time before 1970 or above 64 bits, a CID as a text, and a claim that no version knows.
+        // A time before 1970 or above 64 bits, and a CID as a text.
         let place = |from: Value| {
             let row = [("chain".into(), Value::Text(CHAIN.into())), ("from".into(), from)].into();
             misread(|entries| drop(entries.insert("places".into(), Value::List(vec![Value::Map(row)]))))
@@ -1432,14 +1421,6 @@ mod tests {
         assert!(
             misread(|entries| drop(entries.insert("older".into(), Value::List(vec![Value::Text(dag("page"))]))))
                 .contains("older has a row of the wrong type")
-        );
-        assert!(
-            misread(|entries| {
-                let Some(Value::List(rows)) = entries.get_mut("proofs") else { panic!("no proofs") };
-                let Value::Map(row) = &mut rows[0] else { panic!("no row") };
-                row.insert("claim".into(), Value::Text("pass".into()));
-            })
-            .contains("claim has a value of the wrong type")
         );
     }
 
@@ -1471,7 +1452,7 @@ mod tests {
         });
         refused(&format!("Row 2 of proofs: {order}"), |document| document.proofs.reverse());
         refused(&format!("Row 2 of proofs: {order}"), |document| {
-            document.proofs[1] = Proof { claim: Claim::Fail, library: None, ..document.proofs[0].clone() };
+            document.proofs[1] = Proof { library: None, ..document.proofs[0].clone() };
         });
         refused(&format!("Row 2 of places: {order}"), |document| document.places.reverse());
         refused(&format!("Row 3 of places: {order}"), |document| {
@@ -1715,8 +1696,9 @@ mod tests {
 
     #[test]
     fn the_form_of_a_proof() {
-        for claim in Claim::ALL {
-            accepted(|document| document.proofs[0].claim = claim);
+        // What a proof answers is only in the proof. A row that says it all the same has an unknown key, with any value.
+        for claim in [Value::Text("MAYBE".into()), Value::Null] {
+            accepted(|document| drop(document.proofs[0].others.insert("claim".into(), claim)));
         }
         refused("rule must link a dag-cbor block", |document| document.proofs[0].rule = raw("rule"));
         refused("proof must link a raw block", |document| document.proofs[0].proof = dag("proof"));
@@ -2163,7 +2145,7 @@ mod tests {
         assert_eq!((new, after.older.len()), (vec![], 16));
         assert_eq!(after.older[0], known[4]);
         // Of the same proof in two pages the row of the first one stays, and so do the unknown keys of both.
-        let first = Page { proofs: vec![Proof { claim: Claim::Fail, ..own.clone() }], others: weight(1) };
+        let first = Page { proofs: vec![Proof { library: Some(dag("library")), ..own.clone() }], others: weight(1) };
         let both = first.clone().with(pages[4].clone());
         assert_eq!(both.proofs.iter().find(|proof| proof.rule == own.rule), Some(&first.proofs[0]));
         assert_eq!(both.proofs.len(), 2);

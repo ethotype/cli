@@ -387,7 +387,7 @@ pub fn each(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{composition::Claim, content::hex, index::Listed, sys::TempDir};
+    use crate::{content::hex, index::Listed, sys::TempDir};
     use std::cell::RefCell;
 
     fn rule() -> String {
@@ -576,7 +576,6 @@ mod tests {
             let proof = document::Proof {
                 rule: rule(),
                 contract: hex(&[byte; 32]),
-                claim: Claim::Pass,
                 proof: cid(&[byte], Codec::Raw),
                 library: None,
                 code: None,

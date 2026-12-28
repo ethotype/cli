@@ -394,7 +394,6 @@ mod tests {
         Proof {
             rule: key("rule"),
             contract: "07".repeat(32),
-            claim: Claim::Pass,
             proof: cid(text.as_bytes(), Codec::Raw),
             library: None,
             code: None,

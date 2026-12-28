@@ -410,10 +410,10 @@ def statement(claim, rule, code, codes=0, values=0, test=None, premises=()):
 
 # Documents
 
-def proof_row(rule, contract, proof, claim="PASS", library=None, code=None):
+def proof_row(rule, contract, proof, library=None, code=None):
     """One proof in a document. contract is the SHA-256 of the code in hex. code is the CID of the block with it."""
     links = {"rule": rule, "proof": proof, "library": library, "code": code}
-    return {"contract": bytes.fromhex(contract), "claim": claim, **{name: Link(key) for name, key in links.items() if key}}
+    return {"contract": bytes.fromhex(contract), **{name: Link(key) for name, key in links.items() if key}}
 
 
 def in_order(proofs):

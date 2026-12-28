@@ -146,7 +146,7 @@ def announce(env, rule, digest, proof):
             key = put_document(env, **lists)
         documents.append(key)
     head = unpack(get(env, proof)).split(b"\n")[0].decode().split(" ")
-    row = proof_row(rule, digest, proof, head[1], head[5] if head[5] != "-" else None)
+    row = proof_row(rule, digest, proof, head[5] if head[5] != "-" else None)
     env.says(*documents, put_document(env, proofs=[row]))
 
 

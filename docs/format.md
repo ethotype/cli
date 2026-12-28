@@ -643,12 +643,12 @@ It is a DAG-CBOR block of at most 1,048,576 bytes with these keys. Each one exce
 | `rules` | Maps with `name`, `rule`, `model`, `summary?`, `fail?`, `details?`, `names?` |
 | `replaced` | Maps with `old`, `by?`, `kind`, `reason` |
 | `places` | Maps with `chain`, `from`, `fork?`, `model?`, `reason?` |
-| `proofs` | Maps with `rule`, `contract`, `claim`, `proof`, `library?`, `code?` |
+| `proofs` | Maps with `rule`, `contract`, `proof`, `library?`, `code?` |
 | `older` | Links to [pages with older proofs](#older-proofs) |
 | `indexers` | Addresses of services that collect proofs |
 | `blocks` | Blocks as strings of bytes |
 
-`bafyreicdtia6oijsmhzbmgz3zxmagztqa4n3o33ckebwu745bgznqi4gna` names one rule and leads to it from an older one. It has two places and one proof with the code of its contract:
+`bafyreibcw454xfjxarsqoastzpdk426debtnfboviziwfzz7fe5tzwgjee` names one rule and leads to it from an older one. It has two places and one proof with the code of its contract:
 
 ```
 a56572756c657381a4646e616d656b74687265652d62797465736472756c65d82a58250001711220f8ebf0ac8fbb7f6b
@@ -657,14 +657,14 @@ b71857cf7f66722b63a44ea26787f4413d876b5fa77f486773756d6d617279781d48617320746865
 742074687265652062797465733f66666f726d61746b7063632d726f6f742d763266706c6163657382a464666f726b6a
 307830376339343632656466726f6d1a695db05765636861696e686569703135353a31656d6f64656cd82a5825000171
 1220a49965cc8ebcbfe0a3b71857cf7f66722b63a44ea26787f4413d876b5fa77f48a364666f726b6a30786235383031
-3963376466726f6d1a6b58b05765636861696e686569703135353a316670726f6f667381a564636f6465d82a58250001
+3963376466726f6d1a6b58b05765636861696e686569703135353a316670726f6f667381a464636f6465d82a58250001
 551220480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af96472756c65d82a582500017112
-20f8ebf0ac8fbb7f6bac8621ea4eb94d8ac840bf839cc45cde53c76978207ceb8065636c61696d64504153536570726f
-6f66d82a582500015512208f9d5ceb9ff953953cff6f6297e2364bf3570b5f7c94ab88a02164cb62833fa068636f6e74
-726163745820480c18dd5a91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9687265706c6163656481
-a4626279d82a58250001711220f8ebf0ac8fbb7f6bac8621ea4eb94d8ac840bf839cc45cde53c76978207ceb80636f6c
-64783b62616679726569637167666a66326f69633469377133776a79756c6c717637756f79713432686e6a7065756537
-6a63626c6b616c64357674627969646b696e64686f7574646174656466726561736f6e6b416e206578616d706c652e
+20f8ebf0ac8fbb7f6bac8621ea4eb94d8ac840bf839cc45cde53c76978207ceb806570726f6f66d82a58250001551220
+8f9d5ceb9ff953953cff6f6297e2364bf3570b5f7c94ab88a02164cb62833fa068636f6e74726163745820480c18dd5a
+91639a76603eca4864f973e25e2aa031568d9bc4c1818addc95af9687265706c6163656481a4626279d82a5825000171
+1220f8ebf0ac8fbb7f6bac8621ea4eb94d8ac840bf839cc45cde53c76978207ceb80636f6c64783b6261667972656963
+7167666a66326f69633469377133776a79756c6c717637756f79713432686e6a70657565376a63626c6b616c64357674
+627969646b696e64686f7574646174656466726561736f6e6b416e206578616d706c652e
 ```
 
 **One encoding.** Every number and every length takes as few bytes as possible. The keys of a map are in order: a shorter one comes before a longer one, and two of the same length are in the order of their bytes. No key is there twice. `true`, `false` and `null` are the only simple values, a floating point number has 64 bits and is finite, and the only tag is 42, for a link. The document is level 0, what a list or a map holds is one level below it, and level 16 is the last one.
@@ -729,7 +729,8 @@ Otherwise the answer is UNKNOWN. If no node reports a fork, or the row has none,
 In the order of `rule`, `contract` and `proof`, with at most four for the same rule and contract.
 
 - `contract` is a string of 32 bytes, the SHA-256 of the contract that the question is about. The contracts of its `code:` inputs are not named.
-- `claim` and `library` are copies from the [head of the proof](#the-head-of-a-proof). `library` is left out if the proof has none. **A copied claim is no verdict.**
+- `library` is a copy from the [head of the proof](#the-head-of-a-proof). It is left out if the proof has none.
+- **A row says where a proof is, and not what came out.** What the proof shows is in its first line, and only a check tells whether it is true.
 - `code` links the raw block with the code, if the publisher shares it. Its hash is `contract`. A reader who has the block can check the proof without a chain.
 
 A [premise](#premises) is a rule that somebody else has to show, so its proof needs a row of its own, here or elsewhere.
