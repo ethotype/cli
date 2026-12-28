@@ -28,6 +28,10 @@ def suites(flows):
     for path in sorted((ROOT / "tests").glob("test_*.py")):
         yield path.stem, [sys.executable, "-B", "-m", "unittest", f"tests.{path.stem}"], ROOT
     for path in sorted((ROOT / "tests/lean").glob("test*")):
+        # The Lean that Ethotype installs has neither Lake nor a C compiler, and the definition is built with both.
+        if path.name == "test-definition" and not shutil.which("lake", path=PATH):
+            print("SKIPPED the comparison with the definition of the formats. Install elan to run it.", flush=True)
+            continue
         yield f"lean/{path.name}", [path], ROOT
     if shutil.which("forge", path=PATH):
         yield "contracts/forge", ["forge", "test", "--offline"], ROOT / "tests/contracts"
