@@ -11,7 +11,7 @@ indexers = ["https://ethoindex.winterlock.app"]
 old = "bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba"
 by = "bafyreic6747hyj73cxtqwauj2xumu5cr22onjeknenlup52uaszcbr5n24"
 kind = "wrong"
-reason = "It ignores how far memory reaches, so it accepts calls that always run out of gas."
+reason = "It ignores how far memory reaches, and its exit policy trusts a time that the deployer writes into slot 3. Both can lock an owner out."
 
 # The model of the four full-model rules: Prague, Osaka, BPO1 and BPO2. A mainnet node reports the last two rows with
 # eth_config. Each ID follows from the one before it and the time (EIP-2124), and publish warns if one does not.
