@@ -29,16 +29,8 @@ thread_local! {
     static SEEN: RefCell<Vec<(String, Said)>> = const { RefCell::new(vec![]) };
     /// The services that this command asks if nobody else has a proof.
     static INDEXERS: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
-    /// Those of them with a list or a page that could not be read.
-    static MISSED: RefCell<Vec<Missed>> = const { RefCell::new(vec![]) };
-}
-
-/// Something of an indexer that could not be read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Missed {
-    pub indexer: String,
-    /// The list itself and not only a page of it.
-    pub all: bool,
+    /// What could not be read of them: the service, and its own list or a page of it.
+    static MISSED: RefCell<Vec<(String, String)>> = const { RefCell::new(vec![]) };
 }
 
 /// Remember which services to ask if nobody else has a proof. The user has not chosen them.
@@ -52,18 +44,20 @@ pub fn ask_too(indexers: Vec<String>) {
 pub fn does_without(source: &str, part: &str) -> bool {
     let optional = INDEXERS.with_borrow(|indexers| indexers.iter().any(|indexer| indexer == source));
     if optional {
-        MISSED.with_borrow_mut(|missed| {
-            if missed.iter().all(|known| known.indexer != source) {
-                missed.push(Missed { indexer: source.into(), all: source == part });
-            }
-        });
+        MISSED.with_borrow_mut(|missed| missed.push((source.into(), part.into())));
     }
     optional
 }
 
-/// The services with something that could not be read since the last ask_too.
-pub fn missed() -> Vec<Missed> {
-    MISSED.with_borrow(Clone::clone)
+/// Whether this part of a service could not be read before. Nobody waits for it again until the next ask_too.
+pub fn is_missed(source: &str, part: &str) -> bool {
+    MISSED.with_borrow(|missed| missed.iter().any(|known| known.0 == source && known.1 == part))
+}
+
+/// The services with something that could not be read, and whether that is all of it.
+pub fn missed() -> BTreeMap<String, bool> {
+    let all = |source: &String| (source.clone(), is_missed(source, source));
+    MISSED.with_borrow(|missed| missed.iter().map(|(source, _)| all(source)).collect())
 }
 
 /// Remember what this command has read from a source. Without a catalog only its root was read.

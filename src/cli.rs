@@ -26,6 +26,7 @@ use crate::{
     world::{Real, World},
 };
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path, PathBuf},
@@ -243,7 +244,16 @@ impl<'a> Question<'a> {
         if self.given.proof.is_some() {
             return first.map(|_| Unread::default());
         }
-        let mut again = || Ok(self.saved(codes, true, &mut here, visit)? || self.published(codes, tried, visit)?);
+        // Whether the last search has met a proof that it could not use.
+        let lacking = Cell::new(false);
+        let mut again = || {
+            // What an earlier search has missed does not count.
+            let _ = (here.lacked(), tried.lacked());
+            let done = self.saved(codes, true, &mut here, visit)?;
+            let done = if done { Ok(true) } else { self.published(codes, tried, visit) };
+            lacking.set(here.lacked() | tried.lacked());
+            done
+        };
         let (found, source) = match self.given.source {
             Some(source) => self.source(source, &asked, first, &mut again),
             None => (first, None),
@@ -266,14 +276,19 @@ impl<'a> Question<'a> {
         }
         self.world.progress(&format!("Asking {} for its proofs…", new.join(", ")));
         library::ask_too(new.clone());
-        let done = again();
-        let missed = library::missed();
-        for library::Missed { indexer, all } in &missed {
-            unread.more += &format!(" The list of {indexer} could not be read{}.", if *all { "" } else { " in full" });
-        }
+        let mut done = again();
+        let mut missed = library::missed();
         // One without any answer is no place where a proof could have been.
-        let silent = |source: &String| missed.iter().any(|missed| missed.all && missed.indexer == *source);
-        library::ask_too(new.into_iter().filter(|source| !silent(source)).collect());
+        let answered: Vec<_> = new.into_iter().filter(|source| missed.get(source) != Some(&true)).collect();
+        // An indexer also delivers what it lists. A block that was missing can come from one that was read after it.
+        if !answered.is_empty() && lacking.get() {
+            done = again();
+            missed = library::missed();
+        }
+        for (indexer, all) in missed {
+            unread.more += &format!(" The list of {indexer} could not be read{}.", if all { "" } else { " in full" });
+        }
+        library::ask_too(answered);
         let failed = |err: Error| Error::new(err.kind, format!("{err}{}", unread.more));
         match (done, found) {
             (Ok(true), _) => Ok(Unread::default()),
@@ -2132,9 +2147,44 @@ mod tests {
             let (status, out, _) = run(&world, &["check", &prop, &code]);
             assert!(status == 0 && out.starts_with(&format!("PASS source=runtime proof={proof} ")), "{out}");
             assert!(!out.contains("could not be read"), "{out}");
-            let failed: Vec<_> = world.failed.take();
-            assert_eq!(failed, if services[0] == DOWN { vec![DOWN.to_string()] } else { vec![] });
+            let asked = world.asked.take();
+            assert_eq!(asked.contains(&DOWN.to_string()), services[0] == DOWN, "{asked:?}");
+            assert!(!asked.contains(&cid(b"page", Codec::Dag)), "{asked:?}");
         }
+    }
+
+    /// An indexer also delivers what it lists. So one that comes later can have what an earlier search has missed.
+    #[test]
+    fn what_was_missing_can_come_from_an_indexer_that_is_read_later() {
+        // The first indexer lists the proof and does not deliver it.
+        for services in [&[PART, UP][..], &[DOWN, PART, UP]] {
+            let mut world = serviced(services);
+            let (prop, code) = (world.publish(&term()), world.file("one.hex", "0x00"));
+            let proof = made(&prop, b"\0", "sent");
+            let key = world.list(PART, &prop, b"\0", &proof);
+            world.list(UP, &prop, b"\0", &proof);
+            world.hosts.insert(key.clone(), UP.into());
+            world.verdicts.borrow_mut().push_back(Pass);
+            let (status, out, _) = run(&world, &["check", &prop, &code]);
+            assert!(status == 0 && out.starts_with(&format!("PASS source=runtime proof={key} ")), "{out}");
+            // Nobody waits twice for one that is down.
+            let asked = world.asked.take();
+            assert_eq!(asked.iter().filter(|source| *source == DOWN).count(), services.len() - 2, "{asked:?}");
+        }
+        // A proof in this folder needs a library that comes with the proof of another rule.
+        let mut world = serviced(&[UP]);
+        let (prop, code) = (world.publish(&term()), world.file("one.hex", "0x00"));
+        let text = crate::models::Text::cut(b"library\n").unwrap();
+        let library = crate::models::Library::new(&identity::model_cid(term().model()), text).unwrap();
+        world.block(&library.text.blocks()[0], Codec::Raw);
+        let below = world.block(&identity::library(&library), Codec::Dag);
+        world.hosts.insert(below.clone(), UP.into());
+        let header = Header { library: Some(below), ..Header::new(Claim::Pass) };
+        world.list(UP, &key(&other()), b"\0", &made(&key(&other()), b"\0", "another rule"));
+        world.saved = vec![(format!("a.{prop}.pcc").into(), proof_of(&prop, &header, b"\0", ""))];
+        world.verdicts.borrow_mut().push_back(Pass);
+        let (status, out, err) = run(&world, &["check", &prop, &code]);
+        assert!(status == 0 && out.starts_with("PASS source=runtime"), "{out}{err}");
     }
 
     /// "No proof found" would hide that there is one, and which block is missing.

@@ -364,7 +364,7 @@ pub fn each(
         // Only the source itself can name more, so nobody can send a reader from one block to the next without end.
         let (mut waiting, mut first) = (VecDeque::from([from.clone()]), true);
         while let Some(source) = waiting.pop_front() {
-            if seen.contains(&source) {
+            if seen.contains(&source) || library::is_missed(from, &source) {
                 continue;
             }
             let read = ask(&source);

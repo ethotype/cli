@@ -16,6 +16,7 @@ use crate::{
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
+    mem,
     rc::Rc,
 };
 
@@ -229,12 +230,20 @@ pub struct Tried {
     evidence: BTreeSet<Vec<[u8; 32]>>,
     /// Only those of the last search. A later one can have found what an earlier one lacked.
     left: Left,
+    /// Whether a search could not use a proof because something was missing.
+    lacking: bool,
 }
 
 impl Tried {
     /// Why the last search could not use a proof that somebody lists.
     pub fn left(&self) -> Option<String> {
         self.left.0.borrow().last().cloned()
+    }
+
+    /// Whether a search since the last call could not use a proof because something was missing. With more places to ask
+    /// it can be there.
+    pub fn lacked(&mut self) -> bool {
+        mem::take(&mut self.lacking)
     }
 }
 
@@ -250,7 +259,7 @@ pub fn resolve(
 ) -> Result {
     let (paths, _) = inputs::split(&inputs::names(rule)?);
     let target = (prop.to_string(), (0..codes.len()).collect());
-    let Tried { offers: known, evidence: seen, left } = before;
+    let Tried { offers: known, evidence: seen, left, lacking } = before;
     left.0.borrow_mut().clear();
     let left = &*left;
     let mut search = Search {
@@ -290,6 +299,7 @@ pub fn resolve(
         })?;
         Ok(more && search.steps < MAX_STEPS && (paths.is_empty() || tried < MAX_OFFERS))
     });
+    *lacking |= !left.0.borrow().is_empty() || result.as_ref().is_err_and(|err| err.kind == Kind::Ipfs);
     match (stopped, result) {
         (Some(err), _) => Err(err),
         (None, Err(err)) if err.kind == Kind::Ipfs && proof.is_none() => {

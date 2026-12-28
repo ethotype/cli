@@ -301,8 +301,10 @@ pub mod fake {
         pub chosen: Option<String>,
         /// Indexes that cannot be read.
         pub broken: Vec<String>,
-        /// Those of them that a search has asked.
-        pub failed: RefCell<Vec<String>>,
+        /// The sources that were asked, in their order.
+        pub asked: RefCell<Vec<String>>,
+        /// Blocks that only this source delivers, once it was asked for its list.
+        pub hosts: BTreeMap<String, String>,
         /// What else a source names, by the source.
         pub pages: BTreeMap<String, Vec<String>>,
         /// Proofs that only an index lists, by the CID of the index. Nobody finds them before a catalog names it.
@@ -408,10 +410,8 @@ pub mod fake {
 
         /// What a source lists: one that is only a name here, or a real block. Others have nothing.
         fn listing(&self, source: &str) -> Result<Listing> {
-            if self.broken.iter().any(|known| known == source) {
-                self.failed.borrow_mut().push(source.into());
-                return Err(invalid!("It is gone"));
-            }
+            self.asked.borrow_mut().push(source.into());
+            crate::need!(!self.broken.iter().any(|known| known == source), "It is gone");
             if let Some(known) = self.indexes.get(source) {
                 let rows = known.iter().flat_map(|((property, digest), proofs)| {
                     let row = |proof: &String| Listed {
@@ -496,8 +496,9 @@ pub mod fake {
 
         fn get(&self, key: &str, limit: usize) -> Result<Vec<u8>> {
             self.call(format!("get {key}"));
+            let there = self.hosts.get(key).is_none_or(|host| self.asked.borrow().contains(host));
             let data = self.blocks.borrow().get(key).cloned();
-            data.filter(|data| data.len() <= limit)
+            data.filter(|data| there && data.len() <= limit)
                 .ok_or_else(|| crate::error::Error::new(crate::error::Kind::Ipfs, format!("No block {key}")))
         }
 
