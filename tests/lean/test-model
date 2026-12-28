@@ -145,7 +145,7 @@ def main(work):
     blocks = text_blocks(text)
     listed = model_block(blocks)
     assert listed == dag_cbor({"lean": LEAN, "parts": [Link(cid(blocks[0]))], "encoding": "ethotype-ndjson-zlib-v1"})
-    assert len(listed) == 48 + 41 and built.note["model"] == cid(listed, DAG), built.note
+    assert len(listed) == 53 + 41 and built.note["model"] == cid(listed, DAG), built.note
     assert built.block(cid(listed, DAG)) == listed and [built.block(cid(block)) for block in blocks] == blocks
 
     # Both verdicts, from a copy as ethotype fetch saves it. A proof for other bytes answers nothing.
@@ -161,7 +161,7 @@ def main(work):
     three_parts, sixteen = model.padded(5 << 19), model.padded(31 << 19)
     assert [len(cut(three_parts)), len(cut(sixteen)), len(cut(model.padded(127 << 19)))] == [3, 16, 16]
     wide = model.copy(table, sixteen)
-    assert len(list(wide.glob("part-*.zlib"))) == 16 and len((wide / "model.cbor").read_bytes()) == 48 + 41 * 16
+    assert len(list(wide.glob("part-*.zlib"))) == 16 and len((wide / "model.cbor").read_bytes()) == 53 + 41 * 16
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(lambda copy: check(copy, three, passes, "PASS"), [model.copy(table, three_parts), wide]))
 

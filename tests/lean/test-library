@@ -315,7 +315,7 @@ def main(work):
     # The program cuts and lists a library like the second implementation in formats.py.
     assert low.listed == dag_cbor({"base": Link(world.cid), "parts": [Link(cid(low.blocks[0]))],
                                    "encoding": "ethotype-ndjson-zlib-v1"})
-    assert len(low.listed) == 82 + 41 and (author.note["model"], author.note["library"]) == (world.cid, low.cid)
+    assert len(low.listed) == 87 + 41 and (author.note["model"], author.note["library"]) == (world.cid, low.cid)
     assert all(author.block(key) == block for library in (low, top) for key, block in library.files().items())
 
     # The first line of a proof has the uppermost library after the contract. A library for the rules that need no
@@ -583,7 +583,7 @@ def lists(work, world, table, text, low, proofs, files, **_):
     # this one, because the two parts hold only names. Other parts in another order do not end where they must.
     four, sixteen = text_blocks(rows.padded(7 << 19)), Library(world.cid, rows.padded(31 << 19))
     assert len(four) == 4 and len(unpack(four[1])) == len(unpack(four[2])) == 1 << 20 and four[1] != four[2]
-    assert len(sixteen.blocks) == 16 and len(sixteen.listed) == 82 + 41 * 16
+    assert len(sixteen.blocks) == 16 and len(sixteen.listed) == 87 + 41 * 16
     whole, swapped = Library(world.cid, blocks=four), Library(world.cid, blocks=[four[0], four[2], four[1], four[3]])
     assert whole.cid != swapped.cid
     for name, library in (("whole", whole), ("swapped", swapped), ("sixteen", sixteen)):
