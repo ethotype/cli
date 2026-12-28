@@ -11,7 +11,7 @@ use crate::{
     ethereum::{Snapshot, Target},
     http, identity,
     inputs::{self, Wallet},
-    invalid, ipfs, json, lean, library, limits,
+    invalid, json, lean, library, limits,
     models::Rule,
     need,
     notices::{self, Effect, Scope, Watch},
@@ -265,22 +265,17 @@ impl<'a> Question<'a> {
             return found.map(|_| unread);
         }
         self.world.progress(&format!("Asking {} for its proofs…", new.join(", ")));
-        // The user has not chosen these services. One that is down only leaves a remark, and no search asks it. So each
-        // of them is read before, with its pages.
-        let read = |source: &String| {
-            let ask = |part: &str| self.world.index(part);
-            matches!(ipfs::each(std::slice::from_ref(source), &ask, &mut |_| Ok(true)), Ok(None))
-        };
-        let (new, down): (Vec<_>, Vec<_>) = new.into_iter().partition(read);
-        if !down.is_empty() {
-            unread.more = format!(" The list of {} could not be read.", down.join(" and of "));
-        }
-        let failed = |err: Error| Error::new(err.kind, format!("{err}{}", unread.more));
         library::ask_too(new.clone());
-        if new.is_empty() {
-            return found.map_err(failed).map(|_| unread);
+        let done = again();
+        let missed = library::missed();
+        for library::Missed { indexer, all } in &missed {
+            unread.more += &format!(" The list of {indexer} could not be read{}.", if *all { "" } else { " in full" });
         }
-        match (again(), found) {
+        // One without any answer is no place where a proof could have been.
+        let silent = |source: &String| missed.iter().any(|missed| missed.all && missed.indexer == *source);
+        library::ask_too(new.into_iter().filter(|source| !silent(source)).collect());
+        let failed = |err: Error| Error::new(err.kind, format!("{err}{}", unread.more));
+        match (done, found) {
             (Ok(true), _) => Ok(Unread::default()),
             (Err(err), _) if err.kind != Kind::Ipfs => Err(err),
             // What failed before has failed again.
@@ -2015,19 +2010,30 @@ mod tests {
 
     const DOWN: &str = "https://down.example.org";
     const UP: &str = "https://up.example.org";
+    const PART: &str = "https://part.example.org";
 
-    /// What a check says if ethotype.eth names these services, and how many proofs Lean has seen. DOWN has no answer, and
-    /// UP lists a proof of another rule. fill makes the rest of the world and returns the rule to check.
-    fn beside(services: &[&str], fill: &dyn Fn(&mut Fake) -> String) -> (String, usize) {
+    /// A world in which ethotype.eth names these services. DOWN has no answer, and PART names a page that is gone.
+    fn serviced(services: &[&str]) -> Fake {
         library::start(None);
-        let mut world = Fake { notices: None, broken: vec![DOWN.into()], ..Fake::new() };
+        let page = cid(b"page", Codec::Dag);
+        let mut world = Fake { notices: None, broken: vec![DOWN.into(), page.clone()], ..Fake::new() };
+        world.pages.insert(PART.into(), vec![page]);
         let model = Some(identity::model_cid(term().model()));
         let place = Place { chain: "eip155:1".into(), model, ..Place::default() };
         let indexers = services.iter().map(|name| name.to_string()).collect();
-        let home =
-            world.block(&Document { indexers, places: vec![place], ..Document::default() }.raw().unwrap(), Codec::Dag);
+        let home = Document { indexers, places: vec![place], ..Document::default() };
+        let home = world.block(&home.raw().unwrap(), Codec::Dag);
         world.lists.insert("ethotype.eth".into(), Some(home));
-        world.list(UP, &key(&other()), b"\0", &made(&key(&other()), b"\0", "another rule"));
+        world
+    }
+
+    /// What a check says in such a world, and how many proofs Lean has seen. UP and PART list a proof of another rule.
+    /// fill makes the rest of the world and returns the rule to check.
+    fn beside(services: &[&str], fill: &dyn Fn(&mut Fake) -> String) -> (String, usize) {
+        let mut world = serviced(services);
+        for service in [UP, PART] {
+            world.list(service, &key(&other()), b"\0", &made(&key(&other()), b"\0", "another rule"));
+        }
         let rule = fill(&mut world);
         let code = world.file("one.hex", "0x00");
         let (status, out, err) = run(&world, &["check", &rule, &code]);
@@ -2046,6 +2052,15 @@ mod tests {
             let (out, verified) = beside(&[DOWN], fill);
             assert_eq!(out.matches(&remark).count(), 1, "{out}");
             assert_eq!((out.replace(&remark, ""), verified), without);
+            // The same if it answers, and only an older page is gone. It is a place to look then.
+            let (out, verified) = beside(&[PART], fill);
+            assert!(out.contains(&format!(" The list of {PART} could not be read in full.")), "{start} {out}");
+            assert_eq!(
+                (verified, out.contains("discovery failed")),
+                (seen, start.contains("discovery failed")),
+                "{out}"
+            );
+            assert!(!start.contains("cannot be used") || out.starts_with(without.0.trim_end()), "{out}");
             // One that works has nothing here, and is not named with the other one.
             let (out, verified) = beside(&[DOWN, UP], fill);
             assert!(out.contains(&remark) && !out.contains(UP) && verified == seen, "{start} {out}");
@@ -2081,7 +2096,9 @@ mod tests {
             world.publish(&other());
             // UP has the other rule, but not this proof of it.
             world.indexes.clear();
-            world.list(UP, &key(&term()), b"\x01", b"about another contract");
+            for service in [UP, PART] {
+                world.list(service, &key(&term()), b"\x01", b"about another contract");
+            }
             known(world, &[lacks(premise), lacks(library())])
         });
         // The document of a publisher cannot be read. That was an error before, and it stays one.
@@ -2102,6 +2119,22 @@ mod tests {
             prop
         });
         assert!(out.starts_with("UNKNOWN IPFS proof discovery failed.") && !out.contains(UP), "{out}");
+    }
+
+    /// The search stops at the first proof that Lean accepts. What it has not needed can be slow, down or incomplete.
+    #[test]
+    fn a_proof_of_an_indexer_needs_nothing_else() {
+        for services in [&[PART][..], &[PART, DOWN], &[DOWN, PART]] {
+            let mut world = serviced(services);
+            let (prop, code) = (world.publish(&term()), world.file("one.hex", "0x00"));
+            let proof = world.list(PART, &prop, b"\0", &made(&prop, b"\0", "sent"));
+            world.verdicts.borrow_mut().push_back(Pass);
+            let (status, out, _) = run(&world, &["check", &prop, &code]);
+            assert!(status == 0 && out.starts_with(&format!("PASS source=runtime proof={proof} ")), "{out}");
+            assert!(!out.contains("could not be read"), "{out}");
+            let failed: Vec<_> = world.failed.take();
+            assert_eq!(failed, if services[0] == DOWN { vec![DOWN.to_string()] } else { vec![] });
+        }
     }
 
     /// "No proof found" would hide that there is one, and which block is missing.

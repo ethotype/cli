@@ -29,11 +29,41 @@ thread_local! {
     static SEEN: RefCell<Vec<(String, Said)>> = const { RefCell::new(vec![]) };
     /// The services that this command asks if nobody else has a proof.
     static INDEXERS: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
+    /// Those of them with a list or a page that could not be read.
+    static MISSED: RefCell<Vec<Missed>> = const { RefCell::new(vec![]) };
 }
 
-/// Remember which services to ask if nobody else has a proof.
+/// Something of an indexer that could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missed {
+    pub indexer: String,
+    /// The list itself and not only a page of it.
+    pub all: bool,
+}
+
+/// Remember which services to ask if nobody else has a proof. The user has not chosen them.
 pub fn ask_too(indexers: Vec<String>) {
     INDEXERS.set(indexers);
+    MISSED.with_borrow_mut(Vec::clear);
+}
+
+/// Whether a search goes on as if there were no such list, because this source is one of these services. part is the
+/// source or a page of it. The answer names the service in the end.
+pub fn does_without(source: &str, part: &str) -> bool {
+    let optional = INDEXERS.with_borrow(|indexers| indexers.iter().any(|indexer| indexer == source));
+    if optional {
+        MISSED.with_borrow_mut(|missed| {
+            if missed.iter().all(|known| known.indexer != source) {
+                missed.push(Missed { indexer: source.into(), all: source == part });
+            }
+        });
+    }
+    optional
+}
+
+/// The services with something that could not be read since the last ask_too.
+pub fn missed() -> Vec<Missed> {
+    MISSED.with_borrow(Clone::clone)
 }
 
 /// Remember what this command has read from a source. Without a catalog only its root was read.

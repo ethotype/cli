@@ -301,6 +301,10 @@ pub mod fake {
         pub chosen: Option<String>,
         /// Indexes that cannot be read.
         pub broken: Vec<String>,
+        /// Those of them that a search has asked.
+        pub failed: RefCell<Vec<String>>,
+        /// What else a source names, by the source.
+        pub pages: BTreeMap<String, Vec<String>>,
         /// Proofs that only an index lists, by the CID of the index. Nobody finds them before a catalog names it.
         pub indexes: BTreeMap<String, BTreeMap<(String, String), Vec<String>>>,
         /// Contracts by address.
@@ -404,7 +408,10 @@ pub mod fake {
 
         /// What a source lists: one that is only a name here, or a real block. Others have nothing.
         fn listing(&self, source: &str) -> Result<Listing> {
-            crate::need!(!self.broken.iter().any(|known| known == source), "It is gone");
+            if self.broken.iter().any(|known| known == source) {
+                self.failed.borrow_mut().push(source.into());
+                return Err(invalid!("It is gone"));
+            }
             if let Some(known) = self.indexes.get(source) {
                 let rows = known.iter().flat_map(|((property, digest), proofs)| {
                     let row = |proof: &String| Listed {
@@ -414,7 +421,8 @@ pub mod fake {
                     };
                     proofs.iter().map(row).collect::<Vec<_>>()
                 });
-                return Ok(Listing { proofs: rows.collect(), more: vec![] });
+                let more = self.pages.get(source).cloned().unwrap_or_default();
+                return Ok(Listing { proofs: rows.collect(), more });
             }
             let known = self.blocks.borrow().contains_key(source);
             if known { self.index(source) } else { Ok(Listing::default()) }

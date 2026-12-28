@@ -134,7 +134,7 @@ A check looks in this order and stops at the first proof that Lean accepts:
 3. in the other documents that you have read on this machine,
 4. at the indexers that `ethotype.eth` names, if it names any. An indexer is a service that collects the proofs of everybody.
 
-If nothing is found, the answer is UNKNOWN and says why. If a list has a proof and one of its blocks is gone, the answer names that block. An indexer that lists the same proof can still deliver it. If an indexer of `ethotype.eth` is down, the answer names it and is otherwise the same as without it. Pinning a proof alone does not advertise it to anybody.
+If nothing is found, the answer is UNKNOWN and says why. If a list has a proof and one of its blocks is gone, the answer names that block. An indexer that lists the same proof can still deliver it. If an indexer of `ethotype.eth` is down, the answer names it and is otherwise the same as without it. The same goes for an older page of it that cannot be read. Pinning a proof alone does not advertise it to anybody.
 
 Ethotype loads each list as a whole and searches it on your machine. So no publisher and no indexer learns from this which rule and contract you ask about. Whoever delivers a proof sees that you load it, unless it came with the document.
 

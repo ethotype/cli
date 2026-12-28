@@ -8,7 +8,7 @@ use crate::{
     gateway, http,
     index::Listing,
     invalid,
-    library::Sources,
+    library::{self, Sources},
     limits, need, root, sys,
 };
 use std::{
@@ -352,23 +352,26 @@ fn unread(failed: Option<Error>) -> Result {
 }
 
 /// Read one source after the other, each followed by what else its publisher has, until visit returns false. One that
-/// cannot be read must not hide the others, so its error is returned in the end.
+/// cannot be read must not hide the others, so its error is returned in the end. A service that the user has not chosen
+/// is no reason for an error.
 pub fn each(
     sources: &[String],
     ask: &dyn Fn(&str) -> Result<Listing>,
     visit: &mut dyn FnMut(Listing) -> Result<bool>,
 ) -> Result<Option<Error>> {
     let (mut seen, mut failed) = (Vec::<String>::new(), None);
-    for source in sources {
+    for from in sources {
         // Only the source itself can name more, so nobody can send a reader from one block to the next without end.
-        let (mut waiting, mut first) = (VecDeque::from([source.clone()]), true);
+        let (mut waiting, mut first) = (VecDeque::from([from.clone()]), true);
         while let Some(source) = waiting.pop_front() {
             if seen.contains(&source) {
                 continue;
             }
             let read = ask(&source);
+            let optional = read.is_err() && library::does_without(from, &source);
             seen.push(source);
             match read {
+                Err(_) if optional => {}
                 Err(err) => failed = Some(err),
                 Ok(mut listing) => {
                     if mem::take(&mut first) {
