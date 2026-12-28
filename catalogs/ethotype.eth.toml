@@ -6,6 +6,13 @@
 # Who else is asked for a proof, after the publisher of the rule and all others that a machine knows.
 indexers = ["https://ethoindex.winterlock.app"]
 
+# The first model of sole-exit-permission-48h. The new one is that of the rule now.
+[[replaced]]
+old = "bafyreihdtuz4n4lfqcqrjcv5vbtmgi7p25dbuxtlzg7ozxew3lj3ih24ba"
+by = "bafyreic6747hyj73cxtqwauj2xumu5cr22onjeknenlup52uaszcbr5n24"
+kind = "wrong"
+reason = "It ignores how far memory reaches, so it accepts calls that always run out of gas."
+
 # The model of the four full-model rules: Prague, Osaka, BPO1 and BPO2. A mainnet node reports the last two rows with
 # eth_config. Each ID follows from the one before it and the time (EIP-2124), and publish warns if one does not.
 # Amsterdam starts at slot 16179200, epoch 505600 in
@@ -35,6 +42,13 @@ chain = "eip155:1"
 from = 1767747671
 fork = "0x07c9462e"
 model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+# The small model of sole-exit-permission-48h.
+[[places]]
+chain = "eip155:1"
+from = 1767747671
+fork = "0x07c9462e"
+model = "bafyreic6747hyj73cxtqwauj2xumu5cr22onjeknenlup52uaszcbr5n24"
 
 [[places]]
 chain = "eip155:1"

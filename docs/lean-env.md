@@ -6,12 +6,11 @@ To read a definition behind a published rule, ask for it by its fully qualified 
 ethotype show wallet.winterlock.app/sole-exit-permission-48h --print Exit.ExitWithin
 ```
 
-The first expression applies `Exit.Policy` with a 172,800-second budget. Its unfolding shows three obligations. The requested definition then shows the quantifiers over states, destinations, calls and times. To review the remaining obligations against the **same property**, copy the property CID from the output and use it in both commands.
+The first expression applies `Exit.Policy` with a 172,800-second budget. Its unfolding shows two obligations. The requested definition then shows the quantifiers over states, destinations, calls and times. To review the other obligation against the **same property**, copy the property CID from the output.
 
 ```sh
-property=bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe
+property=bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe
 ethotype show "$property" --print Exit.NoOutsiderWrites
-ethotype show "$property" --print Exit.PreservesTime
 ```
 
 `show` checks the predicate before displaying it. The name selects a definition or a type from the model of that predicate, or from the modules `Init` and `Std` of Lean on which every model rests. You can also inspect a helper such as `Exit.run` or `ByteArray.size`. A successful lookup means that a rule on this model can use the name. The predicate may use only some of the available definitions.

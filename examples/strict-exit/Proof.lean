@@ -30,8 +30,8 @@ private theorem unpack (owner dest time : Word) (fits : Address dest) :
   rw [Nat.mod_eq_of_lt bound, Nat.mul_div_cancel _ (by decide)]
 
 theorem StrictExit.sole_exit_permission_48h : SoleExitPermission_48h StrictExit.code := by
-  refine ⟨?_, ?_, ?_⟩
-  · intro s now dest _ _ fits nonzero _
+  refine ⟨?_, ?_⟩
+  · intro s now dest _ fits nonzero _
     refine ⟨{s with active := dest}, ?_, Or.inl ⟨rfl, rfl⟩⟩
     rw [transition, unpack _ _ _ fits]
     rw [show VM.flag (dest = 0) = 0 from ite_eq_right nonzero]
@@ -40,7 +40,3 @@ theorem StrictExit.sole_exit_permission_48h : SoleExitPermission_48h StrictExit.
     rw [transition]
     rw [ite_eq_left ((different ..).mpr outside)]
     simp
-  · intro s c next past step
-    rw [transition] at step
-    repeat' split at step
-    all_goals cases Option.some.inj step; exact past

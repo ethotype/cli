@@ -25,7 +25,7 @@ def run_flow():
         assert lab.wallet("list", snapshot) == f"{snapshot}/exit  {original}"
         shown = lab.wallet("show", ref)
         assert original in shown and "Exit.Policy code 172800#256" in shown
-        for clause in ("Exit.ExitWithin", "Exit.NoOutsiderWrites", "Exit.PreservesTime"):
+        for clause in ("Exit.ExitWithin", "Exit.NoOutsiderWrites"):
             assert clause in shown
         assert fetch(lab.client, lab.reader, ref) == fetch(lab.client, lab.reader, original)
         assert fetch(lab.client, lab.reader, "--definitions", ref) == unpack((ROOT / "examples/quickstart/Exit.zlib").read_bytes())

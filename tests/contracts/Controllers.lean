@@ -79,7 +79,7 @@ theorem delayed_safe : NoOutsiderWrites delayed := by
   simp
 
 theorem immediate_exit (budget : Word) : ExitWithin immediate budget := by
-  intro s now dest _ _ addr nz _
+  intro s now dest _ addr nz _
   refine ⟨{s with active := dest}, ?_, Or.inl ⟨rfl, rfl⟩⟩
   rw [imm_raw, target_ok addr]
   simp only [flag_true, sub_ne, ite_eq_right nz]
@@ -87,7 +87,7 @@ theorem immediate_exit (budget : Word) : ExitWithin immediate budget := by
 
 theorem delayed_exit {budget : Word} (ok : waitSeconds ≤ budget.toNat) :
     ExitWithin delayed budget := by
-  intro s now dest past _ addr nz _
+  intro s now dest soon addr nz _
   have step (u : State) (time : Word) (owner : u.owner = s.owner) :
       run delayed u (request s.owner dest time) =
         if dest ≠ u.pending then some {u with pending := dest, since := time}
@@ -97,27 +97,28 @@ theorem delayed_exit {budget : Word} (ok : waitSeconds ≤ budget.toNat) :
     simp only [flag_true, sub_ne, ite_eq_right nz]
     simp [request, owner]
   have finish (u : State) (owner : u.owner = s.owner)
-      (pending : u.pending = dest) (started : u.since ≤ now)
-      (other : List Call) (later : Word) (outside : ∀ c ∈ other, c.sender ≠ s.owner)
+      (pending : u.pending = dest) (started : u.since = now ∨ now - u.since < (172800 : Word))
+      (other : List Call) (later : Word) (inTime : Time later) (outside : ∀ c ∈ other, c.sender ≠ s.owner)
       (elapsed : now.toNat + budget.toNat ≤ later.toNat) :
       ∃ last, ((trace delayed u other).bind fun z =>
         run delayed z (request s.owner dest later)) = some last ∧ finished last s.owner dest := by
     rw [unchanged delayed_safe other (by rw [owner]; exact outside)]
-    rw [BitVec.le_def] at started
-    have age : u.since ≤ later := by rw [BitVec.le_def]; omega
     have ready : ¬ later - u.since < (172800 : Word) := by
-      rw [BitVec.lt_def, BitVec.toNat_sub_of_le age]
-      change ¬ later.toNat - u.since.toNat < waitSeconds
-      omega
+      unfold Time at inTime soon
+      have wait : (172800 : Word).toNat = 172800 := rfl
+      have bound := u.since.isLt
+      unfold waitSeconds at ok
+      rw [BitVec.lt_def, BitVec.toNat_sub, wait] at started ⊢
+      rcases started with rfl | started <;> omega
     refine ⟨{u with active := dest, pending := 0}, ?_, owner, rfl⟩
     simp only [Option.bind_some, step u later owner, pending, ne_eq, not_true_eq_false, ite_false, ite_eq_right ready]
   rw [step s now rfl]
   split
-  · exact ⟨_, rfl, Or.inr (finish _ rfl rfl (by exact BitVec.le_refl _))⟩
+  · exact ⟨_, rfl, Or.inr (finish _ rfl rfl (Or.inl rfl))⟩
   · rename_i same
     have h : s.pending = dest := (Classical.byContradiction same).symm
     split
-    · exact ⟨_, rfl, Or.inr (finish _ rfl h past)⟩
+    · exact ⟨_, rfl, Or.inr (finish _ rfl h (Or.inr ‹_›))⟩
     · exact ⟨_, rfl, Or.inl ⟨rfl, rfl⟩⟩
 
 -- With no prior consent, even arbitrarily many retries cannot help.
@@ -142,14 +143,14 @@ theorem vendor_can_block {s : State} (empty : s.pending = 0)
 def initial : State := {owner := 0x1111, active := 0x2222, vendor := 0x3333}
 def replacement : Word := 0x4444
 
-theorem missed_deadline {code : ByteArray} {budget : Word} {mid : State}
+theorem missed_deadline {code : ByteArray} {budget : Word} {mid : State} (inTime : Time budget)
     (first : run code initial (request initial.owner replacement 0) = some mid)
     (unchangedActive : mid.active = initial.active)
     (retry : run code mid (request initial.owner replacement budget) = some mid) :
     ¬ ExitWithin code budget := by
   intro good
-  obtain ⟨after, step, exit⟩ := good initial 0 replacement (by decide)
-    (by change 0 + budget.toNat < 2^256; omega) (by unfold Address; decide) (by decide) (by decide)
+  obtain ⟨after, step, exit⟩ := good initial 0 replacement (by unfold Time; decide)
+    (by unfold Address; decide) (by decide) (by decide)
   rw [first] at step
   cases Option.some.inj step
   have stuck : ¬ finished mid initial.owner replacement := by
@@ -157,20 +158,21 @@ theorem missed_deadline {code : ByteArray} {budget : Word} {mid : State}
     exact (by decide : initial.active ≠ replacement) (unchangedActive.symm.trans h.2)
   rcases exit with done | later
   · exact stuck done
-  obtain ⟨last, step', done⟩ := later [] budget (by simp) (by simp)
+  obtain ⟨last, step', done⟩ := later [] budget inTime (by simp) (by simp)
   change run code mid (request initial.owner replacement budget) = some last at step'
   rw [retry] at step'
   cases Option.some.inj step'
   exact stuck done
 
-theorem veto_fails (budget : Word) : ¬ ExitWithin veto budget := by
+theorem veto_fails {budget : Word} (inTime : Time budget) : ¬ ExitWithin veto budget := by
   have stay (t : Word) : run veto initial (request initial.owner replacement t) = some initial :=
     veto_stuck rfl _ (by change initial.owner ≠ initial.vendor; decide)
-  exact missed_deadline (stay 0) rfl (stay budget)
+  exact missed_deadline inTime (stay 0) rfl (stay budget)
 
 theorem delayed_minimum {budget : Word} (early : budget.toNat < waitSeconds) :
     ¬ ExitWithin delayed budget := by
-  refine missed_deadline (mid := {initial with pending := replacement}) (by rfl) rfl ?_
+  have inTime : Time budget := by unfold Time; unfold waitSeconds at early; omega
+  refine missed_deadline (mid := {initial with pending := replacement}) inTime (by rfl) rfl ?_
   have h : budget < (172800 : Word) := early
   rw [delayed_raw]
   have age : (request initial.owner replacement budget).time - initial.since < (172800 : Word) := by
@@ -183,32 +185,19 @@ theorem delayed_minimum {budget : Word} (early : budget.toNat < waitSeconds) :
 example : trace veto initial [request initial.vendor replacement 0,
     request initial.owner replacement 0] = some {initial with active := replacement} := by rfl
 
-theorem immediate_time : PreservesTime immediate := by
-  intro s c next past step
-  rw [imm_raw] at step
-  repeat' split at step
-  all_goals cases Option.some.inj step; exact past
-
-theorem delayed_time : PreservesTime delayed := by
-  intro s c next past step
-  rw [delayed_raw] at step
-  repeat' split at step
-  all_goals cases Option.some.inj step
-  all_goals first | exact past | exact BitVec.le_refl _
-
 -- Portable proof roots. Each application closes over a concrete wallet budget.
 theorem immediate_pass (b : Word) : Policy immediate b :=
-  ⟨immediate_exit b, immediate_safe, immediate_time⟩
+  ⟨immediate_exit b, immediate_safe⟩
 
 theorem delayed_pass (b : Word) (ok : decide (waitSeconds ≤ b.toNat) = true) :
     Policy delayed b :=
-  ⟨delayed_exit (of_decide_eq_true ok), delayed_safe, delayed_time⟩
+  ⟨delayed_exit (of_decide_eq_true ok), delayed_safe⟩
 
 theorem delayed_fail (b : Word) (early : decide (b.toNat < waitSeconds) = true) :
     ¬ Policy delayed b :=
   fun p => delayed_minimum (of_decide_eq_true early) p.1
 
-theorem veto_fail (b : Word) : ¬ Policy veto b :=
-  fun p => veto_fails b p.1
+theorem veto_fail (b : Word) (inTime : decide (b.toNat < 2^64) = true) : ¬ Policy veto b :=
+  fun p => veto_fails (show b.toNat < 2^64 from of_decide_eq_true inTime) p.1
 
 end Exit

@@ -306,7 +306,7 @@
     },
     "johba37.eth": {
       "expected-safe-implementation": "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue",
-      "sole-exit-permission-48h": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe",
+      "sole-exit-permission-48h": "bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe",
       "sole-spending-permission": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
     },
     "lending.winterlock.app": {
@@ -316,7 +316,7 @@
     "wallet.winterlock.app": {
       "expected-safe-implementation": "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue",
       "signer-only-payment": "bafyreifcgdxacndgz6pujwrsrlreggumjwyfeqy3mkwn2j5bceysoo7pxe",
-      "sole-exit-permission-48h": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe",
+      "sole-exit-permission-48h": "bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe",
       "sole-spending-permission": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a"
     }
   },
@@ -2814,19 +2814,27 @@
     },
     "strict-exit/strict-exit/sole-exit-permission-48h": {
       "claim": "PASS",
-      "proof": "bafkreieix27g45nbzvexuhrgr2uowdielopykctwvc3qg7vyczzwfvtygi"
+      "proof": "bafkreicrfibkphrksqowciti4rk7qvxozbaqy2pp33a5yijhwqmjps3uwu"
     },
     "wallet-rules/delayed-exit/right-to-exit": {
       "claim": "PASS",
-      "proof": "bafkreicy6aszswcxeeczrapmgetsjlgs5cfninsuqoeehwvr7dsaqe6xdy"
+      "proof": "bafkreic6b4y3iur6c5hb6krar5bzlias25izv42owt3stgvdw44us6jqeu"
+    },
+    "wallet-rules/far-write/right-to-exit": {
+      "claim": "FAIL",
+      "proof": "bafkreigi7euwcdxcncnbcvu2h5ezg3wudgwm7ecubje5hxcn3cj6imscyy"
     },
     "wallet-rules/immediate-exit/right-to-exit": {
       "claim": "PASS",
-      "proof": "bafkreia4dtgxtgabpppriguj7sg27wwvjsecwofxodva3y2dwswn6rkopi"
+      "proof": "bafkreihel7fevwzdzfpj3kkykqrg62fco6piq37gufnh5q75op4rxkdsh4"
+    },
+    "wallet-rules/late-start/right-to-exit": {
+      "claim": "FAIL",
+      "proof": "bafkreihv34q4xuaoavu4cfjzf5qo7s4zvggeztb5vh7hlawll6owryo77q"
     },
     "wallet-rules/vendor-veto/right-to-exit": {
       "claim": "FAIL",
-      "proof": "bafkreieck4m4keox33avsw4yzs3jme453bvalxjxwnpjnbmvyqnu63g2ai"
+      "proof": "bafkreidgpowasmhfgfo6rmqkq2fym5pwqqmuberxsi2qodxu4327awriyi"
     }
   },
   "replays": {
@@ -2857,8 +2865,8 @@
     "recovery/sole-signer": "bafyreicwpwjh3lhtgqlo7ps77gacpmfcrrucnizbdteqipbbyaoapctrju",
     "restore/restore-both-keys": "bafyreifbpk2ogx4hnx3xecujt7h5ls5lxfv5vstf2mnhjrxn6aww2xin4a",
     "safe/safe-implementation": "bafyreiflkuddphqr4qzokoren3smyqzidxyvmwaxbi2lw7a3kpnyl35kue",
-    "strict-exit/sole-exit-permission-48h": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe",
-    "wallet-rules/no-outsider-writes": "bafyreigbmyg5p73qzp5akxyt4lej5a6imr7ogyls4lyldfrzhebem56ari",
-    "wallet-rules/right-to-exit": "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
+    "strict-exit/sole-exit-permission-48h": "bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe",
+    "wallet-rules/no-outsider-writes": "bafyreifjg7ctpohcryw2wwv3m7l6niinkn5nz7czgbg6f777hjgz4ezx3y",
+    "wallet-rules/right-to-exit": "bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe"
   }
 }

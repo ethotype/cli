@@ -8,7 +8,7 @@ The wallet chooses the rule, reads the deployed runtime from its Ethereum node a
 
 ```sh
 ethotype list wallet.winterlock.app    # once, to learn where its proofs are
-property=bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe
+property=bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe
 ethotype check "$property" "$address"
 ```
 
@@ -197,7 +197,7 @@ ethotype fetch --definitions "$property" > model.ndjson
 ethotype fetch --raw "$property" > property.cbor
 ```
 
-Each property links a Lean expression and one [model](format.md#models), the definitions that the expression uses. A wallet downloads a model that it doesn't have. No model comes with the program. For the exit example the model is [Exit.lean](../examples/wallet-rules/Exit.lean). The 48-hour deadline lives in [the expression](../examples/wallet-rules/RightToExit.lean). `show` renders it in Lean. `fetch --definitions` checks all blocks and emits the exported text of the 71 declarations (206,033 bytes).
+Each property links a Lean expression and one [model](format.md#models), the definitions that the expression uses. A wallet downloads a model that it doesn't have. No model comes with the program. For the exit example the model is [Exit.lean](../examples/wallet-rules/Exit.lean). The 48-hour deadline lives in [the expression](../examples/wallet-rules/RightToExit.lean). `show` renders it in Lean. `fetch --definitions` checks all blocks and emits the exported text of the definitions (158,588 bytes).
 
 ```mermaid
 flowchart TD
@@ -205,10 +205,10 @@ flowchart TD
     B["No outsider writes · 99 B"] --> Q["Predicate · 299 B"]
     A --> C["Model · 89 B"]
     B --> C
-    C --> D["Its one part · 33,500 B"]
+    C --> D["Its one part · 25,539 B"]
 ```
 
-The root and the index of the model use DAG-CBOR. Each predicate is a raw expression table. The part is a zlib stream. The entire right-to-exit graph occupies 33,881 bytes. Adding the second property costs 398 bytes. Pin each root recursively to retain all its dependencies.
+The root and the index of the model use DAG-CBOR. Each predicate is a raw expression table. The part is a zlib stream. The entire right-to-exit graph occupies 25,920 bytes. Adding the second property costs 398 bytes. Pin each root recursively to retain all its dependencies.
 
 A rule like `code.size < 512` needs no definitions of its own. Its model has no parts and is what the modules `Init` and `Std` of Lean declare. Its graph consists of a 99-byte root, a 179-byte predicate and the 48-byte index of the model that all such rules share.
 
@@ -276,12 +276,12 @@ The test starts a fresh Anvil chain and three temporary Kubo nodes with separate
 
 | Deployed contract | 48 hours | 0 hours | 48-hour proof bytes, raw → compressed |
 | --- | --- | --- | ---: |
-| ImmediateExit | PASS | PASS | 43,202 → 15,703 |
-| DelayedExit | PASS | FAIL | 95,920 → 34,002 |
-| VendorVeto | FAIL | FAIL | 35,584 → 13,192 |
+| ImmediateExit | PASS | PASS | 25,006 → 9,353 |
+| DelayedExit | PASS | FAIL | 84,801 → 30,374 |
+| VendorVeto | FAIL | FAIL | 31,025 → 11,669 |
 | Simple, an unrelated contract | UNKNOWN | UNKNOWN | — |
 
-These measurements exclude discovery and network overhead. In the 48-hour run the developer fetched 33,881 bytes for the property and its model. The fresh wallet received 97,528 bytes over Bitswap for all four checks, the model once.
+These measurements exclude discovery and network overhead. In the 48-hour run the developer fetched 26,065 bytes for the property, its model and the document. The fresh wallet received 79,348 bytes over Bitswap for all four checks, the model once.
 
 The test also checks that ImmediateExit returns UNKNOWN before publication. It prints addresses, runtime hashes and Bitswap payload sizes, then removes the temporary chain and nodes.
 

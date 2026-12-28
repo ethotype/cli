@@ -33,7 +33,7 @@ def controllers(build, hours="48"):
     return text, {
         "ImmediateExit": ("", f"Exit.immediate_pass {deadline}"),
         "DelayedExit": ("¬ " if hours == "0" else "", f"Exit.delayed_{'fail' if hours == '0' else 'pass'} {deadline} rfl"),
-        "VendorVeto": ("¬ ", f"Exit.veto_fail {deadline}"),
+        "VendorVeto": ("¬ ", f"Exit.veto_fail {deadline} rfl"),
     }
 
 

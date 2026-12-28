@@ -156,8 +156,9 @@ Write it into `ethotype.toml` of your project, or into a file of its own, and pu
 ```toml
 [[replaced]]
 old = "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
+by = "bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe"
 kind = "wrong"
-reason = "It ignores a second owner."
+reason = "It gives PASS to contracts whose owner can never switch: one runs out of gas on far memory, another waits for a time in slot 3."
 ```
 
 ```sh

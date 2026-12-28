@@ -1,8 +1,8 @@
 # Source of wallet.winterlock.app. Publish it with
 #   ethotype publish catalog catalogs/wallet.winterlock.app.toml --domain wallet.winterlock.app
 proofs = [
-  "bafkreieck4m4keox33avsw4yzs3jme453bvalxjxwnpjnbmvyqnu63g2ai",
-  "bafkreia4dtgxtgabpppriguj7sg27wwvjsecwofxodva3y2dwswn6rkopi",
+  "bafkreidgpowasmhfgfo6rmqkq2fym5pwqqmuberxsi2qodxu4327awriyi",
+  "bafkreihel7fevwzdzfpj3kkykqrg62fco6piq37gufnh5q75op4rxkdsh4",
   "bafkreig34vbcddun7njuwew2zlmmbmpitttq3fzfyc2sgcwdqpqxrqs6q4",
   "bafkreian64a2obuvp3qjcqkv6xc3mx67d3yrcvfeqd6im53ajqb5snsbuy",
   "bafkreig46czxlq2iuz4y23vrugtrj7j7ogc3rhzqe5dfidjv5ye7m4penm",
@@ -16,8 +16,8 @@ fail = "Somebody can pay without both of your keys, or be refused with both, or 
 summary = "Are both of your keys required for every payment, and always enough?"
 
 [properties.sole-exit-permission-48h]
-cid = "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
-details = "You are the owner. You pick a new implementation, and the contract points to it after one call, or after a second call at most 48 hours later. Calls by anyone else change nothing. The limit covers the delay in the contract. It assumes that chain time advances and that your calls are included with enough gas. The implementation pointer is storage slot 1. What the implementation itself does is not covered. In the rule, 172800#256 is 48 hours in seconds."
+cid = "bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe"
+details = "You are the owner if storage slot 0 holds your address. The rule doesn't check that for you. You pick a new implementation, and the contract points to it after one call, or after a second call at most 48 hours later. Calls by anyone else change nothing. All of this is true whatever the storage holds. The limit covers the delay in the contract. It assumes that chain time advances and that your calls are included with enough gas. The implementation pointer is storage slot 1. What the implementation itself does is not covered. The model knows 23 instructions, five storage slots and the first 1,024 bytes of memory. A contract that needs more can't pass. In the rule, 172800#256 is 48 hours in seconds."
 fail = "You can't always switch within 48 hours, or somebody else can switch too, or the rule doesn't know this bytecode."
 summary = "Can you, and nobody else, switch the implementation within 48 hours, even if the vendor disappears?"
 
@@ -32,6 +32,12 @@ cid = "bafyreifcgdxacndgz6pujwrsrlreggumjwyfeqy3mkwn2j5bceysoo7pxe"
 details = "Asked by a wallet of a single-signer account before it shows the account as the user's own. Name your signer with --input signer=ADDRESS. The rule holds when storage slot 0 of the account holds that address, the address is not zero, and this is true of every message that runs the code for the account and of every execution of it that succeeds: With empty calldata, no account of the world has changed. With calldata, the calldata has 160 bytes: recipient, amount, v, r, s, and ECRECOVER resolves the signature to your signer, over 0x19 0x00, the account, the chain id, the nonce in slot 2, the recipient and the amount. About what such a call then does the rule says little: the accounts at the end are those that a successful message of that amount to the recipient leaves, from some state in which slot 2 holds the next nonce. It does not say that the call was in that state, or that nothing else changed. It assumes that address 1 holds no EIP-7702 delegation. Model: the EVM of Jaune for the forks Prague, Osaka, BPO1 and BPO2. It says nothing about later forks such as Amsterdam."
 fail = "Storage slot 0 of the account does not hold your signer, or some call with calldata succeeds without such a signature."
 summary = "Does every successful call with calldata to this account need a signature of your signer over the recipient and the amount?"
+
+[[replaced]]
+old = "bafyreibkuglsh7cppx6v572zmgxnqj4xus3ngdt3zrbgflnrdny4p5l4xe"
+by = "bafyreibynngugavddxbtfg4oqnivndxpmsm3qrk75s27qbgt7yxlhyxkhe"
+kind = "wrong"
+reason = "It gives PASS to contracts whose owner can never switch: one runs out of gas on far memory, another waits for a time in slot 3."
 
 [[places]]
 chain = "eip155:1"
@@ -56,6 +62,12 @@ chain = "eip155:1"
 from = 1767747671
 fork = "0x07c9462e"
 model = "bafyreigz2mahf6fgpbo3v4rpdsvyswplbyuchkvxon2gnamztqc5jvd7oq"
+
+[[places]]
+chain = "eip155:1"
+from = 1767747671
+fork = "0x07c9462e"
+model = "bafyreic6747hyj73cxtqwauj2xumu5cr22onjeknenlup52uaszcbr5n24"
 
 [[places]]
 chain = "eip155:1"
