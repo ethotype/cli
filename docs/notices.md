@@ -171,8 +171,6 @@ A row stays in every later document, so nobody loses it by publishing something 
 
 The reason is the publisher's word. Nobody verifies it, and Ethotype prints it only inside a line that starts with other words, so it cannot look like a verdict.
 
-Version 0.3 had a list of notices of its own. Ethotype still [reads it](format.md#roots-of-version-03).
-
 ## Run it locally
 
 The unit tests try every state of both sources with every verdict and compare each answer with the same check without notices. The [black-box test](../tests/lean/test-notices) checks real proofs with documents from a folder of blocks. The [private flow](../tests/integration/notices_flow.py) uses fixture answers for DNS and ENS, real isolated Kubo nodes, Anvil and Lean.

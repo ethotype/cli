@@ -1,24 +1,21 @@
-//! An IPFS catalog is canonical JSON. It names rules and describes them. Only local TOML remembers where they came from.
+//! The rules of a publisher by name, with what they say about them, and the local TOML file that remembers choices, where
+//! they came from, and what somebody wants to publish.
 use crate::{
     content::{self, Codec, suggestion, valid, validate_name},
     document::{self, Document, Place, Replaced, Row},
     domains,
     error::{Error, Result},
-    invalid, json, library, limits, need,
+    invalid, library, limits, need,
     project::start::Sheet,
-    root::{self, Publisher},
+    publisher::{self, is_key},
     sys,
     world::World,
 };
-use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 
-/// Bytes of a catalog or a root of version 0.3.
-pub const LIMIT: usize = 32768;
-/// Also allow tracked domains and comments in local TOML.
+/// Bytes of a local TOML file.
 pub const LOCAL_LIMIT: usize = 256 * 1024;
 pub const FILE: &str = "ethotype.toml";
-pub const FORMAT: &str = "pcc-catalog-v1";
 /// What the publisher says about a rule, in characters. The summary is a question that PASS answers with yes.
 /// FAIL proves the opposite of the rule, and "fail" says what that means. It must be true each time.
 pub const TEXT: [(&str, usize); 3] = [("summary", 160), ("fail", 160), ("details", 1200)];
@@ -92,7 +89,7 @@ impl Catalog {
         Ok(Self { entries, notes, names })
     }
 
-    /// The rules of a document. It has been checked as a whole, and it can have more of them than a catalog.
+    /// The rules of a document. It has been checked as a whole.
     pub fn of(document: &Document) -> Self {
         let mut found = Self::default();
         for rule in &document.rules {
@@ -106,46 +103,6 @@ impl Catalog {
         }
         found
     }
-
-    pub fn raw(&self) -> Vec<u8> {
-        let rules = self.entries.iter().map(|(label, key)| {
-            let mut rule = self.notes.get(label).cloned().unwrap_or_default();
-            rule.insert("cid".into(), key.clone());
-            rule.extend(self.names.get(label).map(|names| ("names".into(), names.clone())));
-            (label.clone(), json!(rule))
-        });
-        let rules = Value::Object(rules.collect());
-        json::canonical(&json!({"format": FORMAT, "properties": rules})).into_bytes()
-    }
-}
-
-/// The text, or an empty one for anything else. No check in this file accepts an empty text.
-fn text(value: &Value) -> String {
-    value.as_str().unwrap_or_default().into()
-}
-
-pub fn decode(raw: &[u8]) -> Result<Catalog> {
-    need!(raw.len() <= LIMIT, "A catalog has at most {LIMIT} bytes");
-    let wrong = || invalid!("Expected a canonical Ethotype catalog");
-    let object = json::parse(raw)?;
-    need!(object.get("format").is_some_and(|format| format == FORMAT), "Expected a catalog in the format {FORMAT}");
-    let rules = object.get("properties").and_then(Value::as_object).ok_or_else(wrong)?;
-    let (mut entries, mut notes, mut names) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
-    for (label, rule) in rules {
-        let rule = rule.as_object().ok_or_else(wrong)?;
-        entries.insert(label.clone(), text(rule.get("cid").ok_or_else(wrong)?));
-        names.extend(rule.get("names").map(|names| (label.clone(), text(names))));
-        let note = rule.iter().filter(|(name, _)| *name != "cid" && *name != "names");
-        let note: Note = note.map(|(name, value)| (name.clone(), text(value))).collect();
-        if !note.is_empty() {
-            notes.insert(label.clone(), note);
-        }
-    }
-    let result = Catalog::new(entries, notes, names)?;
-    if result.raw() != raw {
-        return Err(wrong());
-    }
-    Ok(result)
 }
 
 /// Read the rules of a domain, of a publisher that is named by a CID or, without a source, of ethotype.toml. library
@@ -162,17 +119,11 @@ pub fn load(world: &dyn World, source: Option<&str>, browse: bool) -> Result<Cat
 
 /// The rules of a domain or of a publisher that is named by a CID. None if it has none any more. It can still have notices.
 pub fn current(world: &dyn World, source: &str, browse: bool) -> Result<Option<Catalog>> {
-    let found = root::load(world, source, browse)?;
-    let rules = match &found.publisher {
-        Publisher::Document(document) => Some(Catalog::of(document)).filter(|rules| !rules.entries.is_empty()),
-        Publisher::Root(root) => {
-            let read = |key: &String| decode(&world.get(key, LIMIT)?);
-            root.rules.as_ref().map(read).transpose()?
-        }
-    };
+    let found = publisher::load(world, source, browse)?;
+    let rules = Some(Catalog::of(&found.document)).filter(|rules| !rules.entries.is_empty());
     library::saw(source, rules.as_ref(), &found.proofs());
-    if !root::is_key(source) {
-        library::remember(source, &found, rules.as_ref())?;
+    if !is_key(source) {
+        library::remember(source, &found.raw)?;
     }
     Ok(rules)
 }
@@ -180,10 +131,10 @@ pub fn current(world: &dyn World, source: &str, browse: bool) -> Result<Option<C
 /// Where a domain or the publisher with this CID says that proofs are, for a choice that was saved from it. The rules
 /// are not looked at. The saved CID stays the rule, whatever is published under its name today.
 pub fn indexes(world: &dyn World, source: &str) -> Result<Vec<String>> {
-    let found = root::load(world, source, false)?;
+    let found = publisher::load(world, source, false)?;
     library::saw(source, None, &found.proofs());
-    if !root::is_key(source) {
-        library::remember(source, &found, None)?;
+    if !is_key(source) {
+        library::remember(source, &found.raw)?;
     }
     Ok(found.proofs())
 }
@@ -414,12 +365,12 @@ pub fn names(entry: &toml::Value) -> Option<String> {
     entry.as_table()?.get("names").map(|key| key.as_str().unwrap_or_default().into())
 }
 
-/// Refuse what is neither a domain nor the CID of a root.
+/// Refuse what is neither a domain nor a CID like that of a document.
 fn check_source(source: &str) -> Result {
-    if root::is_key(source) { Ok(()) } else { domains::name(source).map(drop) }
+    if valid(source, Codec::Dag) { Ok(()) } else { domains::name(source).map(drop) }
 }
 
-/// The domain that an entry of a local file was saved from, or the CID of the root.
+/// The domain that an entry of a local file was saved from, or the CID of the document.
 pub fn source<'a>(label: &str, source: &'a toml::Value) -> Result<&'a str> {
     let source = source.as_str().unwrap_or_default();
     check_source(source)
@@ -427,7 +378,7 @@ pub fn source<'a>(label: &str, source: &'a toml::Value) -> Result<&'a str> {
     Ok(source)
 }
 
-/// The domains and roots that the published rules in a local file were saved from, by their names there. A project can
+/// The domains and documents that the published rules in a local file were saved from, by their names there. A project can
 /// have them beside Lean files and contracts.
 pub fn sources(path: &Path) -> Result<BTreeMap<String, String>> {
     let rules = table(&read_text(path)?)?;
@@ -435,7 +386,7 @@ pub fn sources(path: &Path) -> Result<BTreeMap<String, String>> {
     saved.map(|(label, source)| Ok((label.clone(), self::source(label, source)?.into()))).collect()
 }
 
-/// Fixed CIDs and the domains and roots they came from.
+/// Fixed CIDs and the domains and documents they came from.
 type Local = (BTreeMap<String, String>, BTreeMap<String, String>);
 
 pub fn parse(text: &str) -> Result<Local> {
@@ -526,7 +477,7 @@ pub fn chosen(path: &Path, label: &str) -> Result<Option<String>> {
     Ok(Some(key))
 }
 
-/// Save a choice from a domain or a root, or replace its CID with update. Names fit one rule only, so those of the old
+/// Save a choice from a domain or a document, or replace its CID with update. Names fit one rule only, so those of the old
 /// one give way to `names`, if there are any for the new one. Everything else in the file stays as it is.
 pub fn edit(path: &Path, source: &str, label: &str, key: &str, names: Option<&str>, update: bool) -> Result {
     check_source(source)?;
@@ -571,7 +522,13 @@ mod tests {
         Catalog { entries, ..Catalog::default() }
     }
 
-    /// 239 long names and two shorter ones fill the JSON budget.
+    /// The rules that a reader finds in a published document with these.
+    fn read(known: &Catalog) -> Catalog {
+        let world = Fake::new();
+        let source = world.document(known, &[]);
+        current(&world, &source, false).unwrap().unwrap()
+    }
+
     fn many(count: usize) -> BTreeMap<String, String> {
         (0..count).map(|i| (format!("x{i}"), first())).collect()
     }
@@ -587,34 +544,12 @@ mod tests {
         assert!(validate(&map([("x", "not a CID")])).is_err());
         assert!(validate(&map([("x", "Rule.lean")])).unwrap_err().text.contains("your own project"));
         assert!(validate(&map([("x", &cid(b"raw", Codec::Raw))])).is_err());
-        let raw = plain(map([("x", &key)])).raw();
-        assert_eq!(decode(&raw).unwrap(), plain(map([("x", &key)])));
-        let text = String::from_utf8(raw.clone()).unwrap();
-        let expected = format!("{{\"format\":\"pcc-catalog-v1\",\"properties\":{{\"x\":{{\"cid\":\"{key}\"}}}}}}");
-        assert_eq!(text, expected);
-        let rule = format!("\"x\":{{\"cid\":\"{key}\"}}");
-        for bad in [
-            text.clone() + "\n",
-            text.replace(&rule, &format!("{rule},{rule}")),
-            text.replace(&rule, ""),
-            text.replace(&rule, "\"x\":1"),
-            text.replace(&rule, &format!("\"x\":\"{key}\"")),
-            // A root says where proofs are.
-            text.replace("\"properties\"", "\"indexes\":[],\"properties\""),
-            // Names and CIDs alone are no catalog.
-            format!("{{\"x\":\"{key}\"}}"),
-            "[]".into(),
-            "{}".into(),
-            "null".into(),
-        ] {
-            assert!(decode(bad.as_bytes()).is_err(), "{bad}");
-        }
     }
 
     #[test]
-    fn names_of_a_fixed_root() {
+    fn names_of_a_fixed_document() {
         let world = Fake::new();
-        let source = world.root(&plain(map([("exit", &first())])), &[]);
+        let source = world.document(&plain(map([("exit", &first())])), &[]);
         assert_eq!(lookup(&world, &format!("{source}/exit"), false).unwrap(), first());
         assert_eq!(world.err.take(), format!("property exit {}\n", first()));
         assert_eq!(lookup(&world, &first(), false).unwrap(), first());
@@ -623,13 +558,36 @@ mod tests {
         let err = lookup(&world, "exit", false).unwrap_err();
         assert!(err.text.contains("DOMAIN/exit") && err.text.contains("ethotype add"), "{err}");
         assert!(lookup(&world, "a/b/c", false).is_err());
-        // A catalog alone is no source, and a root without rules has none.
-        let alone = world.block(&plain(map([("exit", &first())])).raw(), Codec::Raw);
-        let err = lookup(&world, &format!("{alone}/exit"), false).unwrap_err().text;
-        assert!(err.starts_with("This is the CID of a catalog. Use the CID of the root that names it"), "{err}");
-        let root = root::Root { notices: Some(alone), ..root::Root::default() };
-        let source = world.block(&root.raw().unwrap(), Codec::Raw);
+        // Another block is no source, and a document without rules has none.
+        let (raw, other) = (world.block(b"{}", Codec::Raw), world.block(b"{}", Codec::Dag));
+        for (key, why) in [(&raw, format!("{raw} is not the CID of a document")), (&other, "Invalid publisher".into())]
+        {
+            let err = lookup(&world, &format!("{key}/exit"), false).unwrap_err().text;
+            assert!(err.starts_with(&why), "{err}");
+        }
+        let source = world.document(&Catalog::default(), &[]);
         assert_eq!(load(&world, Some(&source), false).unwrap_err().text, format!("{source} publishes no rules"));
+    }
+
+    /// Both kinds of block that a record can name in place of a document.
+    #[test]
+    fn a_record_that_names_no_document() {
+        let mut world = Fake::new();
+        for (key, why) in [
+            (world.block(b"{\"format\":\"another\"}", Codec::Raw), "The record of example.org names no document"),
+            (cid(b"gone", Codec::Raw), "The record of example.org names no document"),
+            (world.block(b"\xa0", Codec::Dag), "The record of example.org names no document"),
+            (cid(b"gone", Codec::Dag), "No block"),
+        ] {
+            world.domains.insert(DOMAIN.into(), key);
+            for err in [
+                load(&world, Some(DOMAIN), false).unwrap_err(),
+                lookup(&world, "example.org/exit", false).unwrap_err(),
+                indexes(&world, DOMAIN).unwrap_err(),
+            ] {
+                assert!(err.text.starts_with(why) && !err.text.contains('\n'), "{err}");
+            }
+        }
     }
 
     #[test]
@@ -637,7 +595,7 @@ mod tests {
         let mut world = Fake::new();
         let cache = world.folder.path().join("cache");
         library::start(Some(cache));
-        let source = world.root(&plain(map([("exit", &first())])), &[]);
+        let source = world.document(&plain(map([("exit", &first())])), &[]);
         world.domains.insert(DOMAIN.into(), source);
         assert_eq!(lookup(&world, "example.org/exit", false).unwrap(), first());
         assert!(library::overview().catalogs.contains_key(DOMAIN));
@@ -654,14 +612,7 @@ mod tests {
         let entries = map([("exit", &key), ("other", &next())]);
         let none = BTreeMap::new;
         let whole = Catalog::new(entries, notes(&note), none()).unwrap();
-        let raw = String::from_utf8(whole.raw()).unwrap();
-        assert_eq!(decode(raw.as_bytes()).unwrap(), whole);
-        assert!(raw.contains("\"format\":\"pcc-catalog-v1\""));
-        // A rule can have every name, also those of the fields.
-        for name in ["exit", "format", "properties", "cid"] {
-            let known = plain(map([(name, &key)]));
-            assert_eq!(decode(&known.raw()).unwrap(), known);
-        }
+        assert_eq!(read(&whole), whole);
         let long = "é".repeat(160);
         assert!(Catalog::new(exit(), notes(&map([("summary", &long)])), none()).is_ok());
         for bad in ["", &format!("{long}é"), "two\nlines", "\x1b[31mred", "\u{202e}back"] {
@@ -674,16 +625,6 @@ mod tests {
         ] {
             assert!(Catalog::new(exit(), notes.clone(), none()).is_err(), "{notes:?}");
         }
-        for (old, new) in [
-            ("pcc-catalog-v1", "pcc-catalog-v2"),
-            ("\"cid\"", "\"key\""),
-            ("\"properties\":{", "\"properties\": {"),
-            ("\"Can the owner leave?\"", "7"),
-            ("\"Can the owner leave?\"", "null"),
-        ] {
-            assert!(raw.contains(old), "{old}");
-            assert!(decode(raw.replace(old, new).as_bytes()).is_err(), "{old}");
-        }
     }
 
     #[test]
@@ -692,14 +633,9 @@ mod tests {
         let made =
             |label: &str, names: &str| Catalog::new(map([("exit", &key)]), BTreeMap::new(), map([(label, names)]));
         let known = made("exit", &names).unwrap();
-        let raw = String::from_utf8(known.raw()).unwrap();
-        assert!(raw.contains(&format!("{{\"exit\":{{\"cid\":\"{key}\",\"names\":\"{names}\"}}}}")), "{raw}");
-        assert_eq!(decode(raw.as_bytes()).unwrap(), known);
+        assert_eq!(read(&known), known);
         for (label, names) in [("gone", names.as_str()), ("exit", &key), ("exit", "")] {
             assert!(made(label, names).is_err(), "{label} {names}");
-        }
-        for new in ["1", "null", "\"\"", &format!("\"{key}\"")] {
-            assert!(decode(raw.replace(&format!("\"{names}\""), new).as_bytes()).is_err(), "{new}");
         }
     }
 
@@ -900,8 +836,9 @@ mod tests {
         assert_eq!(local(&path).unwrap(), expected);
         // Only the file itself is left, and only its owner can read a new one.
         assert_eq!(fs::read_dir(world.folder.path()).unwrap().count(), 1);
-        // A choice can also come from a fixed root.
-        let fixed = cid(b"root", Codec::Raw);
+        // A choice can also come from a fixed document. No other block has rules.
+        let (fixed, other) = (cid(b"document", Codec::Dag), cid(b"proof", Codec::Raw));
+        assert!(edit(&path, &other, "third", &first(), None, false).is_err());
         edit(&path, &fixed, "third", &first(), None, false).unwrap();
         assert_eq!(local(&path).unwrap().1["third"], fixed);
         // Beside rules of the project's own and contracts, a published one is still a saved choice.
@@ -954,9 +891,6 @@ mod tests {
         let (exact, over) = (many(limits::ENTRIES), many(limits::ENTRIES + 1));
         assert!(validate(&exact).is_ok());
         assert!(validate(&over).unwrap_err().text.contains("at most 8192 rules"));
-        // A catalog of version 0.3 is never longer than this.
-        assert!(decode(&plain(many(200)).raw()).is_ok());
-        assert!(decode(&plain(exact.clone()).raw()).unwrap_err().text.contains("at most 32768 bytes"));
         let toml = |entries: &BTreeMap<String, String>| -> String {
             entries.keys().fold("[properties]\n".into(), |text, name| text + name + " = \"Rule.lean\"\n")
         };

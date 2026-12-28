@@ -305,11 +305,12 @@ mod tests {
     }
 
     #[test]
-    fn a_source_is_a_domain_or_a_root() {
+    fn a_source_is_a_domain_or_a_document() {
         let (folder, rule) = (folder(), cid(b"rule", Codec::Dag));
-        // A document of the new format has a CID like that of a rule.
-        let [root, document] = [Codec::Raw, Codec::Dag].map(|codec| format!("\"{}\"", cid(b"root", codec)));
-        for (source, good) in [("\"x.org\"", true), (&root, true), (&document, true), ("\"x\"", false), ("5", false)] {
+        // A document has a CID like that of a rule.
+        let [proof, document] = [Codec::Raw, Codec::Dag].map(|codec| format!("\"{}\"", cid(b"block", codec)));
+        for (source, good) in [("\"x.org\"", true), (&document, true), (&proof, false), ("\"x\"", false), ("5", false)]
+        {
             let text = format!("[properties]\nfar = {{ cid = \"{rule}\", source = {source} }}\n");
             assert_eq!(parse(folder.path(), &text).is_ok(), good, "{source}");
         }

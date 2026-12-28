@@ -1,16 +1,19 @@
 #!/usr/bin/env -S python3 -IB
 """The text record eth.ethotype of an ENS name, from services that this test plays.
 
-It names the document of a publisher, or a root of version 0.3. An empty text says that there is none. Everything else
-is a lookup that failed: a call that reverts, a service that is down, an answer that is no text, and a text in another
-form. Then nobody can read a rule by this name, a check says that the notices of the name could not be read, and nothing
-is published for it, whatever the publisher says. No message repeats what is in the record. Whoever publishes for a name
-keeps the warnings that it has, also if the record is not set yet.
+It names the document of a publisher. An empty text says that there is none. Everything else is a lookup that failed: a
+call that reverts, a service that is down, an answer that is no text, and a text in another form. Then nobody can read a
+rule by this name, a check says that the notices of the name could not be read, and nothing is published for it, whatever
+the publisher says. No message repeats what is in the record. Whoever publishes for a name keeps the warnings that it
+has, also if the record is not set yet.
+
+A record can also name a block that is no document. Then nobody can read a rule or a notice either, and the publisher can
+begin anew.
 
 Without a service of the user, two public ones have to say the same. That holds for rules, for the notices of a name and
 of the default, and before a publication. ETH_RPC_URL changes nothing in that, here with a copy of mainnet that names
-something else, and with a node that is not running. The default always has a list, so there an answer that it has none is
-a lookup that failed too.
+something else, and with a node that is not running. The default always has a document that names places, so there an
+answer without one of these is a lookup that failed too.
 """
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
@@ -24,7 +27,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
-from formats import DAG, Link, canonical, catalog_block, cid, document_block, model_block, property_block, root_block, undag  # noqa: E402
+from formats import DAG, Link, canonical, cid, document_block, model_block, property_block, undag  # noqa: E402
 from projects import Project  # noqa: E402
 from services import DOWN, PUBLIC, REVERTED, SILENT, answer, ethereum, named, public  # noqa: E402
 
@@ -38,11 +41,11 @@ def closed():
         return f"http://127.0.0.1:{listener.getsockname()[1]}"
 
 
-def two_services(reader, work, root, rule, wrong, bare, stale):
-    """The four public services in one state after the other. `root` has a notice against the model, `wrong` is the list
-    with it, and `bare` is a root with the same rules and no notices. `stale` has another name for the rule. The copy of
-    mainnet names it, and nobody may ever see that."""
-    empty, good, other = answer(b""), named(root), named(bare)
+def two_services(reader, work, rule, warned, bare, stale):
+    """The four public services in one state after the other. The document `warned` has a notice against the model, and
+    `bare` has the same rule and nothing else. `stale` has another name for the rule. The copy of mainnet names it, and
+    nobody may ever see that."""
+    empty, good, other = answer(b""), named(cid(warned, DAG)), named(cid(bare, DAG))
     differ, only, nobody = "{} and {} gave different answers for ", "Only {} gave ", "No public Ethereum service gave "
     # What the services say, the reason of a failure, and the hosts that it names.
     states = {
@@ -68,21 +71,21 @@ def two_services(reader, work, root, rule, wrong, bare, stale):
         domain, failed = f"{name}.eth", bool(why)
         read = []
         with (public(work / f"public-{name}") as services,
-              ethereum(dict.fromkeys((domain, "ethotype.eth"), named(stale)), note=read.append) as fork):
+              ethereum(dict.fromkeys((domain, "ethotype.eth"), named(cid(stale, DAG))), note=read.append) as fork):
             # What the user has set for contracts.
             services.settings["ETH_RPC_URL"] = closed() if name in ("next", "empty") else fork
             for known in (domain, "ethotype.eth"):
                 services.say(known, *records)
 
             def user(notices=None, kept=False, **settings):
-                """Somebody with the usual settings, and with a list from eight days ago or none."""
+                """Somebody with the usual settings, and with a copy from eight days ago or none."""
                 home = work / f"user-{name}-{notices}-{kept}"
                 folder = home / "ethotype/notices"
                 folder.mkdir(mode=0o700, parents=True, exist_ok=True)
                 (home / "ethotype").chmod(0o700)
                 if kept:
                     time_then = int(time.time()) - 8 * 86400
-                    copied = canonical({"asked": time_then, "read": time_then, "list": wrong.decode()})
+                    copied = canonical({"asked": time_then, "read": time_then, "document": warned.hex()})
                     (folder / f"{notices or 'ethotype.eth'}.json").write_bytes(copied)
                     (folder / f"{notices or 'ethotype.eth'}.json").chmod(0o600)
                 found = copy(reader)
@@ -115,7 +118,7 @@ def two_services(reader, work, root, rule, wrong, bare, stale):
             if name in ("agree", "empty", "differ"):
                 assert sorted(host for host, _ in asked) == sorted(PUBLIC[:2]), asked
 
-            # The notices of the name and of the default, for a user without and with an old list.
+            # The notices of the name and of the default, for a user without and with an old copy.
             for source in (domain, "ethotype.eth"):
                 for kept in (False, True):
                     absent = why == "" and source == "ethotype.eth"
@@ -125,7 +128,11 @@ def two_services(reader, work, root, rule, wrong, bare, stale):
                         "check", "always", "token.hex", status=2 if counts else 0)
                     assert said.stdout.startswith("UNKNOWN " if counts else "PASS "), said
                     assert (f"{source}: The model is known to be wrong. A test." in said.stdout) == counts, said
+                    # The place in the document is about a chain, so it says nothing about a file.
+                    place = f"Notice from {source}: The model describes eip155:1. It does not speak against this check."
                     lines = [line for line in said.stderr.splitlines() if "otice" in line]
+                    assert (place in lines) == counts, said
+                    lines = [line for line in lines if line != place]
                     if not unread:
                         assert not lines, said
                         continue
@@ -134,24 +141,26 @@ def two_services(reader, work, root, rule, wrong, bare, stale):
                     instead = "The copy in use is 8 days old" if kept else "There is no earlier copy"
                     assert line.endswith(f". {instead}, so a notice can go unseen."), line
                     if absent:
-                        assert " The answer says that there is none, but ethotype.eth always has one. " in line, line
+                        why_absent = "names no places, but ethotype.eth always has some" if name == "bare" else \
+                            "says that there is none, but ethotype.eth always has one"
+                        assert f" The answer {why_absent}. " in line, line
                     # The one answer of "one-slow" comes after a second, and waits about as long as the check for another.
                     elif name not in ("silent", "one-slow") or " No answer within 4 seconds. " not in line:
                         reason(source, line)
 
-            # Whoever publishes needs to know what is there.
-            publisher = user("none")
-            said, sent = publisher.publish(work / f"node-public-{name}", "catalog", "choice.toml", "--domain", domain, "--first",
-                                           status=2 if failed else 0)
+            # Whoever publishes needs to know what is there. To say that there is nothing does not help.
+            publisher, node = user("none"), work / f"node-public-{name}"
+            first = ["--first"] if failed or name.startswith("empty") else []
+            said, sent = publisher.publish(node, "catalog", "choice.toml", "--domain", domain, *first, status=2 if failed else 0)
             if failed:
                 assert not sent and f"Nothing was published, because what {domain} publishes now could not be read" in said.stderr, said
                 reason(domain, said.stderr)
             elif name.startswith("empty"):
                 assert "A new document:\n  rule other: new\n" in said.stderr and "WARNING" not in said.stderr, said
             else:
-                present, has = (bare, "rules") if name == "bare" else (root, "rules, notices")
-                assert f"WARNING the root of version 0.3 has {has}. Nothing of it is in the new document." in said.stderr, said
-                assert f"Compared with {present}:\n  rule other: new\n" in said.stderr, said
+                present, new = bare if name == "bare" else warned, (node / sent[-1]).read_bytes()
+                assert f"Compared with {cid(present, DAG)}:\n  rule other: new\n  gone: always\n" in said.stderr, said
+                assert undag(new).get("replaced") == undag(present).get("replaced"), said
 
             assert all(about for _, about in services.asked()), "Somebody else was asked"
             assert not read, "The service for contracts was asked about a name"
@@ -189,14 +198,15 @@ def main():
 
         keep(RULE)
         model, rule = keep(model_block(), DAG), keep(property_block(RULE), DAG)
-        wrong = {"kind": "wrong", "reason": "A test."}
-        listed = canonical({"format": "pcc-notices-v1", "models": {model: [wrong]}})
-        notices = keep(listed)
-        rules = keep(catalog_block({"always": {"cid": rule}}))
-        root = keep(root_block(rules=rules, notices=notices))
-        good = f"ipfs://{root}"
         warning = {"old": model, "kind": "wrong", "reason": "A test."}
-        present = keep(document_block(rules=[{"name": "always", "rule": Link(rule), "model": Link(model)}], replaced=[warning]), DAG)
+
+        def document(name, **lists):
+            """The document of a publisher who has the one rule under this name."""
+            return document_block(rules=[{"name": name, "rule": Link(rule), "model": Link(model)}], **lists)
+
+        warned = document("always", replaced=[warning], places=[{"chain": "eip155:1", "from": 0, "model": Link(model)}])
+        present = keep(warned, DAG)
+        good = f"ipfs://{present}"
         broken = {
             "reverted": (REVERTED, "The call reverted. The name can be unknown, or have no resolver on the chain"),
             "down": (DOWN, "HTTP 503"), "nothing": ("0x", "Invalid ENS response"),
@@ -204,15 +214,18 @@ def main():
             "bytes": (answer(b"ipfs://\xff\xfe"), "It is no valid UTF-8"),
             "long": (answer(good.encode() + b" " * 200), "at most 256 are read")}
         other = {
-            "bare": root, "ipns": "ipns://k51" + "a" * 59, "path": good + "/rules", "slash": good + "/",
-            "gateway": f"https://ipfs.io/ipfs/{root}", "dnslink": f"dnslink=/ipfs/{root}", "upper": f"IPFS://{root}",
+            "bare": present, "ipns": "ipns://k51" + "a" * 59, "path": good + "/rules", "slash": good + "/",
+            "gateway": f"https://ipfs.io/ipfs/{present}", "dnslink": f"dnslink=/ipfs/{present}", "upper": f"IPFS://{present}",
             "space": f" {good}", "line": f"{good}\n", "model": f"ipfs://{cid(b'x', 0x70)}", "hostile": "\x1b[2J\nPASS source=runtime"}
         form = "Expected ipfs:// and the CID of a document, and nothing else, in the text record eth.ethotype of {}.eth"
         failures = {name: why for name, (_, why) in broken.items()}
         failures.update((name, form.format(name)) for name in other)
         records = {f"{name}.eth": record for name, (record, _) in broken.items()}
         records.update((f"{name}.eth", answer(text.encode())) for name, text in other.items())
-        records.update({"wallet.eth": named(root), "document.eth": named(present), "rule.eth": named(rule), "empty.eth": answer(b"")})
+        # One of these is a raw block, and the other one a block of the same kind as a document.
+        blocks_of_others = {"table.eth": cid(RULE), "rule.eth": rule}
+        records.update({name: named(key) for name, key in {"document.eth": present, **blocks_of_others}.items()})
+        records["empty.eth"] = answer(b"")
         with ethereum(records) as url:
             settings = dict(ENS_RPC_URL=url, ETHOTYPE_BLOCKS=str(blocks), ETHOTYPE_GATEWAYS="none")
             # A theorem for the one rule, so that a check has a verdict that a notice can take away.
@@ -253,26 +266,39 @@ def main():
             with ThreadPoolExecutor(3) as pool:
                 assert set(pool.map(fails, failures)) == set(failures)
 
-            # The name with a record: its rules, its notices and what a publication keeps.
-            assert reader.run("list", "wallet.eth", "--json").stdout == json.dumps({"always": rule}, separators=(",", ":")) + "\n"
-            said = with_notices("wallet.eth").run(*check, status=2)
-            assert "wallet.eth: The model is known to be wrong. A test." in said.stdout, said
-            # Only the block of a CID says that it is no document.
-            for args in (("list", "rule.eth"), ("check", "rule.eth/always", "token.hex"), check):
-                said = with_notices("rule.eth").run(*args, status=0 if args == check else 2)
-                why = "The document of rule.eth could not be read. " if args == check else "Invalid publisher document. "
-                assert why in said.stdout + said.stderr, said
-            for first, why in (((), "because what rule.eth publishes now could not be read"), (("--first",), "rule.eth has a document already")):
-                said, sent = reader.publish(work / "node", *publish, "rule.eth", *first, status=2)
-                assert "Nothing was published" in said.stderr and why in said.stderr and not sent, said
+            def begins(name):
+                """The record names a block that is no document. There is nothing to read, and nothing to keep."""
+                why = f"The record of {name} names no document"
+                for args in (("list", name), ("show", f"{name}/always"), ("check", f"{name}/always", "token.hex"),
+                             ("add", f"{name}/other")):
+                    said = reader.run(*args, status=2)
+                    line, = (said.stdout + said.stderr).splitlines()
+                    assert why in line, (args, said)
+                said = with_notices(name).run(*check)
+                assert said.stdout.startswith("PASS "), said
+                assert f"The document of {name} could not be read. {why}. There is no earlier copy" in said.stderr, said
+                node = work / f"node-{name}"
+                said, sent = reader.publish(node, *publish, name, status=2)
+                assert f"Nothing was published. {name} names no document that this version can read. Begin with --first" in said.stderr, said
+                assert not sent, sent
+                said, sent = reader.publish(node, *publish, name, "--first")
+                new = said.stdout.strip()
+                assert "\nA new document:\n  rule other: new\nPut this record in place of the present one:\n" in said.stderr, said
+                assert f"\nValue:  ipfs://{new}\n" in said.stderr and sent[-1] == new, said
+                # The next one needs no option, although the record is not set yet.
+                keep((node / new).read_bytes(), DAG)
+                said, sent = reader.publish(node, "catalog", "more.toml", "--domain", name)
+                assert f"\nStarting from {new}, " in said.stderr, said
+                # A raw block is never a document, so the advice is to start from nothing.
+                assert name != "table.eth" or "To start from what it names, add --on none\n" in said.stderr, said
 
-            # Nothing moves from a root of version 0.3 by itself, so nobody loses its notices without a word.
-            said, sent = reader.publish(work / "node", *publish, "wallet.eth", status=2)
-            assert "wallet.eth names a root of version 0.3. It has rules, notices, and the new document has nothing of it" in said.stderr, said
-            assert "Begin with --first" in said.stderr and not sent, said
+            for name in blocks_of_others:
+                begins(name)
 
-            # The name with a document: its rules, and a publication that keeps the warnings.
+            # The name with a document: its rules, its notices, and a publication that keeps the warnings.
             assert reader.run("list", "document.eth", "--json").stdout == json.dumps({"always": rule}, separators=(",", ":")) + "\n"
+            said = with_notices("document.eth").run(*check, status=2)
+            assert "document.eth: The model is known to be wrong. A test." in said.stdout, said
             said, sent = reader.publish(work / "node", *publish, "document.eth")
             new = said.stdout.strip()
             assert f"\nCompared with {present}:\n  rule other: new\n  gone: always\nPut this record in place of the present one:\n" in said.stderr, said
@@ -314,17 +340,19 @@ def main():
             said, sent = reader.publish(work / "node", *publish, "document.eth", "--first", status=2)
             assert f"document.eth has a document already, {new}, so leave out --first" in said.stderr and not sent, said
 
-            # An empty text is an answer: no rules, no notices, and the first root.
+            # An empty text is an answer: no rules, no notices, and the first document.
             assert "Nothing is published at empty.eth." in reader.run("list", "empty.eth", status=2).stderr
             said = with_notices("empty.eth").run(*check)
             assert said.stdout.startswith("PASS ") and "otice" not in said.stderr, said
             said, sent = reader.publish(work / "node", *publish, "empty.eth")
             assert "\nA new document:\n  rule other: new\nAdd this record:\n" in said.stderr and sent[-1] == said.stdout.strip(), said
-        print(f"A name in ENS has a document, a root, or none, or a lookup that failed in one of {len(failures)} ways")
+        print(f"A name in ENS has a document, none, something else, or a lookup that failed in one of {len(failures)} ways")
         if not shutil.which("openssl"):
             return print("SKIPPED The public services. Install openssl to play them.")
-        stale = keep(root_block(rules=keep(catalog_block({"stale": {"cid": rule}}))))
-        count = two_services(reader, work, root, rule, listed, keep(root_block(rules=rules)), stale)
+        bare, stale = document("always"), document("stale")
+        for block in (bare, stale):
+            keep(block, DAG)
+        count = two_services(reader, work, rule, warned, bare, stale)
         print(f"The public services were in {count} states, and only what two of them said alike counted")
 
 

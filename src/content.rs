@@ -1,5 +1,5 @@
 //! Canonical IDs and catalog labels, independent of transport.
-use crate::{error::Result, invalid, need};
+use crate::{error::Result, need};
 use ring::digest::{SHA256, digest};
 
 /// The codec inside a CIDv1.
@@ -170,14 +170,6 @@ fn ratio(a: &str, b: &str) -> f64 {
         return 1.0;
     }
     2.0 * matching(&a, &b) as f64 / (a.len() + b.len()) as f64
-}
-
-/// The CID behind a tag-42 link, or an error for data that is no CID.
-pub fn link_target(data: &[u8]) -> Result<String> {
-    if data.len() != 36 {
-        return Err(invalid!("Invalid link"));
-    }
-    Ok(text(data))
 }
 
 #[cfg(test)]

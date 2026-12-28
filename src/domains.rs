@@ -1,11 +1,11 @@
-//! Look up the one record of a domain: a DNSLink under etho.<domain>, or a text record of an ENS name. It names a root.
-//! Never follow offchain redirects.
+//! Look up the one record of a domain: a DNSLink under etho.<domain>, or a text record of an ENS name. It names the
+//! document of a publisher. Never follow offchain redirects.
 use crate::{
     dnssec::{self, Status},
     ens::{self, Said},
     error::Result,
     ethereum::{self, Times},
-    invalid, ipfs, need, root, sys,
+    invalid, ipfs, need, publisher, sys,
 };
 use serde_json::{Value, json};
 use std::{
@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// What stands before the CID of a root in the text record of an ENS name.
+/// What stands before the CID of a document in the text record of an ENS name.
 const IPFS: &str = "ipfs://";
 const PUBLIC_DNS: &str = "1.1.1.1";
 const TIMEOUT: Duration = Duration::from_secs(12);
@@ -56,7 +56,7 @@ pub fn name(domain: &str) -> Result<String> {
 /// The longest domain whose record still has a name in DNS, with 253 characters.
 const LONGEST: usize = 239;
 
-/// Instructions for pointing a domain at a root.
+/// Instructions for pointing a domain at a document.
 pub fn record(domain: &str, key: &str) -> Result<String> {
     let host = name(domain)?;
     if !host.ends_with(".eth") {
@@ -81,10 +81,10 @@ pub fn resolve(domain: &str, browse: bool) -> Result<(String, bool)> {
     }
 }
 
-/// What a domain says about its root.
+/// What the record of a domain says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Record {
-    /// The CID of the root.
+    /// The CID that it names. Only its block says whether that is a document.
     Link(String),
     /// The domain has no record. `proved`: a signed answer says so, or the services that are trusted for ENS. Otherwise
     /// anybody on the way could have said it.
@@ -280,7 +280,7 @@ impl Dns {
             let value = value.replace("\" \"", "");
             if let Some(link) = value.strip_prefix("\"dnslink=") {
                 let key = link.strip_prefix("/ipfs/").and_then(|link| link.strip_suffix('"'));
-                let key = key.filter(|key| root::is_key(key));
+                let key = key.filter(|key| publisher::is_key(key));
                 found.push(
                     key.ok_or_else(|| invalid!("Expected a direct DNSLink to the CID of a document"))?.to_string(),
                 );
@@ -303,13 +303,13 @@ impl Dns {
             Some(Reply::Unsigned) => {
                 return Err(invalid!(
                     "The answer for {query} is not signed and may be forged. Ask the publisher to enable \
-                     DNSSEC, install BIND delv to browse unsigned domains, or use the CID of a reviewed root."
+                     DNSSEC, install BIND delv to browse unsigned domains, or use the CID of a reviewed document."
                 ));
             }
             Some(Reply::Unproved) | None => {
                 return Err(invalid!(
                     "No validated DNS response for {query} Set ETHOTYPE_DNS_SERVER to a \
-                     DNSSEC-capable resolver IP or use the CID of a reviewed root."
+                     DNSSEC-capable resolver IP or use the CID of a reviewed document."
                 ));
             }
         };
@@ -324,7 +324,7 @@ impl Dns {
         }
     }
 
-    /// The record in a reply. Only a signed answer names a root. A signed answer without a DNSLink says that the domain
+    /// The record in a reply. Only a signed answer names a document. A signed answer without a DNSLink says that the domain
     /// has none.
     fn signed(query: &str, reply: Option<Reply>) -> Result<Record> {
         let lines = match reply {
@@ -365,7 +365,7 @@ impl Dns {
 /// Asks the Ethereum service at an address.
 type Rpc = Arc<dyn Fn(&str, &str, Value) -> Result<Value> + Send + Sync>;
 
-/// The root behind an ENS name. Only ENS_RPC_URL names a service for that. ETH_RPC_URL serves the chain that the
+/// The record of an ENS name. Only ENS_RPC_URL names a service for that. ETH_RPC_URL serves the chain that the
 /// contracts are on, and that can be a local copy of mainnet, which has the same number and says what was true long ago.
 fn chain(host: &str, times: Times) -> Result<Record> {
     chain_with(host, ethereum::endpoint("ENS_RPC_URL"), times, Arc::new(ethereum::exchange))
@@ -392,7 +392,7 @@ pub fn chain_with(host: &str, own: Option<String>, times: Times, rpc: Rpc) -> Re
     };
     match said {
         Said::Text(text) if text.is_empty() => Ok(Record::Nothing { proved: true }),
-        Said::Text(text) => match text.strip_prefix(IPFS).filter(|key| root::is_key(key)) {
+        Said::Text(text) => match text.strip_prefix(IPFS).filter(|key| publisher::is_key(key)) {
             Some(key) => Ok(Record::Link(key.into())),
             None => Err(invalid!("Expected {IPFS} and the CID of a document, and nothing else, in the {record}")),
         },
@@ -412,7 +412,7 @@ mod tests {
 
     const DOMAIN: &str = "example.org";
     const QUERY: &str = "_dnslink.etho.example.org.";
-    /// The CID of a folder, which is neither a root nor a document.
+    /// The CID of a folder, which is no document.
     const FILES: &str = "bafybeif6iliens3nlox4d34avzp3jhnwpqio4ctbrs5u66ky44daivzalq";
 
     fn key() -> String {
@@ -636,8 +636,8 @@ mod tests {
     /// What a resolver says about the record of the domain.
     #[derive(Clone, Copy, PartialEq)]
     enum Says {
-        /// The root, with a signature.
-        Root,
+        /// The record, with a signature.
+        Signed,
         /// The same after so many milliseconds.
         Late(u64),
         /// That there is no record, without a proof.
@@ -671,7 +671,7 @@ mod tests {
                 _ => {}
             }
             match says {
-                Says::Root | Says::Late(_) => Some((Status::Validated, vec![record])),
+                Says::Signed | Says::Late(_) => Some((Status::Validated, vec![record])),
                 Says::Missing | Says::LateMissing(_) => Some((Status::Missing, vec![])),
                 Says::Unsigned => Some((Status::Unsigned, vec![record])),
                 Says::Fails | Says::Silent => None,
@@ -729,19 +729,19 @@ mod tests {
     fn a_silent_resolver_does_not_use_up_the_time_of_a_check() {
         use Says::*;
         const LONG: u64 = 300_000;
-        let (root, unproved) = (Ok(Record::Link(key())), Ok(Record::Nothing { proved: false }));
+        let (record, unproved) = (Ok(Record::Link(key())), Ok(Record::Nothing { proved: false }));
         let usual = (None, false);
         let (one, both) = (servers(&["system"]), servers(&[PUBLIC_DNS, "system"]));
         // The public resolver is asked beside the one of the user, and at once if that one has no answer.
-        assert_eq!(two(Silent, Root, usual, [20, LONG]), (root.clone(), both.clone()));
+        assert_eq!(two(Silent, Signed, usual, [20, LONG]), (record.clone(), both.clone()));
         for own in [Fails, Missing, Unsigned] {
-            assert_eq!(two(own, Root, usual, [LONG, LONG]), (root.clone(), both.clone()));
+            assert_eq!(two(own, Signed, usual, [LONG, LONG]), (record.clone(), both.clone()));
         }
         // It does not see the name if the resolver of the user has the answer in time. After that the first
         // answer with a signature counts, of whichever it is.
-        assert_eq!(two(Root, Silent, usual, [LONG, LONG]), (root.clone(), one));
+        assert_eq!(two(Signed, Silent, usual, [LONG, LONG]), (record.clone(), one));
         for public in [Silent, Fails, Missing, Unsigned] {
-            assert_eq!(two(Late(200), public, usual, [20, LONG]), (root.clone(), both.clone()));
+            assert_eq!(two(Late(200), public, usual, [20, LONG]), (record.clone(), both.clone()));
         }
         // An answer without a proof counts when nobody else is left, or when there is no more time for the other.
         for (own, public, enough) in
@@ -750,7 +750,7 @@ mod tests {
             assert_eq!(two(own, public, usual, [20, enough]).0, unproved);
         }
         // In a slow network the resolver of the user takes long to say it, and the public one takes as long.
-        assert_eq!(two(LateMissing(700), Late(900), usual, [20, 500]).0, root);
+        assert_eq!(two(LateMissing(700), Late(900), usual, [20, 500]).0, record);
         assert_eq!(two(LateMissing(700), Silent, usual, [20, 500]).0, unproved);
         let (found, _) = two(Missing, Unsigned, usual, [20, LONG]);
         assert!(found.unwrap_err().contains("may be forged"));
@@ -764,7 +764,7 @@ mod tests {
     #[test]
     fn private_mode_and_a_chosen_server_learn_that_a_domain_has_no_record() {
         for (setting, asked) in [((None, true), "system"), ((Some("192.0.2.1"), false), "192.0.2.1")] {
-            let ask = |own| two(own, Says::Root, setting, [0, 0]);
+            let ask = |own| two(own, Says::Signed, setting, [0, 0]);
             let asked = servers(&[asked]);
             assert_eq!(ask(Says::Late(200)), (Ok(Record::Link(key())), asked.clone()));
             assert_eq!(ask(Says::Missing), (Ok(Record::Nothing { proved: false }), asked.clone()));

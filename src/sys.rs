@@ -161,8 +161,8 @@ pub fn handle_signals(report: impl Fn(i32) + Send + 'static) {
 }
 
 /// End the children and remove the private folders that are left when this process ends. After a command that was
-/// not interrupted, only a lookup that nobody waits for any more has some, such as that of a list of notices. Keep
-/// the result until the process has ended, so that nothing new appears.
+/// not interrupted, only a lookup that nobody waits for any more has some, such as that of a domain for its notices.
+/// Keep the result until the process has ended, so that nothing new appears.
 pub fn clean_up() -> impl Sized {
     let mess = mess();
     for &child in &mess.children {

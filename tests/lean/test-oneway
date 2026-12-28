@@ -19,7 +19,8 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
-from formats import DAG, cid, index_block, model_block, property_block, property_cid, proof_about, proof_head, save_copy  # noqa: E402
+from formats import (DAG, cid, document_block, model_block, proof_about, proof_head, proof_row, property_block,  # noqa: E402
+                     property_cid, save_copy)
 from sources import build  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
@@ -174,18 +175,18 @@ def pack(work, name):
 
 
 def wallets(work, rule):
-    """What a wallet reads about a saved copy of the rule, with proofs that it finds in indexes or gets as a file."""
+    """What a wallet reads about a saved copy of the rule, with proofs that it finds in documents or gets as a file."""
     copy, store = work / "wallet", work / "store"
     save_copy(copy, "room", rule)
     (copy / "two.hex").write_text(TWO.hex())
     store.mkdir()
 
-    def indexes(*names):
-        """An index for each of these proofs, in this order."""
+    def lists(*names):
+        """A document for each of these proofs, in this order."""
         keys = []
         for name in names:
             block = pack(work, name)
-            listed = index_block({(property_cid(rule), TWO): cid(block)})
+            listed = document_block(proofs=[proof_row(property_cid(rule), sha256(TWO).hexdigest(), cid(block))])
             keys.append(cid(listed, DAG))
             for key, data in ((cid(block), block), (keys[-1], listed)):
                 (store / key).write_bytes(data)
@@ -207,7 +208,7 @@ def wallets(work, rule):
     for name in ("oneway", "wrong"):
         (copy / f"{name}.zlib").write_bytes(pack(work, name))
     chosen, wrong = ("--proof", "oneway.zlib"), ("--proof", "wrong.zlib")
-    alone, refused, several = indexes("oneway"), indexes("wrong"), indexes("oneway", "both")
+    alone, refused, several = lists("oneway"), lists("wrong"), lists("oneway", "both")
     open_alone = f"The proof for this contract and rule {OPEN}"
     jobs = [(check, alone, (10, 100), "PASS"), (check, alone, (10, 100), "PASS", "", "--json"),
             (check, alone, (99, 100), "UNKNOWN", open_alone), (check, alone, (60, 100), "UNKNOWN", open_alone, "--json"),
@@ -231,7 +232,7 @@ def catalog(work):
     folder, blocks = work / "catalog", work / "catalog/blocks"
     blocks.mkdir(parents=True)
     names = {"open": "oneway", "covered": "oneway", "refuted": "both", "stuck": "stuck", "plain": "static"}
-    keys, entries = {}, {}
+    keys, proofs = {}, []
 
     def keep(data, codec=0x55):
         (blocks / cid(data, codec)).write_bytes(data)
@@ -244,7 +245,8 @@ def catalog(work):
         table = table.replace("wallet:used wallet:cap", f"wallet:{name}-used wallet:{name}-cap").encode()
         keep(table)
         keys[name] = keep(property_block(table), DAG)
-        entries[keys[name], TWO] = keep(zlib.compress(proof_about(keys[name], (work / f"{proof}.proof").read_bytes()), 9))
+        block = keep(zlib.compress(proof_about(keys[name], (work / f"{proof}.proof").read_bytes()), 9))
+        proofs.append(proof_row(keys[name], sha256(TWO).hexdigest(), block))
     # One saved choice for each rule, and their blocks where ethotype finds blocks without a network.
     rules = "".join(f'{name} = "{key}"\n' for name, key in keys.items())
     (folder / "ethotype.toml").write_text(f"# Saved by ethotype add\n[properties]\n{rules}")
@@ -253,7 +255,7 @@ def catalog(work):
     inputs = [word for name, pair in values.items() for key, value in zip(("used", "cap"), pair)
               for word in ("--input", f"{name}-{key}={value}")]
     done = run("check", "--local", "two.hex", *inputs, cwd=folder, status=(1,), settings={
-        "ETHOTYPE_GATEWAYS": "none", "ETHOTYPE_BLOCKS": str(blocks), "ETHOTYPE_INDEXES": keep(index_block(entries), DAG)})
+        "ETHOTYPE_GATEWAYS": "none", "ETHOTYPE_BLOCKS": str(blocks), "ETHOTYPE_INDEXES": keep(document_block(proofs=proofs), DAG)})
     lines = dict(line.split(" ", 1) for line in done.stdout.splitlines())
     said = {name: line.split(" ")[0] for name, line in lines.items()}
     assert said == {"open": "UNKNOWN", "covered": "PASS", "refuted": "FAIL", "stuck": "UNKNOWN", "plain": "PASS"}, done

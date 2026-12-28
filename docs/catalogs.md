@@ -92,7 +92,7 @@ ethotype publish --domain example.org --first
 
 Until your resolver shows the record, each publication needs `--first`. It still starts from your last one.
 
-`--first` has a second use. Version 0.3 had a root with separate lists. Nothing moves from there by itself, so publish your rules, proofs and notices again, and begin with `--first`. It is an error if the domain names a document already, and it does not help if the lookup fails. `ethotype check` reads only signed records, so nobody can check with your domain before its zone has DNSSEC. If an ENS name has no resolver yet, the lookup fails, so choose one in the ENS app first.
+`--first` has a second use. If the record names a block that is no document, there is nothing to start from, and the command stops. With `--first` the new document has only what the command publishes. It is an error if the domain names a document already, and it does not help if the lookup fails. `ethotype check` reads only signed records, so nobody can check with your domain before its zone has DNSSEC. If an ENS name has no resolver yet, the lookup fails, so choose one in the ENS app first.
 
 If the lookup fails with "No validated DNS response", your resolver probably drops the signatures, as many routers do. Publishing reads through your own node, so Ethotype asks no public resolver by itself. Name one that passes signatures on, for example:
 

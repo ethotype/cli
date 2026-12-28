@@ -156,17 +156,17 @@ pub trait World {
         sys::setting("NOTICES")
     }
 
-    /// Start to read the list of notices of a source. The answer comes later, or never.
+    /// Start to read what a source says about notices. The answer comes later, or never.
     fn notices(&self, source: &Source) -> Receiver<Answer> {
         notices::ask(source)
     }
 
-    /// How long a command waits for its lists of notices, counted from the start of their lookups.
+    /// How long a command waits for the documents with notices, counted from the start of their lookups.
     fn patience(&self) -> Duration {
         notices::PATIENCE
     }
 
-    /// The Unix time of this machine. It says how old the copy of a list of notices is.
+    /// The Unix time of this machine. It says how old the copy of a document is.
     fn now(&self) -> u64 {
         sys::now()
     }
@@ -227,11 +227,11 @@ pub mod fake {
     use super::*;
     use crate::{
         content::{cid, hex, sha256, valid},
+        document::{self, Document},
         error::{Error, Kind},
         identity,
         index::Listed,
         invalid,
-        root::Root,
         verifier::Verdict,
     };
     use std::{
@@ -278,7 +278,7 @@ pub mod fake {
         pub parcel: Option<Parcel>,
         /// The name of the user's own index.
         pub name: Option<String>,
-        /// The CIDs of roots by domain.
+        /// What the record of a domain names, by domain.
         pub domains: BTreeMap<String, String>,
         /// Domains whose record has no signature.
         pub unsigned: Vec<String>,
@@ -286,7 +286,7 @@ pub mod fake {
         pub absent: Vec<String>,
         /// Domains that have no record, which nothing proves.
         pub unproved: Vec<String>,
-        /// Where the roots that were published for a domain are kept, if they are.
+        /// Where the documents that were published for a domain are remembered, if they are.
         pub pending: Option<PathBuf>,
         pub blocks: RefCell<BTreeMap<String, Vec<u8>>>,
         /// What indexers say when they get a document, by address.
@@ -295,7 +295,7 @@ pub mod fake {
         pub rules: BTreeMap<String, Rule>,
         /// Proof CIDs by property CID and hash of the code.
         pub proofs: BTreeMap<(String, String), Vec<String>>,
-        /// Whether a proof index is known. offer brings one.
+        /// Whether somebody is known who lists proofs. offer brings one.
         pub indexed: bool,
         /// The user's own indexes, like ETHOTYPE_INDEXES. Then the remembered ones are not asked.
         pub chosen: Option<String>,
@@ -323,12 +323,11 @@ pub mod fake {
         /// How many blocks it has lost. A snapshot after that is of a newer block.
         pub newer: Cell<u32>,
         pub saved: Vec<(PathBuf, Vec<u8>)>,
-        /// ETHOTYPE_NOTICES. A new world reads no list, so that only a test about notices has any.
+        /// ETHOTYPE_NOTICES. A new world asks nobody, so that only a test about notices has any.
         pub notices: Option<String>,
-        /// What a domain says to a lookup for notices: the CID of its document, the one of the list of notices that its
-        /// root names, or None for a root that names none. Such a lookup reaches no other domain, so that it can fail
-        /// beside one for rules.
-        pub lists: BTreeMap<String, Option<String>>,
+        /// What the record of a domain names for a lookup for notices. Such a lookup reaches no other domain, so that it
+        /// can fail beside one for rules.
+        pub noticed: BTreeMap<String, String>,
         /// A lookup that runs beside the command, in place of one in lists, and the time that a command waits for it.
         pub slowly: Option<(Lookup, Duration)>,
         /// Sources that do not answer in time. Their lookups stay open here.
@@ -360,25 +359,37 @@ pub mod fake {
             key
         }
 
-        /// A published root with this catalog and these indexes of proofs. Returns its CID.
-        pub fn root(&self, catalog: &Catalog, proofs: &[String]) -> String {
-            let rules = Some(self.block(&catalog.raw(), Codec::Raw));
-            let root = Root { rules, proofs: proofs.to_vec(), ..Root::default() };
-            self.block(&root.raw().unwrap(), Codec::Raw)
-        }
-
-        /// A published root with this list of notices, or with none. Returns its CID.
-        pub fn noted(&self, list: Option<&str>) -> String {
-            let root =
-                Root { rules: Some(cid(b"rules", Codec::Raw)), notices: list.map(String::from), ..Root::default() };
-            self.block(&root.raw().unwrap(), Codec::Raw)
+        /// A published document with these rules, which names these older pages. Returns its CID.
+        pub fn document(&self, rules: &Catalog, older: &[String]) -> String {
+            let get = |key: &str, _| self.blocks.borrow().get(key).cloned().ok_or_else(|| invalid!("No block {key}"));
+            // A rule with a made-up CID has a model with one.
+            let model = |key: &str| {
+                let rule = property_dag::read(&get, key).ok().or_else(|| self.rules.get(key).cloned());
+                rule.map_or_else(|| cid(b"model", Codec::Dag), |rule| identity::model_cid(rule.model()))
+            };
+            let row = |(name, key): (&String, &String)| {
+                let text = |kind: &str| rules.notes.get(name).and_then(|note| note.get(kind)).cloned();
+                document::Rule {
+                    name: name.clone(),
+                    rule: key.clone(),
+                    model: model(key),
+                    summary: text("summary"),
+                    fail: text("fail"),
+                    details: text("details"),
+                    names: rules.names.get(name).cloned(),
+                    ..document::Rule::default()
+                }
+            };
+            let rules = rules.entries.iter().map(row).collect();
+            let document = Document { rules, older: older.to_vec(), ..Document::default() };
+            self.block(&document.raw().unwrap(), Codec::Dag)
         }
 
         /// What a domain says, if it can be reached.
-        fn record(&self, domain: &str, root: Option<String>) -> Result<Record> {
+        fn record(&self, domain: &str, named: Option<&String>) -> Result<Record> {
             let has = |list: &[String]| list.iter().any(|known| known == domain);
-            match root {
-                Some(root) => Ok(Record::Link(root)),
+            match named {
+                Some(key) => Ok(Record::Link(key.clone())),
                 None if has(&self.absent) => Ok(Record::Nothing { proved: true }),
                 None if has(&self.unproved) => Ok(Record::Nothing { proved: false }),
                 None => Err(invalid!("offline")),
@@ -491,7 +502,7 @@ pub mod fake {
 
         fn present(&self, domain: &str) -> Result<Record> {
             self.call(format!("present {domain}"));
-            self.record(domain, self.domains.get(domain).cloned())
+            self.record(domain, self.domains.get(domain))
         }
 
         fn get(&self, key: &str, limit: usize) -> Result<Vec<u8>> {
@@ -640,14 +651,10 @@ pub mod fake {
             if let Some((lookup, _)) = self.slowly.clone() {
                 let (source, blocks, now) = (source.clone(), self.blocks.borrow().clone(), self.clock.get());
                 let get = move |key: &str, _| blocks.get(key).cloned().ok_or_else(|| invalid!("offline"));
-                thread::spawn(move || send.send(notices::read(&source, &*lookup, &get, &|| now)));
+                thread::spawn(move || drop(send.send(notices::read(&source, &*lookup, &get, &|| now))));
                 return receive;
             }
-            let block = |list: &Option<String>| {
-                let document = list.clone().filter(|key| valid(key, Codec::Dag));
-                document.unwrap_or_else(|| self.noted(list.as_deref()))
-            };
-            let lookup = |domain: &str| self.record(domain, self.lists.get(domain).map(block));
+            let lookup = |domain: &str| self.record(domain, self.noticed.get(domain));
             let answer = notices::read(source, &lookup, &|key, limit| self.get(key, limit), &|| self.clock.get());
             send.send(answer).unwrap();
             receive

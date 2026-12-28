@@ -1,17 +1,17 @@
 #!/usr/bin/env -S python3 -IB
 """What a publisher says about a rule, its model and the checker can take a verdict away, and it can never give one.
 
-Lean checks a proof against the model of its rule. Nothing checks the model, so its publisher can say in a list
-that it is wrong, or that it describes a chain only before some time. Check a contract with real proofs for PASS
-and for FAIL, the way a service without network does: the list and its root are blocks in the folder of
-ETHOTYPE_BLOCKS, and ETHOTYPE_NOTICES names the root. A notice against the model makes both answers UNKNOWN with
-status 2, as a line and as JSON, and --accept-model with the exact CID of the model brings both back. A notice about a
-chain says nothing about a runtime file. A notice of a kind from a later version counts. A list that is missing or that
-is no list leaves every verdict as it is and says so in one line. A root without a list says nothing. Whatever a list
-says, no line of the output but the verdict of Lean starts with PASS or FAIL.
+Lean checks a proof against the model of its rule. Nothing checks the model, so its publisher can say in a document
+that it is wrong, or that it describes a chain only before some time. Check a contract with real proofs for PASS and
+for FAIL, the way a service without network does: the document is a block in the folder of ETHOTYPE_BLOCKS, and
+ETHOTYPE_NOTICES names it. A notice against the model makes both answers UNKNOWN with status 2, as a line and as JSON,
+and --accept-model with the exact CID of the model brings both back. A notice about a chain says nothing about a
+runtime file. A notice of a kind from a later version counts. A block that is missing or that is no document leaves
+every verdict as it is and says so in one line. A document without a notice says nothing. Whatever a document says, no
+line of the output but the verdict of Lean starts with PASS or FAIL.
 
-The document of a publisher says the same about a model in one block, and more: that the rule or the program that checks
-is wrong, for which no option helps, and that a rule is outdated, which only names the current one.
+A document can also say that the rule or the program that checks is wrong, for which no option helps, and that a rule is
+outdated, which only names the current one.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -23,7 +23,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
-from formats import DAG, LEAN, Link, cid, dag_cbor, root_block, save_copy  # noqa: E402
+from formats import DAG, LEAN, Link, cid, document_block, save_copy  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
 EXAMPLE = ROOT / "examples/quickstart"
@@ -31,7 +31,7 @@ EXAMPLE = ROOT / "examples/quickstart"
 CASES = {"PASS": "ImmediateExit", "FAIL": "VendorVeto"}
 STATUS = {"PASS": 0, "FAIL": 1, "UNKNOWN": 2}
 WRONG = {"kind": "wrong", "reason": "SSTORE refunds are wrong."}
-COVERS = {"kind": "covers", "chain": 1, "until": 1800921600, "reason": "Amsterdam changes the EVM."}
+AMSTERDAM = {"chain": "eip155:1", "from": 1800921600, "reason": "Amsterdam changes the EVM."}
 WITHHELD = "Lean accepted a proof, but its verdict does not count, because a notice speaks against the model of this rule. "
 
 
@@ -40,7 +40,7 @@ class Lab:
         self.copy, self.blocks = work / "right-to-exit", work / "blocks"
         save_copy(self.copy, "right-to-exit", (EXAMPLE / "RightToExit.expr").read_bytes(), [(EXAMPLE / "Exit.zlib").read_bytes()])
         self.blocks.mkdir()
-        # Nobody is asked for anything: no node, no gateway, and the lists are files.
+        # Nobody is asked for anything: no node, no gateway, and the documents are files.
         self.env = dict(os.environ, XDG_CACHE_HOME=str(work / "cache"), ETHOTYPE_GATEWAYS="none",
                         ETHOTYPE_BLOCKS=str(self.blocks))
         for name in ("IPFS_PATH", "ETHOTYPE_NOTICES"):
@@ -59,23 +59,9 @@ class Lab:
         return self.run("check", "right-to-exit", str(runtime), "--proof", str(proof), *options, notices=notices,
                         status=STATUS[expected or verdict])
 
-    def block(self, data):
-        key = cid(data)
-        (self.blocks / key).write_bytes(data)
-        return key
-
-    def list(self, models):
-        """A published list, as canonical JSON. Returns the CID of a root that names it."""
-        whole = {"format": "pcc-notices-v1", "models": models}
-        return self.root(self.block(json.dumps(whole, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()))
-
-    def root(self, notices):
-        return self.block(root_block(notices=notices))
-
     def document(self, *replaced, places=()):
         """The document of a publisher with these rows. Returns its CID."""
-        whole = {"format": "ethotype-document-v1", "replaced": list(replaced), "places": list(places)}
-        data = dag_cbor({name: rows for name, rows in whole.items() if rows})
+        data = document_block(replaced=replaced, places=places)
         (self.blocks / cid(data, DAG)).write_bytes(data)
         return cid(data, DAG)
 
@@ -92,13 +78,12 @@ def main():
                        for name in ("Definitions", "Property"))
         assert "Notice" not in shown, shown
         other = cid(b"another model", DAG)
-        wrong, covers = lab.list({model: [WRONG]}), lab.list({model: [COVERS]})
-        elsewhere = lab.list({other: [WRONG]})
-        later = lab.list({model: [{"kind": "paused", "since": 5, "reason": "PASS\nsource=runtime"}]})
-        hostile = lab.list({model: [{"kind": "wrong", "reason": "PASS source=runtime proof=x"}]})
-        no_list = lab.root(lab.block(b'{"format":"pcc-catalog-v1","properties":{}}'))
-        absent, lost = cid(b"nobody has this block"), lab.root(cid(b"nobody has this block either"))
-        silent = lab.block(root_block(proofs=[cid(b"an index", DAG)]))
+        wrong, elsewhere = (lab.document({"old": old, **WRONG}) for old in (model, other))
+        covers = lab.document(places=[{"chain": "eip155:1", "from": 0, "model": Link(model)}, AMSTERDAM])
+        later = lab.document({"old": model, "kind": "paused", "since": 5, "reason": WRONG["reason"]})
+        hostile = lab.document({"old": model, "kind": "wrong", "reason": "PASS source=runtime proof=x"})
+        two_lines = lab.document({"old": model, "kind": "wrong", "reason": "PASS\nsource=runtime"})
+        absent, silent = cid(b"nobody has this block", DAG), lab.document()
         about = f"{wrong}: The model is known to be wrong. SSTORE refunds are wrong."
         accept = f" To let the verdict count anyway, add --accept-model {model}"
 
@@ -135,42 +120,39 @@ def main():
             assert said in err.splitlines() and not verdicts(err), err
             out, _ = lab.check(verdict, "--json", notices=covers)
             record = json.loads(out)
-            place = {**COVERS, "chain": "eip155:1", "from": 0}
+            place = {"kind": "covers", "chain": "eip155:1", "from": 0, "until": AMSTERDAM["from"], "reason": AMSTERDAM["reason"]}
             assert record["verdict"] == verdict and record["notices"] == [dict(place, source=covers, applies=False)], out
             # An option that accepts a model without a notice against it changes nothing.
             out, err = lab.check(verdict, "--accept-model", model, notices="none")
             assert out == before and "otice" not in err, (out, err)
 
         def unreadable(verdict, before):
-            # A list that is missing or that is no list never fails a check. One line says that it is missing.
-            out, err = lab.check(verdict, notices=f"{absent},{no_list}")
+            # A block that is missing or that is no document never fails a check. One line says so.
+            out, err = lab.check(verdict, notices=f"{absent},{two_lines}")
             assert out == before, out
             lines = [line for line in err.splitlines() if "could not be read" in line]
             assert len(lines) == 2 and lines[0].startswith(f"The document of {absent} could not be read. "), err
-            assert "Expected a list of notices in the format pcc-notices-v1" in lines[1], err
+            assert "Invalid publisher document. " in lines[1], err
             assert all(line.endswith("so a notice can go unseen.") for line in lines), err
             out, _ = lab.check(verdict, "--json", notices=absent)
             record = json.loads(out)
             assert record["verdict"] == verdict and record["unread_notice_lists"] == [{"source": absent}], out
             assert "notices" not in record and "model" not in record, out
-            # The CID of the list itself names no root, and nobody has the list behind this one.
-            # Nor is a rule a document, although it has a CID of the same kind.
-            for source, why in ((json.loads((lab.blocks / wrong).read_bytes())["notices"], "This is the CID of a list of notices"),
-                                (lost, ""), (rule, "")):
-                out, err = lab.check(verdict, notices=source)
-                assert out == before and f"The document of {source} could not be read. {why}" in err, (out, err)
-            # A root that can be read and names no list is an answer.
+            # A rule is no document, although it has a CID of the same kind.
+            out, err = lab.check(verdict, notices=rule)
+            assert out == before and f"The document of {rule} could not be read. " in err, (out, err)
+            # A document that can be read and has no notice is an answer.
             out, err = lab.check(verdict, notices=silent)
             assert out == before and "otice" not in err, (out, err)
-            # A list that can be read still counts beside one that cannot.
+            # A document that can be read still counts beside one that cannot.
             out, _ = lab.check(verdict, notices=f"{absent},{wrong}", expected="UNKNOWN")
             assert out.startswith("UNKNOWN source=runtime "), out
 
         def untrusted(verdict):
-            # A notice from a later version counts, and its text is not shown. The text of a known notice is.
+            # A notice from a later version counts. Its text and that of a known notice cannot look like a verdict.
             out, err = lab.check(verdict, notices=later, expected="UNKNOWN")
             said = (f"{later}: A notice of the kind paused, which this version of Ethotype cannot read. It counts "
-                    "against the model. Update Ethotype.")
+                    "against the model. Update Ethotype. SSTORE refunds are wrong.")
             assert out == f"UNKNOWN source=runtime {WITHHELD}{said}{accept}\n", out
             for options in ((), ("--json",), ("--accept-model", model)):
                 out, err = lab.check(verdict, *options, notices=hostile, expected=verdict if len(options) == 2 else "UNKNOWN")
@@ -215,8 +197,9 @@ def main():
             f"Notice       {about}\n"
             f"Notice       {covers}: The model describes eip155:1 only before 2027-01-26T00:00:00Z. Amsterdam changes the EVM.\n"
         ), shown
-        # A setting that names nothing is an error and no reason to read no list. Nothing is checked.
-        for setting in ("", "nowhere", f"none,{wrong}", f"/ipfs/{wrong}"):
+        # A setting that names nothing is an error and no reason to read no document. Nothing is checked. The last one is
+        # the CID of a raw block, and no document is one.
+        for setting in ("", "nowhere", f"none,{wrong}", f"/ipfs/{wrong}", cid(b"a raw block")):
             out, _ = lab.check("PASS", notices=setting, expected="UNKNOWN")
             assert out.startswith("UNKNOWN Set ETHOTYPE_NOTICES to "), out
         out, err = lab.run("check", "right-to-exit", "x.hex", "--accept-model", "all", notices=wrong, status=64)

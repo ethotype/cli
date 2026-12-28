@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
 from e2e import add_controllers, slug  # noqa: E402
 from flow import Project  # noqa: E402
-from formats import cid, index_block, root_block, undag, unpack  # noqa: E402
+from formats import DAG, cid, page_block, proof_row, undag, unpack  # noqa: E402
 import vectors  # noqa: E402
 
 ETHOTYPE = os.path.abspath(os.environ.get("ETHOTYPE") or ROOT / "target/release/ethotype")
@@ -169,8 +169,8 @@ class Vectors:
         for name in ("IPFS_PATH", "ETHOTYPE_INDEXES"):
             self.env.pop(name, None)
 
-    def run(self, *args, folder=".", **settings):
-        done = subprocess.run([ETHOTYPE, *map(str, args)], cwd=self.work / folder, env=dict(self.env, **settings), capture_output=True,
+    def run(self, *args, **settings):
+        done = subprocess.run([ETHOTYPE, *map(str, args)], cwd=self.work, env=dict(self.env, **settings), capture_output=True,
                               text=True, timeout=600)
         return done
 
@@ -182,14 +182,15 @@ class Vectors:
         return staged.replace(path)
 
     def wallet(self, check):
-        """Ask like a wallet, once for each row of values. The premises are found through an index."""
+        """Ask like a wallet, once for each row of values. The premises are found through a page."""
         *premises, last = check["proofs"]
         code, = check["contracts"]
         settings = {}
         if premises:
-            index = index_block({(node["rule"], bytes.fromhex(code)): node["proof"] for node in premises})
-            settings["ETHOTYPE_INDEXES"] = cid(index, 0x71)
-            (self.store / settings["ETHOTYPE_INDEXES"]).write_bytes(index)
+            digest = sha256(bytes.fromhex(code)).hexdigest()
+            page = page_block([proof_row(node["rule"], digest, node["proof"]) for node in premises])
+            settings["ETHOTYPE_INDEXES"] = cid(page, DAG)
+            (self.store / settings["ETHOTYPE_INDEXES"]).write_bytes(page)
         names = []
         if any(check["values"]):
             table = self.blocks[undag(self.blocks[last["rule"]])["predicate"]]
@@ -253,20 +254,11 @@ class Vectors:
             answers, said = self.folder(check, number)
             assert answers == ["UNKNOWN"] and reason in said, (name, reason, said[-1500:])
 
-    def named(self, **types):
-        """The CID of a root that names these. Nobody asks the program for a catalog or a list of notices alone."""
-        root = root_block(**types)
-        (self.store / cid(root)).write_bytes(root)
-        return cid(root)
-
     def list(self, item):
-        """A document leads to rules and to proofs or to nothing, and names show a rule or do not fit it. The lists of
-        version 0.3 are read too: an index leads to a proof or does not, a catalog is listed or is not, a notice counts or
-        does not, and a root leads to all of these or to nothing."""
+        """A document leads to rules and to proofs or to nothing, a page leads to proofs or to nothing, and names show a
+        rule or do not fit it."""
         name, entry = item
         key, good, checks = entry["cid"], entry["good"], self.corpus["checks"]
-        last = checks["PASS"]["proofs"][-1]
-        code = self.file(checks["PASS"]["contracts"][0])
         if entry["kind"] == "names":
             folder = self.work / f"names-{key}"
             folder.mkdir()
@@ -277,53 +269,19 @@ class Vectors:
             assert (done.returncode == 0) == good and reason in done.stderr, (name, reason, done.stdout, done.stderr)
             assert not good or "fun (code : ByteArray)" in done.stdout, done.stdout
             return
-        if entry["kind"] == "catalog":
-            done = self.run("list", self.named(rules=key), "--json")
-            assert (done.returncode == 0) == good and (not good or len(json.loads(done.stdout)) == 2), (name, done)
-            # Nor does the program take one for a root.
-            done = self.run("list", key)
-            assert done.returncode == 2 and (not good or "This is the CID of a catalog. " in done.stderr), (name, done)
-            return
-        if entry["kind"] == "root":
-            types = json.loads(self.blocks[key]) if good else {}
+        lists, rule = undag(self.blocks[key]) if good else {}, checks["a premise"]["proofs"][-1]["rule"]
+        if entry["kind"] == "document":
             done = self.run("list", key, "--json")
-            assert done.returncode == (0 if "rules" in types else 2), (name, done)
-            assert not good or "rules" in types or "publishes no rules" in done.stderr, (name, done)
-            # Without a word about notices there are none. A root that cannot be read says nothing.
-            done = self.run("check", last["rule"], code, "--proof", last["proof"], ETHOTYPE_NOTICES=key)
-            assert done.returncode == (2 if "notices" in types else 0), (name, done)
-            assert ("could not be read" in done.stderr) != good, (name, done)
-            # The rule was read through this root, so its indexes count.
-            if types.get("proofs"):
-                rule = checks["a premise"]["proofs"][-1]["rule"]
-                (self.work / f"root-{key}").mkdir()
-                (self.work / f"root-{key}/ethotype.toml").write_text(
-                    f'[properties]\njoined = {{ cid = "{rule}", source = "{key}" }}\n')
-                done = self.run("check", "joined", code, folder=f"root-{key}")
-                assert (done.stdout.split(" ")[0], done.returncode) == ("PASS", 0), (name, done)
-            return
-        if entry["kind"] in ("document", "page"):
-            lists, rule = undag(self.blocks[key]) if good else {}, checks["a premise"]["proofs"][-1]["rule"]
-            if entry["kind"] == "document":
-                done = self.run("list", key, "--json")
-                assert done.returncode == (0 if "rules" in lists else 2), (name, done)
-                assert good or "Invalid publisher document. " in done.stderr, (name, done)
-                assert not good or "rules" in lists or "publishes no rules" in done.stderr, (name, done)
-                assert not lists.get("rules") or len(json.loads(done.stdout)) == len(lists["rules"]), (name, done)
-            # Both kinds lead to proofs, and a document also by its pages.
-            pages = [undag(self.blocks[page]) for page in lists.get("older", [])]
-            leads = any(row["rule"] == rule for block in (lists, *pages) for row in block.get("proofs", []))
-            done = self.run("check", rule, code, ETHOTYPE_INDEXES=key)
-            assert (done.stdout.split(" ")[0], done.returncode) == (("PASS", 0) if leads else ("UNKNOWN", 2)), (name, done)
-            return
-        if entry["kind"] == "index":
-            done = self.run("check", checks["a premise"]["proofs"][-1]["rule"], code, ETHOTYPE_INDEXES=key)
-            passed = good
-        else:
-            done = self.run("check", last["rule"], code, "--proof", last["proof"], ETHOTYPE_NOTICES=self.named(notices=key))
-            passed = not good
-            assert ("a notice speaks against the model" if good else "could not be read") in done.stdout + done.stderr, (name, done)
-        assert (done.stdout.split(" ")[0], done.returncode) == (("PASS", 0) if passed else ("UNKNOWN", 2)), (name, done)
+            assert done.returncode == (0 if "rules" in lists else 2), (name, done)
+            assert good or "Invalid publisher document. " in done.stderr, (name, done)
+            assert not good or "rules" in lists or "publishes no rules" in done.stderr, (name, done)
+            assert not lists.get("rules") or len(json.loads(done.stdout)) == len(lists["rules"]), (name, done)
+        # Both kinds lead to proofs, and a document also by its pages.
+        pages = [undag(self.blocks[page]) for page in lists.get("older", [])]
+        leads = any(row["rule"] == rule for block in (lists, *pages) for row in block.get("proofs", []))
+        code = self.file(checks["PASS"]["contracts"][0])
+        done = self.run("check", rule, code, ETHOTYPE_INDEXES=key)
+        assert (done.stdout.split(" ")[0], done.returncode) == (("PASS", 0) if leads else ("UNKNOWN", 2)), (name, done)
 
     def all(self):
         with ThreadPoolExecutor(3) as pool:

@@ -436,26 +436,7 @@ def page_block(proofs):
     return dag_cbor({"format": "ethotype-page-v1", "proofs": in_order(proofs)})
 
 
-# Roots of version 0.3 with their lists, which are still read, and files
-
-def index_block(entries):
-    """An index of proofs. entries are the CIDs of proofs by (CID of the rule, code of the contract)."""
-    proofs = {}
-    for (rule, code), proof in entries.items():
-        proofs.setdefault(rule, {})[sha256(code).hexdigest()] = Link(proof)
-    return dag_cbor({"format": "pcc-index-v1", "proofs": proofs})
-
-
-def catalog_block(rules):
-    """A catalog. rules are fields by the name of the rule, and one of the fields is its cid."""
-    return canonical({"format": "pcc-catalog-v1", "properties": rules})
-
-
-def root_block(**types):
-    """The one block that a domain named in version 0.3. types are the CIDs of a catalog and of a list of notices, and a
-    list of indexes of proofs, under the names rules, notices and proofs."""
-    return canonical({"format": "pcc-root-v1", **types})
-
+# Files
 
 def save_copy(folder, name, table, blocks=(), model=None):
     """What ethotype fetch writes, so that a test can use a published rule offline. Returns its CID.

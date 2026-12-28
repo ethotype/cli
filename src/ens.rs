@@ -1,4 +1,5 @@
-//! Read the text record of an ENS name that names its root, through the Universal Resolver. Never follow offchain redirects.
+//! Read the text record of an ENS name that names its document, through the Universal Resolver. Never follow offchain
+//! redirects.
 use crate::{content, error::Result, invalid, uint::U256};
 use serde_json::{Value, json};
 

@@ -10,10 +10,8 @@ use crate::{
     content::{self, Codec, binary, cid, hex, unhex, valid},
     display,
     error::{Error, Result},
-    gateway, http,
-    index::is_digest,
-    invalid, limits, need,
-    notices::{self, List, Notice, utc},
+    gateway, http, invalid, limits, need,
+    notices::{self, utc},
     property_dag::Get,
 };
 use std::{
@@ -123,6 +121,10 @@ pub struct Proof {
     /// The CID of the block with the code of the contract, if the publisher shares it.
     pub code: Option<String>,
     pub others: Others,
+}
+
+fn is_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn text(value: Value) -> Option<String> {
@@ -958,23 +960,6 @@ pub fn next_fork(fork: &str, from: u64) -> Result<String> {
     Ok(format!("0x{:08x}", !sum))
 }
 
-/// The notices of version 0.3 that say which chain a model describes, each as a list of its own. A notice speaks about one
-/// model alone, so the end of one must not end another.
-pub fn covers(list: &List) -> Vec<Vec<Place>> {
-    let notices = list.models.iter().flat_map(|(model, notices)| notices.iter().map(move |notice| (model, notice)));
-    let lists = notices.filter_map(|(model, notice)| {
-        let Notice::Covers { chain, until, reason } = notice else { return None };
-        let chain = format!("{ETHEREUM}{chain}");
-        // A notice that ends at the beginning says that the model has never described the chain. Two rows for the same
-        // time would let it count, so its row is at the end of all times.
-        let from = if *until == 0 { notices::LAST_TIME } else { 0 };
-        let begin = Place { chain: chain.clone(), from, model: Some(model.clone()), ..Place::default() };
-        let end = Place { chain, from: *until, reason: Some(reason.clone()), ..Place::default() };
-        Some(if *until == 0 { vec![end, begin] } else { vec![begin, end] })
-    });
-    lists.collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1142,20 +1127,6 @@ mod tests {
 
     fn why(described: Described) -> String {
         if let Described::No(why) = described { why } else { panic!("{described:?}") }
-    }
-
-    /// The notices of a list of version 0.3.
-    fn old_list(notices: &[(&str, u64, u64, &str)]) -> List {
-        let mut models: BTreeMap<String, Vec<Notice>> = BTreeMap::new();
-        for (model, chain, until, reason) in notices {
-            let notice = Notice::Covers { chain: *chain, until: *until, reason: reason.to_string() };
-            models.entry(model.to_string()).or_default().push(notice);
-        }
-        List::new(models).unwrap()
-    }
-
-    fn slices(lists: &[Vec<Place>]) -> Vec<&[Place]> {
-        lists.iter().map(Vec::as_slice).collect()
     }
 
     /// The same file is a test of the readers in the explorer and in the indexer. So all three accept the same documents.
@@ -1438,7 +1409,7 @@ mod tests {
         assert!(Document::decode(&page).unwrap_err().text.contains("Its format is ethotype-page-v1"));
         let error = Page::decode(&whole().raw().unwrap()).unwrap_err().text;
         assert_eq!(error, "Invalid page of proofs. Its format is ethotype-document-v1 and not ethotype-page-v1");
-        for bad in [&b""[..], b"\x80", b"\xf6", b"{\"format\":\"pcc-root-v1\"}", b"\xa0"] {
+        for bad in [&b""[..], b"\x80", b"\xf6", b"{\"format\":\"ethotype-document-v1\"}", b"\xa0"] {
             assert!(Document::decode(bad).is_err() && Page::decode(bad).is_err());
         }
         assert!(Document::decode(&[&whole().raw().unwrap()[..], b"\0"].concat()).is_err());
@@ -1977,44 +1948,23 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_of_version_0_3_keeps_its_warning() {
-        let list = old_list(&[(EVM, 1, AMSTERDAM, "Amsterdam changes the EVM.")]);
-        let lists = covers(&list);
-        assert_eq!(lists.len(), 1);
-        let lending = lending();
-        for lists in [slices(&lists), [&[&lending.places[..]][..], &slices(&lists)].concat()] {
-            assert_eq!(describes(&lists, EVM, CHAIN, NOW, Some(BEFORE)), yes(false));
-            assert!(why(describes(&lists, EVM, CHAIN, AMSTERDAM, None)).ends_with("Amsterdam changes the EVM."));
-            assert!(why(describes(&lists, EVM, "eip155:10", NOW, None)).starts_with("No list says"));
-        }
-        // The rows are like those of a document.
-        let document = Document { places: lists[0].clone(), ..Document::default() };
-        assert!(document.raw().is_ok());
-        // Notices of other kinds say nothing about a chain.
-        let wrong = Notice::Wrong { reason: "x".into() };
-        assert!(covers(&List::new([(EVM.to_string(), vec![wrong])].into()).unwrap()).is_empty());
-    }
-
-    #[test]
-    fn the_end_of_one_notice_does_not_end_another_model() {
-        let [a, b] = ["a", "b"].map(dag);
-        let lists = covers(&old_list(&[(&a, 1, 1000, "A ends"), (&b, 1, 5000, "B ends"), (&a, 5, 9000, "Later")]));
-        assert_eq!(lists.len(), 3);
+    fn the_end_in_one_list_does_not_end_another_model() {
+        let until = |model: &str, chain: &str, end: u64, reason: &str| {
+            vec![place(chain, 0, Some(model)), Place { reason: Some(reason.into()), ..place(chain, end, None) }]
+        };
+        let one = until("a", CHAIN, 1000, "A ends");
+        let two = until("b", CHAIN, 5000, "B ends");
+        let three = until("a", "eip155:5", 9000, "Later");
+        let lists: [&[Place]; 3] = [&one, &two, &three];
         for (time, expected) in [(500, [true, true]), (2000, [false, true]), (6000, [false, false])] {
-            let found = [&a, &b].map(|model| describes(&slices(&lists), model, CHAIN, time, None) == yes(false));
+            let found = ["a", "b"].map(|model| describes(&lists, &dag(model), CHAIN, time, None) == yes(false));
             assert_eq!(found, expected, "{time}");
         }
-        assert!(why(describes(&slices(&lists), &a, CHAIN, 2000, None)).ends_with("A ends"));
-        assert_eq!(describes(&slices(&lists), &a, "eip155:5", 2000, None), yes(false));
-        // Of two notices about the same model and chain the earlier end counts, as in version 0.3.
-        let twice = covers(&old_list(&[(&a, 1, 5000, "Late"), (&a, 1, 1000, "Early")]));
-        assert!(why(describes(&slices(&twice), &a, CHAIN, 2000, None)).ends_with("Early"));
-        // One that ends at the beginning has never let a verdict stand.
-        let never = covers(&old_list(&[(&a, 1, 0, "Never")]));
-        for time in [0, 1, NOW] {
-            assert!(why(describes(&slices(&never), &a, CHAIN, time, None)).ends_with("Never"));
-        }
-        assert!(Document { places: never[0].clone(), ..Document::default() }.raw().is_ok());
+        assert!(why(describes(&lists, &dag("a"), CHAIN, 2000, None)).ends_with("A ends"));
+        assert_eq!(describes(&lists, &dag("a"), "eip155:5", 2000, None), yes(false));
+        // Of two lists about the same model and chain the earlier end counts.
+        let late = until("a", CHAIN, 5000, "Late");
+        assert!(why(describes(&[&late, &one], &dag("a"), CHAIN, 2000, None)).ends_with("A ends"));
     }
 
     /// Nobody may ask for a page.

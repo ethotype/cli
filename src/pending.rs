@@ -5,7 +5,7 @@
 //! the third from the second, whichever of them the domain names by then. DNS can show an older one for a while. That
 //! holds only for documents that the last one is built on. Another one can have a warning that the last one lacks. A file
 //! that is missing or that says something else is no error: then a publication starts from what the domain names.
-use crate::{cache, domains, json, root, sys};
+use crate::{cache, domains, json, publisher, sys};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -44,7 +44,7 @@ pub fn load(folder: &Path, domain: &str) -> Option<Pending> {
         return None;
     }
     let whole = json::parse(&sys::read_limited(&path, LIMIT).ok()??).ok()?;
-    let key = |value: &Value| value.as_str().filter(|key| root::is_key(key)).map(String::from);
+    let key = |value: &Value| value.as_str().filter(|key| publisher::is_key(key)).map(String::from);
     let present = match whole.get("present")? {
         Value::Null => None,
         value => Some(key(value)?),
@@ -90,10 +90,10 @@ mod tests {
     fn one_file_for_each_domain() {
         let work = TempDir::new().unwrap();
         let folder = work.path().join("documents");
-        // The domain can still name a root of version 0.3.
-        let (old, first) = (cid(b"root", Codec::Raw), key("first"));
+        // The domain can still name something that is no document.
+        let (old, first) = (cid(b"something else", Codec::Raw), key("first"));
         assert_eq!(load(&folder, "example.org"), None);
-        add(&folder, "example.org", Some(&old), Some(&old), &first);
+        add(&folder, "example.org", Some(&old), None, &first);
         add(&folder, "alice.eth", None, None, &key("alice"));
         assert_eq!(load(&folder, "example.org").unwrap().last(), Some(&*first));
         assert_eq!(load(&folder, "alice.eth").unwrap().last(), Some(&*key("alice")));

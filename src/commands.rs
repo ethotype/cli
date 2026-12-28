@@ -161,7 +161,7 @@ static ROOT: Command = Command {
 const PROPERTY: Arg = place("PROPERTY", property!());
 const TRACKED: Arg = place("DOMAIN/NAME", "Published property name");
 const DOMAIN: Arg = option("--domain", "DOMAIN", "Keep what else the domain publishes, and print its new record");
-const FIRST: Arg = flag("--first", "Begin anew: the domain has no record, or one of version 0.3");
+const FIRST: Arg = flag("--first", "Begin anew: the domain has no record, or one that names no document");
 const ON: Arg = option("--on", "CID", "Start from this document and not from what the domain names, or from none");
 const REVIEWED: Arg = option("--expect", "CID", "Require the reviewed property CID");
 

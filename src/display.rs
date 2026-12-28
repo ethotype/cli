@@ -170,7 +170,7 @@ pub struct Record {
     pub components: Vec<String>,
     pub codes: Vec<String>,
     pub observed: Option<Observations>,
-    /// The notices about the model of the rule, and the lists of notices that could not be read.
+    /// The notices about the model of the rule, and the sources that could not be read.
     pub notices: Option<Report>,
 }
 

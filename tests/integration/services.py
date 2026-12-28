@@ -31,9 +31,9 @@ def answer(text):
     return "0x" + (words(64, 123) + packed(inner)).hex()
 
 
-def named(root):
-    """The record that names this root."""
-    return answer(f"ipfs://{root}".encode())
+def named(key):
+    """The record that names the block with this CID."""
+    return answer(f"ipfs://{key}".encode())
 
 
 def asked(data):

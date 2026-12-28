@@ -1,5 +1,5 @@
-//! The library that the published proofs about a rule share. A proof names its library by CID, an index names the proofs,
-//! and the catalog of the rule names the index. So nobody has to say where it is.
+//! The library that the published proofs about a rule share. A proof names its library by CID, and the document
+//! of a publisher lists the proofs. So nobody has to say where it is.
 use crate::{
     composition,
     error::Result,
@@ -21,7 +21,7 @@ pub fn library(world: &dyn World, rule: &Rule) -> Result<Option<(String, Vec<Arc
     let property = identity::property_id(rule)?;
     let model = identity::model_cid(rule.model());
     let mut seen = vec![];
-    // An index or a proof that cannot be read has no suggestion.
+    // A list or a proof that cannot be read has no suggestion.
     let mut suggested = |listed: Listed| {
         if seen.len() == PROOFS || seen.contains(&listed.proof) {
             return None;
@@ -64,7 +64,7 @@ mod tests {
     use crate::{
         composition::{Claim, Header},
         content::{Codec, hex, sha256},
-        index::tests::raw,
+        document::{Document, Proof},
         library as seen,
         models::{Text, deflate},
         world::fake::Fake,
@@ -86,11 +86,23 @@ mod tests {
         Listed { property: property.into(), digest: hex(&sha256(code)), proof }
     }
 
-    /// A catalog that was read names these indexes.
-    fn name(world: &Fake, indexes: &[&[Listed]]) {
-        let indexes: Vec<_> = indexes.iter().map(|proofs| world.block(&raw(proofs), Codec::Dag)).collect();
+    /// This command has read documents that list these proofs.
+    fn name(world: &Fake, lists: &[&[Listed]]) {
+        let publish = |listed: &&[Listed]| {
+            let row = |Listed { property, digest, proof }: &Listed| Proof {
+                rule: property.clone(),
+                contract: digest.clone(),
+                proof: proof.clone(),
+                library: None,
+                code: None,
+                others: Default::default(),
+            };
+            let mut document = Document { proofs: listed.iter().map(row).collect(), ..Document::default() };
+            document.sort();
+            world.block(&document.raw().unwrap(), Codec::Dag)
+        };
         seen::start(None);
-        seen::saw("example.org", None, &indexes);
+        seen::saw("example.org", None, &lists.iter().map(publish).collect::<Vec<_>>());
     }
 
     #[test]

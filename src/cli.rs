@@ -19,8 +19,8 @@ use crate::{
     project::{self, Choice, Code, Terms},
     property_dag,
     publication::{self, Part, Whole},
+    publisher::{self, is_key},
     resolver::{self, Observed, Proof, Tried},
-    root::{self, Publisher},
     shared, sys, toolchain,
     verifier::{Evidence, UNCOVERED, Verdict, status},
     world::{Real, World},
@@ -47,10 +47,6 @@ fn word(verdict: Verdict) -> &'static str {
 fn path(text: &str) -> PathBuf {
     let short: PathBuf = Path::new(text).components().filter(|part| *part != Component::CurDir).collect();
     if short.as_os_str().is_empty() { ".".into() } else { short }
-}
-
-fn cid_of_any_kind(text: &str) -> bool {
-    valid(text, Codec::Raw) || valid(text, Codec::Dag)
 }
 
 /// Publish a block that links others. What it links has gone before.
@@ -114,7 +110,7 @@ fn shown(target: &Target) -> String {
 struct Given<'a> {
     /// The name of the rule.
     reference: Option<&'a str>,
-    /// The domain or the root that a saved choice came from.
+    /// The domain or the document that a saved choice came from.
     source: Option<&'a str>,
     /// Whose document the rule was read from: the source of a saved choice, or the one that the user names.
     publisher: Option<&'a str>,
@@ -123,7 +119,7 @@ struct Given<'a> {
     /// Whether the block must stay the one that was read: other rules are answered at it, as in a check of a whole
     /// catalog, or it is the second one already.
     shared: bool,
-    /// The lists of notices that count for this rule.
+    /// The sources whose notices count for this rule.
     notices: Scope<'a>,
 }
 
@@ -454,7 +450,7 @@ impl<'a> Question<'a> {
             format!("No published proof found for this contract and rule.{unread}")
         } else if let Some(source) = self.given.publisher.filter(|_| source.is_none()) {
             // It was read, and it is all there was to ask.
-            let source = if root::is_key(source) { "The document" } else { source };
+            let source = if is_key(source) { "The document" } else { source };
             format!("{source} lists no proof for this contract and rule.{unread}")
         } else {
             // Nothing was looked up. That is not the same as nothing found, and the user can change it.
@@ -593,7 +589,7 @@ fn check_batch(world: &dyn World, prop: &str, local: Option<Rule>, targets: &[Ta
     Ok(status(outcomes.into_iter().map(|(verdict, _)| verdict)))
 }
 
-/// Check every rule of a domain or a root, or of this directory without a source.
+/// Check every rule of a domain or a document, or of this directory without a source.
 fn check_all(
     world: &dyn World,
     source: Option<&str>,
@@ -679,18 +675,18 @@ fn listing(world: &dyn World, source: Option<&str>) -> Result<Catalog> {
     catalog::load(world, source, true)
 }
 
-/// The domain or the root that a rule is read through, whose notices count for it. None for the CID of a rule and for a
+/// The domain or the document that a rule is read through, whose notices count for it. None for the CID of a rule and for a
 /// name of this directory.
 fn origin(reference: &str) -> Option<&str> {
     let (source, _) = reference.split_once('/')?;
-    Some(source).filter(|source| root::is_key(source) || domains::name(source).is_ok())
+    Some(source).filter(|source| is_key(source) || domains::name(source).is_ok())
 }
 
-/// What somebody has to know who saves a rule from a root that is named by its CID.
+/// What somebody has to know who saves a rule from a document that is named by its CID.
 fn fixed(world: &dyn World, source: Option<&str>) {
-    if source.is_some_and(root::is_key) {
+    if source.is_some_and(is_key) {
         world.progress(
-            "Later notices of its publisher do not reach a rule that was saved from a fixed root. If there is a \
+            "Later notices of its publisher do not reach a rule that was saved from a fixed document. If there is a \
              domain, use DOMAIN/NAME.",
         );
     }
@@ -698,7 +694,7 @@ fn fixed(world: &dyn World, source: Option<&str>) {
 
 /// Whether this can only be the name of a rule in ethotype.toml.
 fn local_name(reference: &str) -> bool {
-    content::slug(reference) && !cid_of_any_kind(reference)
+    content::slug(reference) && !is_key(reference)
 }
 
 /// The published rule with this name in ethotype.toml, also beside rules of the project's own. Nothing has to be compiled
@@ -728,7 +724,7 @@ fn resolve(world: &dyn World, reference: &str, browse: bool) -> Result<(String, 
         return Ok((identity::property_id(&rule)?, Some(rule)));
     }
     need!(
-        !root::is_publisher(world, reference),
+        !publisher::is_publisher(world, reference),
         "Choose a property from ethotype list {reference}, then use {reference}/NAME"
     );
     Ok((catalog::lookup(world, reference, browse)?, None))
@@ -752,7 +748,7 @@ fn choice(world: &dyn World, reference: &str) -> Result<Choice> {
     Ok(Choice::Published { names: names(world, &key), rule, label, source })
 }
 
-/// The domains and roots that the choices in ethotype.toml were saved from, by their names. ethotype add, init and prove
+/// The domains and documents that the choices in ethotype.toml were saved from, by their names. ethotype add, init and prove
 /// write them. Their notices count, so a file that cannot be read is an error and never no source.
 fn saved_sources(world: &dyn World) -> Result<BTreeMap<String, String>> {
     let file = world.folder().join(catalog::FILE);
@@ -809,14 +805,17 @@ struct Plan<'a> {
 fn start(world: &dyn World, domain: &str, present: Option<&str>) -> Option<String> {
     let known = world.pending().and_then(|folder| pending::load(&folder, domain));
     let Some(known) = known.filter(|known| known.last() != present) else { return present.map(String::from) };
-    let (document, named) = (known.last().map(String::from)?, present.unwrap_or("none"));
+    let document = known.last().map(String::from)?;
     if known.leads_from(present) {
+        // There is nothing to start from if the record names no document.
+        let named = present.filter(|key| valid(key, Codec::Dag)).unwrap_or("none");
         world.progress(&format!(
             "Starting from {document}, which you have published for {domain} from this computer. The domain does not name it \
              yet. To start from what it names, add --on {named}"
         ));
         return Some(document);
     }
+    let named = present.unwrap_or("none");
     world.progress(&format!(
         "WARNING {domain} names {named}, and that is not what you have published for it from this computer last. What only \
          {document} has is not in the new document. To start from that one, add --on {document}"
@@ -830,12 +829,13 @@ fn start(world: &dyn World, domain: &str, present: Option<&str>) -> Option<Strin
 fn plan<'a>(world: &dyn World, args: &'a Args, part: &Part) -> Result<Plan<'a>> {
     let first = args.has("--first");
     let on = args.get("--on").map(|key| Some(key.to_string()).filter(|key| key != "none"));
-    need!(on.iter().flatten().all(|key| root::is_key(key)), "Expected the CID of a document, or none, after --on");
-    let make = |old: Document| publication::make(old, part, &|key, limit| world.get(key, limit));
+    need!(on.iter().flatten().all(|key| valid(key, Codec::Dag)), "Expected the CID of a document, or none, after --on");
+    let get = |key: &str, limit: usize| world.get(key, limit);
+    let read = |key: &String| publisher::load(world, key, false).map(|found| found.document);
+    let make = |old: Option<Document>| publication::make(old.unwrap_or_default(), part, &get);
     let Some(domain) = args.get("--domain") else {
         let base = on.flatten();
-        let old = base.as_ref().map(|key| read_document(world, key, "Nothing was published.", false)).transpose()?;
-        let whole = make(old.unwrap_or_default())?;
+        let whole = make(base.as_ref().map(read).transpose()?)?;
         let undescribed = undescribed(world, &whole.document)?;
         return Ok(Plan { domain: None, present: None, trusted: false, base, whole, undescribed });
     };
@@ -847,10 +847,11 @@ fn plan<'a>(world: &dyn World, args: &'a Args, part: &Part) -> Result<Plan<'a>> 
              its warnings. {err}"
         )
     };
+    let is_document = |key: &str| publisher::named(&get, key).map(|block| block.is_some()).map_err(unread);
     let (present, trusted) = match world.present(domain).map_err(unread)? {
         Named::Link(key) => {
             need!(
-                !first || !valid(&key, Codec::Dag),
+                !first || !is_document(&key)?,
                 "Nothing was published. {domain} has a document already, {key}, so leave out --first"
             );
             (Some(key), false)
@@ -866,38 +867,23 @@ fn plan<'a>(world: &dyn World, args: &'a Args, part: &Part) -> Result<Plan<'a>> 
             ));
         }
     };
-    let base = match on {
+    let mut base = match on {
         Some(on) => on,
         None => start(world, domain, present.as_deref()),
     };
-    let why = format!("Nothing was published. {domain} names a root of version 0.3.");
-    let old = base.as_ref().map(|key| read_document(world, key, &why, first).map_err(unread)).transpose()?;
-    let whole = make(old.unwrap_or_default())?;
+    if let Some(key) = base.as_ref().filter(|_| base == present)
+        && !is_document(key)?
+    {
+        need!(
+            first,
+            "Nothing was published. {domain} names no document that this version can read. Begin with --first, and the \
+             new document has only what this command publishes"
+        );
+        base = None;
+    }
+    let whole = make(base.as_ref().map(read).transpose().map_err(unread)?)?;
     let undescribed = undescribed(world, &whole.document)?;
     Ok(Plan { domain: Some(domain), present, trusted, base, whole, undescribed })
-}
-
-/// The document that a new one starts from. A root of version 0.3 says the same things in lists of its own, and nothing
-/// moves from there by itself.
-fn read_document(world: &dyn World, key: &str, why: &str, first: bool) -> Result<Document> {
-    match root::load(world, key, false)?.publisher {
-        Publisher::Document(document) => Ok(*document),
-        Publisher::Root(root) => {
-            let has = [
-                root.rules.as_ref().map(|_| "rules"),
-                root.notices.as_ref().map(|_| "notices"),
-                (!root.proofs.is_empty()).then_some("proofs"),
-            ];
-            let has = has.into_iter().flatten().collect::<Vec<_>>().join(", ");
-            need!(
-                first,
-                "{why} It has {has}, and the new document has nothing of it before you publish it again. Begin with --first"
-            );
-            world
-                .progress(&format!("WARNING the root of version 0.3 has {has}. Nothing of it is in the new document."));
-            Ok(Document::default())
-        }
-    }
 }
 
 impl Plan<'_> {
@@ -1083,7 +1069,7 @@ fn origins(world: &dyn World, proofs: &[document::Proof]) -> Result<Vec<String>>
     }
     let (entries, sources) = catalog::saved(&file)?;
     let proved = |label: &String| proofs.iter().any(|proof| entries.get(label) == Some(&proof.rule));
-    let names = sources.into_iter().filter(|(label, source)| !root::is_key(source) && proved(label));
+    let names = sources.into_iter().filter(|(label, source)| !is_key(source) && proved(label));
     let names: BTreeSet<String> = names.map(|(_, source)| source).collect();
     Ok(names.into_iter().take(MOST).collect())
 }
@@ -1202,7 +1188,7 @@ fn render(world: &dyn World, key: &str, rule: &Rule, definition: Option<&str>) -
 }
 
 fn show(world: &dyn World, reference: &str, definition: Option<&str>) -> Result {
-    if definition.is_none() && root::is_publisher(world, reference) {
+    if definition.is_none() && publisher::is_publisher(world, reference) {
         print_rules(world, &listing(world, Some(reference))?, Some(reference))?;
         world.progress(&format!("Read one of these rules with ethotype show {reference}/NAME."));
         return Ok(());
@@ -1250,7 +1236,7 @@ fn fetch(world: &dyn World, args: &Args) -> Result {
 /// Save a rule in a new directory.
 fn fetch_copy(world: &dyn World, args: &Args, reference: &str) -> Result {
     let short = reference.rsplit('/').next().unwrap_or_default();
-    let name = if cid_of_any_kind(reference) { "property" } else { short };
+    let name = if is_key(reference) { "property" } else { short };
     let out = world.folder().join(path(args.get("--out").unwrap_or(short)));
     validate_name(name)?;
     need!(!sys::present(&out), "Refusing to overwrite {}. Choose a new directory with --out DIR", out.display());
@@ -1269,7 +1255,7 @@ fn fetch_copy(world: &dyn World, args: &Args, reference: &str) -> Result {
     ))
 }
 
-/// Save a choice from a domain or a root in ethotype.toml, or adopt its new version.
+/// Save a choice from a domain or a document in ethotype.toml, or adopt its new version.
 fn track(world: &dyn World, reference: &str, update: bool, expected: Option<&str>) -> Result {
     let source = origin(reference).ok_or_else(|| invalid!("Expected DOMAIN/NAME or CID/NAME"))?;
     let label = &reference[source.len() + 1..];
@@ -1277,7 +1263,7 @@ fn track(world: &dyn World, reference: &str, update: bool, expected: Option<&str
     let file = world.folder().join(catalog::FILE);
     need!(!bundle::saved(world.folder())?, "Use a separate directory for saved choices");
     if update {
-        need!(!root::is_key(source), "A document with a CID never changes. Update works for DOMAIN/NAME");
+        need!(!is_key(source), "A document with a CID never changes. Update works for DOMAIN/NAME");
         need!(
             saved_source(world, label)?.is_some_and(|known| known == source),
             "No tracked property {reference}. Run ethotype add {reference} first"
@@ -1302,8 +1288,8 @@ fn track(world: &dyn World, reference: &str, update: bool, expected: Option<&str
 fn outdated(world: &dyn World) -> Result {
     let (entries, sources) = catalog::saved(&world.folder().join(catalog::FILE))?;
     let mut snapshots = BTreeMap::new();
-    // What a fixed root says never changes.
-    for (label, domain) in sources.iter().filter(|(_, source)| !root::is_key(source)) {
+    // What a fixed document says never changes.
+    for (label, domain) in sources.iter().filter(|(_, source)| !is_key(source)) {
         if !snapshots.contains_key(domain) {
             snapshots.insert(domain, catalog::current(world, domain, false)?.unwrap_or_default().entries);
         }
@@ -1344,7 +1330,7 @@ fn check_command(world: &dyn World, args: &Args) -> Result<i32> {
         }
         if every && args.has("--proof") { Err(usage("--proof requires a single property")) } else { Ok(()) }
     };
-    let every = local || reference.as_deref().is_some_and(root::is_reference);
+    let every = local || reference.as_deref().is_some_and(publisher::is_reference);
     single(every)?;
     let accepted = args.all("--accept-model");
     if !accepted.iter().all(|model| valid(model, Codec::Dag)) {
@@ -1361,7 +1347,7 @@ fn check_command(world: &dyn World, args: &Args) -> Result<i32> {
     // A name that is neither an address nor a file is a wrong command line. Nothing was checked.
     let found = target_of(&target).map_err(|err| usage(&err.text))?;
     // Only its block says whether a CID is a rule or a whole document, so this comes after all that needs no block.
-    if root::is_publisher(world, &reference) {
+    if publisher::is_publisher(world, &reference) {
         single(true)?;
         return check_all(world, Some(&reference), &found, &wallet, accepted);
     }
@@ -1371,7 +1357,7 @@ fn check_command(world: &dyn World, args: &Args) -> Result<i32> {
     let source = source.as_deref();
     let publisher = source.or_else(|| origin(&reference));
     let from: Vec<_> = publisher.into_iter().collect();
-    // The lists of notices are read beside the check, which does not wait for them before it has a verdict.
+    // The documents with notices are read beside the check, which does not wait for them before it has a verdict.
     let watch = Watch::start(world, &from, accepted)?;
     let watch = watch.shown_by_caller(also.is_empty() && (args.has("--json") || world.terminal()));
     let notices = watch.scope(&from);
@@ -1392,7 +1378,7 @@ fn publish_command(world: &dyn World, args: &Args) -> Result {
             .error("Use project flags with bare publish, or put --domain after publish catalog."));
     }
     if args.has("--first") && !args.has("--domain") {
-        return Err(args.command.error("--first says that the domain has no record yet, so it needs --domain"));
+        return Err(args.command.error("--first says that the domain names no document yet, so it needs --domain"));
     }
     args.get("--domain").map(domains::name).transpose()?;
     if let Some(address) = args.get("--to") {
@@ -1530,7 +1516,6 @@ mod tests {
         document::{self, Document, Place, Proof, Replaced},
         models::deflate,
         project::Parcel,
-        root::Root,
         verifier::Verdict::{Fail, Pass, Uncovered, Unknown},
         world::fake::Fake,
     };
@@ -1538,7 +1523,7 @@ mod tests {
 
     const TERM: &str = "ethotype-rule-v1\nc ByteArray\nc True\nl 0 1\n";
     const DOMAIN: &str = "example.org";
-    /// What a check says if no proof index is known.
+    /// What a check says if it knows nobody who lists proofs.
     const NOWHERE: &str = "No proof can be found without a document that lists proofs, or a proof file. \
                            Name the rule as DOMAIN/NAME, or use --proof CID_OR_FILE.";
     const FIRST: &str = "0x0101010101010101010101010101010101010101";
@@ -1599,7 +1584,7 @@ mod tests {
         let mut known = catalog(&[("rule", &key(&term()))]);
         let note: Note = note.iter().map(|(name, text)| (name.to_string(), text.to_string())).collect();
         known.notes.insert("rule".into(), note);
-        world.domains.insert(DOMAIN.into(), world.root(&known, &[]));
+        world.domains.insert(DOMAIN.into(), world.document(&known, &[]));
         library::saw(DOMAIN, Some(&known), &[]);
     }
 
@@ -1851,7 +1836,7 @@ mod tests {
         assert_eq!(rows, [vec![vec![1.into()], vec![2.into()]], vec![vec![2.into()]]]);
         world.proofs.get_mut(&(scalar.clone(), hex(&sha256(b"\x01")))).unwrap().pop();
         // Another rule of a catalog keeps its answer.
-        let source = world.root(&catalog(&[("a", &scalar), ("b", &plain)]), &[]);
+        let source = world.document(&catalog(&[("a", &scalar), ("b", &plain)]), &[]);
         for (verdict, expected) in [(Pass, 2), (Fail, 1)] {
             world.verdicts.borrow_mut().extend([Uncovered, verdict]);
             let (status, out, _) = run(&world, &["check", &source, FIRST]);
@@ -1880,7 +1865,7 @@ mod tests {
         assert_eq!((status, &result["verdict"]), (2, &json!("UNKNOWN")));
         assert!(result["reason"].as_str().unwrap().starts_with(NOWHERE), "{out}");
         assert!(world.verified.take().is_empty());
-        // A catalog that was read, the project file or the user names an index. Then the same rule has an answer.
+        // A publisher that was read, the project file or the user names a proof. Then the same rule has an answer.
         world.offer(&prop, b"\0", &made(&prop, b"\0", "proof"));
         world.verdicts.borrow_mut().push_back(Fail);
         assert_eq!(run(&world, &["check", &prop, &code]).0, 1);
@@ -1893,31 +1878,31 @@ mod tests {
         (prop, world.file("one.hex", "0x00"))
     }
 
-    /// Let the root at DOMAIN name this index. By now it lists another rule under the name of the choice.
-    fn name_index(world: &mut Fake, index: Option<&str>) {
-        let indexes: Vec<_> = index.into_iter().map(String::from).collect();
-        world.domains.insert(DOMAIN.into(), world.root(&catalog(&[("rule", &key(&other()))]), &indexes));
+    /// Let the document of DOMAIN name this page of proofs. By now it lists another rule under the name of the choice.
+    fn name_page(world: &mut Fake, page: Option<&str>) {
+        let pages: Vec<_> = page.into_iter().map(String::from).collect();
+        world.domains.insert(DOMAIN.into(), world.document(&catalog(&[("rule", &key(&other()))]), &pages));
     }
 
     #[test]
     fn a_saved_choice_asks_its_source_where_the_proofs_are() {
-        // This machine has never read the root. The library is in a folder, like for a real command.
+        // This machine has never read the document. The library is in a folder, like for a real command.
         let (mut world, cache) = (Fake::new(), sys::TempDir::new().unwrap());
         library::start(Some(cache.path().join("library")));
         let (prop, code) = choice(&world);
-        let index = cid(b"index", Codec::Dag);
-        name_index(&mut world, Some(&index));
-        let proof = world.list(&index, &prop, b"\0", &made(&prop, b"\0", "proof"));
+        let page = cid(b"page", Codec::Dag);
+        name_page(&mut world, Some(&page));
+        let proof = world.list(&page, &prop, b"\0", &made(&prop, b"\0", "proof"));
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         assert!(status == 0 && out.starts_with(&format!("PASS source=runtime proof={proof} ")), "{out}");
-        // Only the index came from the root. The rule is the saved one, not what the catalog lists today.
+        // Only the page came from the document. The rule is the saved one, not what the document lists today.
         let asked = world.verified.take();
         assert_eq!((asked.len(), &asked[0].0, &asked[0].3[0].rule), (1, &prop, &term()));
         let calls = world.calls.take();
         let count = |word: &str| calls.iter().filter(|call| call.starts_with(word)).count();
         assert_eq!((count("discover"), count("domain")), (2, 1));
-        // The next command knows the index and asks nobody.
+        // The next command knows the document and asks nobody.
         library::start(Some(cache.path().join("library")));
         world.verdicts.borrow_mut().push_back(Fail);
         assert_eq!(run(&world, &["check", "rule", &code]).0, 1);
@@ -1954,7 +1939,7 @@ mod tests {
             Place { chain: "eip155:1".into(), model: Some(identity::model_cid(term().model())), ..Place::default() };
         let home = Document { indexers: vec![INDEXER.into()], places: vec![place], ..Document::default() };
         let home = world.block(&home.raw().unwrap(), Codec::Dag);
-        world.lists.insert("ethotype.eth".into(), Some(home));
+        world.noticed.insert("ethotype.eth".into(), home);
         let proof = world.list(INDEXER, &prop, b"\0", &made(&prop, b"\0", "sent"));
         let asking = format!("Asking {INDEXER} for its proofs…");
         world.verdicts.borrow_mut().push_back(Pass);
@@ -2002,7 +1987,7 @@ mod tests {
         library::start(None);
         let (second, index) = (world.publish(&other()), cid(b"of the publisher", Codec::Dag));
         let rules = catalog(&[("a", &cid(b"none", Codec::Dag)), ("b", &second)]);
-        world.domains.insert(DOMAIN.into(), world.root(&rules, std::slice::from_ref(&index)));
+        world.domains.insert(DOMAIN.into(), world.document(&rules, std::slice::from_ref(&index)));
         let first = world.list(&index, &second, b"\0", &made(&second, b"\0", "of the publisher"));
         world.list(INDEXER, &second, b"\0", &made(&second, b"\0", "of the indexer"));
         world.rules.insert(cid(b"none", Codec::Dag), Rule::plain(TERM.replace("True", "Nat")));
@@ -2038,7 +2023,7 @@ mod tests {
         let indexers = services.iter().map(|name| name.to_string()).collect();
         let home = Document { indexers, places: vec![place], ..Document::default() };
         let home = world.block(&home.raw().unwrap(), Codec::Dag);
-        world.lists.insert("ethotype.eth".into(), Some(home));
+        world.noticed.insert("ethotype.eth".into(), home);
         world
     }
 
@@ -2096,7 +2081,7 @@ mod tests {
         same("source=runtime No proof can be found without a document that", 0, &|world| world.publish(&term()));
         same(&format!("source=runtime {DOMAIN} lists no proof for this contract and rule."), 0, &|world| {
             let rules = catalog(&[("rule", &world.publish(&term()))]);
-            world.domains.insert(DOMAIN.into(), world.root(&rules, &[]));
+            world.domains.insert(DOMAIN.into(), world.document(&rules, &[]));
             format!("{DOMAIN}/rule")
         });
         // Another list has a proof that is refused, or that lacks something. The answer says what.
@@ -2192,7 +2177,7 @@ mod tests {
     fn a_listed_proof_that_cannot_be_used_is_named() {
         let mut world = Fake::new();
         let (prop, code) = (world.publish(&term()), world.file("one.hex", "0x00"));
-        world.domains.insert(DOMAIN.into(), world.root(&catalog(&[("rule", &prop)]), &[]));
+        world.domains.insert(DOMAIN.into(), world.document(&catalog(&[("rule", &prop)]), &[]));
         let rule = format!("{DOMAIN}/rule");
         for args in [["check", &rule, &code], ["check", DOMAIN, &code]] {
             let (_, out, _) = run(&world, &args);
@@ -2220,19 +2205,19 @@ mod tests {
 
     #[test]
     fn a_source_is_only_asked_if_it_can_help() {
-        let (mut world, index) = (Fake::new(), cid(b"index", Codec::Dag));
+        let (mut world, page) = (Fake::new(), cid(b"page", Codec::Dag));
         let (prop, code) = choice(&world);
-        // The root names no index. Nothing new to look at, and the answer says so.
-        name_index(&mut world, None);
+        // The document lists no proofs. Nothing new to look at, and the answer says so.
+        name_page(&mut world, None);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         let none = format!("UNKNOWN source=runtime {DOMAIN} lists no proof for this contract and rule. To prove it");
         assert!(status == 2 && out.starts_with(&none), "{out}");
         let calls = world.calls.take();
         let count = |word: &str| calls.iter().filter(|call| call.starts_with(word)).count();
         assert_eq!((count("discover"), count("domain")), (1, 1));
-        // A proof that the user supplies or that a known index lists needs no root.
-        name_index(&mut world, Some(&index));
-        world.list(&index, &prop, b"\0", &made(&prop, b"\0", "listed"));
+        // A proof that the user supplies or that a known source lists needs no document.
+        name_page(&mut world, Some(&page));
+        world.list(&page, &prop, b"\0", &made(&prop, b"\0", "listed"));
         let supplied = world.file("proof.proof", made(&key(&term()), b"\0", "example"));
         world.verdicts.borrow_mut().extend([Unknown, Pass]);
         assert_eq!(run(&world, &["check", "rule", &code, "--proof", &supplied]).0, 2);
@@ -2249,15 +2234,16 @@ mod tests {
 
     #[test]
     fn a_saved_choice_asks_its_source_for_what_the_search_left_out() {
-        // The machine has read the root before, so it remembers the index. The user's own indexes come first,
-        // and then a search asks no remembered one.
+        // The machine has read the document before, so it remembers it. The user's own sources come first, and then a
+        // search asks no remembered one.
         let (mut world, cache) = (Fake::new(), sys::TempDir::new().unwrap());
         library::start(Some(cache.path().join("library")));
         let (prop, code) = choice(&world);
-        let [index, own] = [b"index" as &[u8], b"own"].map(|data| cid(data, Codec::Dag));
-        name_index(&mut world, Some(&index));
-        let proof = world.list(&index, &prop, b"\0", &made(&prop, b"\0", "proof"));
-        assert_eq!(catalog::indexes(&world, DOMAIN).unwrap(), std::slice::from_ref(&index));
+        let [page, own] = [b"page" as &[u8], b"own"].map(|data| cid(data, Codec::Dag));
+        name_page(&mut world, Some(&page));
+        let proof = world.list(&page, &prop, b"\0", &made(&prop, b"\0", "proof"));
+        let document = world.domains[DOMAIN].clone();
+        assert_eq!(catalog::indexes(&world, DOMAIN).unwrap(), std::slice::from_ref(&document));
         library::start(Some(cache.path().join("library")));
         world.calls.take();
         world.chosen = Some(own.clone());
@@ -2270,9 +2256,9 @@ mod tests {
         };
         assert_eq!((count("discover"), count("domain")), (2, 1));
         world.calls.take();
-        // If the root names only what the search has asked, nothing is asked twice.
+        // If the search has asked the document already, nothing is asked twice.
         library::start(Some(cache.path().join("library")));
-        world.chosen = Some(format!("{own},{index}"));
+        world.chosen = Some(format!("{own},{document}"));
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         assert!(status == 2 && out.contains("Lean refused the ones that exist."), "{out}");
         let calls = world.calls.take();
@@ -2281,14 +2267,14 @@ mod tests {
     }
 
     #[test]
-    fn an_index_that_is_gone_does_not_hide_the_source_of_a_choice() {
-        // Another root, read long ago, named an index that nobody has any more.
+    fn a_source_that_is_gone_does_not_hide_the_one_of_a_choice() {
+        // Nobody has another document any more, which was read long ago.
         let (mut world, cache) = (Fake::new(), sys::TempDir::new().unwrap());
         library::start(Some(cache.path().join("library")));
         let (prop, code) = choice(&world);
-        let [index, gone] = [b"index" as &[u8], b"gone"].map(|data| cid(data, Codec::Dag));
-        let old = catalog(&[("old", &key(&other()))]);
-        world.domains.insert("old.example".into(), world.root(&old, std::slice::from_ref(&gone)));
+        let page = cid(b"page", Codec::Dag);
+        let gone = world.document(&catalog(&[("old", &key(&other()))]), &[cid(b"another", Codec::Dag)]);
+        world.domains.insert("old.example".into(), gone.clone());
         assert_eq!(catalog::indexes(&world, "old.example").unwrap(), std::slice::from_ref(&gone));
         world.broken = vec![gone];
         let lost = "IPFS proof discovery failed. Retry or use --proof CID_OR_FILE. Could not read a list of proofs.";
@@ -2297,11 +2283,11 @@ mod tests {
             library::start(Some(cache.path().join("library")));
             let (status, out, _) = run(&world, &["check", "rule", &code]);
             assert!(status == 2 && out.starts_with(&format!("UNKNOWN {lost}")), "{step} {out}");
-            name_index(&mut world, None);
+            name_page(&mut world, None);
         }
-        // It names the index with the proof.
-        name_index(&mut world, Some(&index));
-        let proof = world.list(&index, &prop, b"\0", &made(&prop, b"\0", "proof"));
+        // It names the page with the proof.
+        name_page(&mut world, Some(&page));
+        let proof = world.list(&page, &prop, b"\0", &made(&prop, b"\0", "proof"));
         library::start(Some(cache.path().join("library")));
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, _) = run(&world, &["check", "rule", &code]);
@@ -2315,7 +2301,7 @@ mod tests {
         let mut world = Fake::new();
         let (prop, code) = choice(&world);
         let hint = format!("To prove it yourself, run ethotype prove rule {}", display::shell(&code));
-        // The domain does not answer, its root is gone, or what it points to is no root.
+        // The domain does not answer, its document is gone, or its record names no document.
         for step in 0..3 {
             let (status, out, _) = run(&world, &["check", "rule", &code]);
             assert_eq!((status, out), (2, format!("UNKNOWN source=runtime {without} {unread} {hint}\n")), "{step}");
@@ -2323,11 +2309,11 @@ mod tests {
             let result: Value = serde_json::from_str(&out).unwrap();
             assert_eq!((status, &result["verdict"]), (2, &json!("UNKNOWN")));
             assert_eq!(result["reason"], json!(format!("{without} {unread} {hint}")));
-            let next = if step == 0 { cid(b"gone", Codec::Raw) } else { world.block(b"no root", Codec::Raw) };
+            let next = if step == 0 { cid(b"gone", Codec::Dag) } else { world.block(b"another", Codec::Raw) };
             world.domains.insert(DOMAIN.into(), next);
         }
         assert!(world.verified.take().is_empty());
-        // Other indexes are still asked. What they do not have is not found, and the root might have said more.
+        // Other indexes are still asked. What they do not have is not found, and the document might have said more.
         world.indexed = true;
         let (status, out, _) = run(&world, &["check", "rule", &code]);
         let nothing = "No published proof found for this contract and rule.";
@@ -2447,9 +2433,9 @@ mod tests {
         assert!(world.calls.take().is_empty() && world.verified.take().is_empty());
     }
 
-    /// A document says everything that a root and its lists have said, so every command takes it in place of one.
+    /// A document says everything that a command needs, and its CID can take the place of its domain.
     #[test]
-    fn a_document_in_place_of_a_root() {
+    fn a_document_of_a_domain_or_with_a_cid() {
         let mut world = Fake::new();
         let cache = sys::TempDir::new().unwrap();
         library::start(Some(cache.path().join("library")));
@@ -2522,7 +2508,7 @@ mod tests {
             for prop in [&a, &b] {
                 world.offer(prop, b"\x01", &made(prop, b"\x01", "proof"));
             }
-            let source = world.root(&catalog(&[("a", &a), ("b", &b), ("c", &a)]), &[]);
+            let source = world.document(&catalog(&[("a", &a), ("b", &b), ("c", &a)]), &[]);
             world.domains.insert(DOMAIN.into(), source.clone());
             for args in [&["check", DOMAIN, FIRST][..], &["check", &source, FIRST]] {
                 world.verdicts.borrow_mut().extend([Pass, second]);
@@ -2546,7 +2532,7 @@ mod tests {
         for prop in [&plain, &scalar] {
             world.offer(prop, b"\x01", &made(prop, b"\x01", "proof"));
         }
-        let source = world.root(&catalog(&[("a", &plain), ("b", &scalar)]), &[]);
+        let source = world.document(&catalog(&[("a", &plain), ("b", &scalar)]), &[]);
         let args = ["check", &source, FIRST, "--input", "owner=42"];
         world.verdicts.borrow_mut().extend([Pass, Fail]);
         assert_eq!(run(&world, &args).0, 1);
@@ -2596,7 +2582,7 @@ mod tests {
         // A publisher without proofs is named here too.
         let mut world = Fake::new();
         let prop = world.publish(&term());
-        world.domains.insert(DOMAIN.into(), world.root(&catalog(&[("rule", &prop)]), &[]));
+        world.domains.insert(DOMAIN.into(), world.document(&catalog(&[("rule", &prop)]), &[]));
         contract(&mut world, FIRST, b"\x01");
         contract(&mut world, SECOND, b"\x01");
         let (_, out, _) = run(&world, &["check", &format!("{DOMAIN}/rule"), FIRST, "--also", SECOND]);
@@ -2645,7 +2631,7 @@ mod tests {
         // could not be read has no answer, and the others have theirs.
         let plain = world.publish(&term());
         world.offer(&plain, b"\x01", &made(&plain, b"\x01", "proof"));
-        let source = world.root(&catalog(&[("a", &prop), ("b", &plain)]), &[]);
+        let source = world.document(&catalog(&[("a", &prop), ("b", &plain)]), &[]);
         world.lost.set(1);
         world.verdicts.borrow_mut().push_back(Pass);
         let (status, out, _) = run(&world, &["check", &source, FIRST]);
@@ -2893,7 +2879,7 @@ mod tests {
         let home = |world: &Fake, model: &str| {
             let place = Place { chain: "eip155:1".into(), model: Some(model.into()), ..Place::default() };
             let home = Document { places: vec![place], ..Document::default() };
-            Some(world.block(&home.raw().unwrap(), Codec::Dag))
+            world.block(&home.raw().unwrap(), Codec::Dag)
         };
         let warning = format!(
             "WARNING nobody says which chain the model {model} describes, so a check of an address answers UNKNOWN for \
@@ -2907,7 +2893,7 @@ mod tests {
             err
         };
         let rules = format!("a = \"{prop}\"\nb = \"{prop}\"\n");
-        world.lists.insert("ethotype.eth".into(), home(&world, &cid(b"another", Codec::Dag)));
+        world.noticed.insert("ethotype.eth".into(), home(&world, &cid(b"another", Codec::Dag)));
         let err = publish(&world, &rules, "");
         assert_eq!(err.matches(&warning).count(), 1, "{err}");
         // The publisher says it, or the rules have no definitions of their own.
@@ -2915,10 +2901,10 @@ mod tests {
         assert!(!publish(&world, &rules, &own).contains("WARNING"));
         assert!(!publish(&world, &format!("a = \"{plain}\"\n"), "").contains("WARNING"));
         // ethotype.eth says it.
-        world.lists.insert("ethotype.eth".into(), home(&world, &model));
+        world.noticed.insert("ethotype.eth".into(), home(&world, &model));
         assert!(!publish(&world, &rules, "").contains("WARNING"));
         // Nobody knows, so there is nothing to warn about.
-        world.lists.clear();
+        world.noticed.clear();
         world.notices = Some("none".into());
         assert!(!publish(&world, &rules, "").contains("WARNING"));
     }
@@ -3032,17 +3018,15 @@ mod tests {
     #[test]
     fn nothing_goes_out_over_a_document_that_cannot_be_read() {
         let (mut world, _, commands) = publisher();
-        let list = Some(cid(b"notices", Codec::Raw));
-        let root = Root { notices: list, ..Root::default() }.raw().unwrap();
         let later = Document { indexers: vec![], ..before() }.raw().unwrap();
         let (now, next) = (document::FORMAT.as_bytes(), b"ethotype-document-v2");
         let at = later.windows(now.len()).position(|part| part == now).unwrap();
         let later = [&later[..at], next, &later[at + now.len()..]].concat();
         let domains = [
             ("gone.org", cid(b"nobody has this block", Codec::Dag)),
-            ("other.org", world.block(b"PASS", Codec::Dag)),
             ("later.org", world.block(&later, Codec::Dag)),
-            ("old.org", world.block(&root, Codec::Raw)),
+            ("other.org", world.block(b"PASS", Codec::Dag)),
+            ("raw.org", world.block(b"PASS", Codec::Raw)),
         ];
         world.domains.extend(domains.map(|(domain, key)| (domain.to_string(), key)));
         let refused = |args: &[&str], reasons: &[&str]| {
@@ -3059,7 +3043,6 @@ mod tests {
                 // The lookup fails: nobody answers, a server fails or a signature is broken.
                 ("offline.org", "offline"),
                 ("gone.org", "No block"),
-                ("other.org", "Invalid publisher document"),
                 ("later.org", "ethotype-document-v2"),
             ] {
                 let args = [&command[..], &["--domain", domain]].concat();
@@ -3070,18 +3053,25 @@ mod tests {
                 // The word of the user is no way around it. A document that is there is an error of its own.
                 let first = [&args[..], &["--first"]].concat();
                 let found = format!("{domain} has a document already");
-                refused(&first, &[if domain == "offline.org" { &why } else { &found }]);
+                refused(&first, &[if domain == "later.org" { &found } else { &why }]);
             }
             // No record, and nothing proves that. The message has the command for somebody who knows better.
             let args = [&command[..], &["--domain", "plain.org"]].concat();
             let next = format!("publish its first document with ethotype {} --first", args.join(" "));
             refused(&args, &["nothing proves that there is none", "show no record _dnslink.etho.plain.org,", &next]);
-            // Nothing moves from a root of version 0.3 by itself, and it does not get lost in silence either.
-            let args = [&command[..], &["--domain", "old.org"]].concat();
-            refused(&args, &["old.org names a root of version 0.3", "It has notices, and", "Begin with --first"]);
-            let (status, _, err) = run(&world, &[&args[..], &["--first"]].concat());
-            assert_eq!(status, 0, "{err}");
-            assert!(err.contains("WARNING the root of version 0.3 has notices. Nothing of it is in"), "{err}");
+            // What is no document has nothing to keep. It does not get lost in silence either.
+            for domain in ["other.org", "raw.org"] {
+                let args = [&command[..], &["--domain", domain]].concat();
+                refused(
+                    &args,
+                    &[&format!("{domain} names no document that this version can read. Begin with --first")],
+                );
+                let (status, out, err) = run(&world, &[&args[..], &["--first"]].concat());
+                assert!(status == 0 && err.contains("A new document:\n"), "{err}");
+                assert!(err.contains("Put this record in place of the present one:\n"), "{err}");
+                // It is the one that a domain without a record gets.
+                assert_eq!(run(&world, &[&command[..], &["--domain", "new.org"]].concat()).1, out);
+            }
         }
     }
 
@@ -3136,11 +3126,18 @@ mod tests {
             assert!(!err.contains("Starting from") && !err.contains("WARNING"), "{err}");
         }
         // Where nothing proves that there is no record, every publication needs --first until the record is there. The
-        // second one is not the first document all the same.
-        let (first, _) = publish(&world, &choice, "plain.org", &["--first"]);
-        let (second, err) = publish(&world, &project, "plain.org", &["--first"]);
-        assert!(err.contains(&format!("Starting from {first}, which")), "{err}");
-        assert_eq!(sent(&world, &second).rules.len(), 2);
+        // second one is not the first document all the same. So it is where the record names something else.
+        world.domains.insert("raw.org".into(), cid(b"something else", Codec::Raw));
+        for domain in ["plain.org", "raw.org"] {
+            let (first, _) = publish(&world, &choice, domain, &["--first"]);
+            let (second, err) = publish(&world, &project, domain, &["--first"]);
+            assert!(err.contains(&format!("Starting from {first}, which")), "{err}");
+            assert!(err.contains("To start from what it names, add --on none\n"), "{err}");
+            assert_eq!(sent(&world, &second).rules.len(), 2);
+        }
+        // Then the last one is there to start from, so nobody has to say it again.
+        let (third, err) = publish(&world, &choice, "raw.org", &[]);
+        assert!(err.contains("Starting from ") && sent(&world, &third).rules.len() == 1, "{err}");
         assert_eq!(run(&world, &["publish", "--on", "example.org"]).0, 2);
     }
 
@@ -3197,7 +3194,7 @@ mod tests {
         // Whoever does not know the rule can look where it was saved from. A CID is no name.
         let saved =
             |source: &str| format!("[properties]\na = {{ cid = \"{}\", source = \"{source}\" }}\n", key(&term()));
-        for (source, names) in [("vendor.eth", " vendor.eth"), (&*cid(b"root", Codec::Raw), "")] {
+        for (source, names) in [("vendor.eth", " vendor.eth"), (&*cid(b"document", Codec::Dag), "")] {
             world.file(catalog::FILE, saved(source));
             let (_, _, err) = run(&world, &command);
             assert_eq!(err.contains("bytes… The rules are from vendor.eth.\n"), !names.is_empty(), "{err}");
@@ -3267,7 +3264,7 @@ mod tests {
         let mut world = Fake::new();
         let prop = world.publish(&term());
         property_dag::publish_models(&|data, codec| world.put(data, codec), &[&**term().model()]).unwrap();
-        let source = world.root(&catalog(&[("test", &prop)]), &[]);
+        let source = world.document(&catalog(&[("test", &prop)]), &[]);
         world.domains.insert(DOMAIN.into(), source);
         let out = world.folder.path().join("copy");
         let args = ["fetch", "example.org/test", "--out", "copy"];
@@ -3309,11 +3306,11 @@ mod tests {
             // Without a block there is only its CID.
             let names = names.map_or(cid(b"gone", Codec::Raw), |names| world.block(names, Codec::Raw));
             known.names.insert("rule".into(), names.clone());
-            world.domains.insert(DOMAIN.into(), world.root(&known, &[]));
+            world.domains.insert(DOMAIN.into(), world.document(&known, &[]));
             library::start(None);
             names
         };
-        world.domains.insert(DOMAIN.into(), world.root(&catalog(&[("rule", &prop)]), &[]));
+        world.domains.insert(DOMAIN.into(), world.document(&catalog(&[("rule", &prop)]), &[]));
         let (_, plain, said) = run(&world, &["show", "example.org/rule"]);
         assert!(plain.contains("\nTrue\n") && !said.contains("names"), "{plain}{said}");
         named(&mut world, Some(b"ethotype-names-v1\nPASS"));
@@ -3378,7 +3375,7 @@ mod tests {
         let read = || fs::read_to_string(&file).unwrap();
         let (old, new) = (world.publish(&term()), world.publish(&other()));
         let serve = |world: &mut Fake, prop: &str| {
-            let source = world.root(&catalog(&[("rule", prop)]), &[]);
+            let source = world.document(&catalog(&[("rule", prop)]), &[]);
             world.domains.insert(DOMAIN.into(), source);
         };
         serve(&mut world, &old);
@@ -3422,7 +3419,7 @@ mod tests {
             world.file(catalog::FILE, format!("[properties]\n{}", row(&old, known)));
             let mut listed = catalog(&[("rule", &new)]);
             listed.names.extend(published.map(|names| ("rule".to_string(), names.to_string())));
-            world.domains.insert(DOMAIN.into(), world.root(&listed, &[]));
+            world.domains.insert(DOMAIN.into(), world.document(&listed, &[]));
             let (status, _, err) = run(&world, &["update", reference, "--expect", &new]);
             assert_eq!((status, read()), (0, format!("[properties]\n{}", row(&new, expected))), "{err}");
         }

@@ -26,8 +26,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
-from formats import (DAG, canonical, catalog_block, cid, document_block, in_order, model_block, proof_about, proof_row,  # noqa: E402
-                     property_block, root_block, undag, unpack)
+from formats import (DAG, Link, cid, document_block, in_order, model_block, proof_about, proof_row,  # noqa: E402
+                     property_block, undag, unpack)
 from names import Names, record  # noqa: E402
 from projects import ETHOTYPE, NOWHERE, Project  # noqa: E402
 
@@ -175,28 +175,27 @@ def author(work, home):
 
 
 def here(project, note):
-    """A document that was built here and that nobody else has. A root of version 0.3 with notices is read here too."""
+    """A document that was built here and that nobody else has. One with a notice is read here too."""
     blocks = project.folder / ".ethotype/blocks"
-    rules = catalog_block({"counted": {"cid": note["properties"]["counted"]}})
-    listed = canonical({"format": "pcc-notices-v1", "models": {note["model"]: [{"kind": "wrong", "reason": "A test."}]}})
-    warned, quiet = root_block(rules=cid(rules), notices=cid(listed)), root_block(rules=cid(rules))
-    for block in (rules, listed, warned, quiet):
-        (blocks / cid(block)).write_bytes(block)
+    rules = [{"name": "counted", "rule": Link(note["properties"]["counted"]), "model": Link(note["model"])}]
+    data = document_block(rules=rules, replaced=[{"old": note["model"], "kind": "wrong", "reason": "A test."}])
+    warned = cid(data, DAG)
+    (blocks / warned).write_bytes(data)
 
-    def check(source, status, notices=None):
+    def check(status, *args, notices):
         reader = copy(project)
-        reader.env = dict(project.env, ETHOTYPE_NOTICES=notices or source, ETHOTYPE_GATEWAYS="none")
-        return reader.run("check", f"{source}/counted", "token.hex", status=status)
+        reader.env = dict(project.env, ETHOTYPE_NOTICES=notices, ETHOTYPE_GATEWAYS="none")
+        return reader.run("check", *args, "token.hex", status=status)
 
-    for said in (check(note["document"], 0, "none"), check(cid(quiet), 0)):
+    for notices in ("none", note["document"]):
+        said = check(0, f"{note['document']}/counted", notices=notices)
         assert said.stdout.startswith("PASS ") and "otice" not in said.stderr, said
-    assert f"{cid(warned)}: The model is known to be wrong. A test." in check(cid(warned), 2).stdout
+    assert f"{warned}: The model is known to be wrong. A test." in check(2, f"{warned}/counted", notices=warned).stdout
     # A block counts only if it has its CID.
-    (blocks / cid(listed)).write_bytes(listed.replace(b"wrong", b"right"))
-    said = check(cid(warned), 0)
-    assert said.stdout.startswith("PASS ") and f"The document of {cid(warned)} could not be read." in said.stderr, said
-    for block in (rules, listed, warned, quiet):
-        (blocks / cid(block)).unlink()
+    (blocks / warned).write_bytes(data.replace(b"wrong", b"right"))
+    said = check(0, "counted", notices=warned)
+    assert said.stdout.startswith("PASS ") and f"The document of {warned} could not be read." in said.stderr, said
+    (blocks / warned).unlink()
 
 
 def published(work, project):

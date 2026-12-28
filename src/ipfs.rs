@@ -9,7 +9,7 @@ use crate::{
     index::Listing,
     invalid,
     library::{self, Sources},
-    limits, need, root, sys,
+    limits, need, publisher, sys,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -175,10 +175,9 @@ fn get_with(key: &str, limit: usize, folder: Folder, gateway: Option<Gateway>, k
 /// The value of ETHOTYPE_INDEXES for a search that asks nobody but the publishers of the rules in use.
 const NONE: &str = "none";
 
-/// Whether a user can name this as a place to look for proofs: a publisher, an indexer, an index of version 0.3, or a
-/// proof itself.
+/// Whether a user can name this as a place to look for proofs: a publisher, an indexer, or a proof itself.
 fn is_source(value: &str) -> bool {
-    root::is_key(value) || document::is_address(value) || domains::name(value).is_ok()
+    publisher::is_key(value) || document::is_address(value) || domains::name(value).is_ok()
 }
 
 /// Who a search asks, in this order: the user's choice, then the publishers in use. Without a choice other known
@@ -239,9 +238,15 @@ fn read(source: &str) -> Result<Listing> {
     if document::is_address(source) {
         return indexer(source).map_err(|err| ours(invalid!("{source} has no answer. {}", err.text)));
     }
-    let source = &if root::is_key(source) { source.into() } else { domains::resolve(source, false)?.0 };
     // There can be many lists, so nobody waits long for one.
-    let raw = fetch(source, limits::BLOCK, 15)?;
+    let get = |key: &str, limit: usize| fetch(key, limit, 15);
+    if !publisher::is_key(source) {
+        let (key, _) = domains::resolve(source, false)?;
+        let (_, document) = publisher::read(&get, source, &key)?;
+        gateway::bring(&document.blocks);
+        return Ok(document.into());
+    }
+    let raw = get(source, limits::BLOCK)?;
     if valid(source, Codec::Raw) {
         return Listing::raw(&raw);
     }
@@ -519,7 +524,7 @@ mod tests {
             indexes(None, &of(&many, &(100..150u8).map(|n| cid(&[n], Codec::Dag)).collect::<Vec<_>>())).unwrap();
         assert_eq!((asked.len(), &asked[1..41]), (40 + MAX_INDEXES + 1, &many[..]));
         assert_eq!(indexes(Some(&own), &of(&many, &[])).unwrap().len(), 41);
-        for good in ["example.org", "alice.eth", &rule(), &cid(b"root", Codec::Raw), &service, "https://a.example:444"]
+        for good in ["example.org", "alice.eth", &rule(), &cid(b"proof", Codec::Raw), &service, "https://a.example:444"]
         {
             assert_eq!(indexes(Some(good), &Sources::default()).unwrap(), [good]);
         }

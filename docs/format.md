@@ -772,10 +772,6 @@ So one query for each of the two events finds the candidates, and the names have
 
 [Publishing under a domain](catalogs.md) and [notices](notices.md) say how Ethotype looks a record up. A checker of proofs needs none of this.
 
-### Roots of version 0.3
-
-A record of version 0.3 names a raw block, a root, which leads to a catalog, a list of notices and indexes of proofs. Ethotype still reads these and writes none. [The description of version 0.3](https://github.com/winterlock-eth/ethotype/blob/v0.3.0/docs/format.md#proof-indexes) has their form. A notice that a model covers a chain until some time is read as a list of its own with two places, this model from 0 on and none from that time on. If that time is 0, the list withholds the verdict at any time. Every other notice is read as a row in `replaced` with the kind `wrong`. A root that names an index of proofs by its IPNS name is refused.
-
 ## Names
 
 A table has no names for its definitions, types and variables. Its author had some, and with them the rule is easier to read. A block of names gives them back. **It is no part of a rule.** Only the [document of a publisher](#rules-with-names) leads to it, so no CID of a rule or a proof depends on it, and no checker needs it for an answer. `ethotype show` prints the rule with the names if they fit, and without them otherwise.
@@ -907,6 +903,6 @@ The limits down to `rows` are part of the format. Whatever exceeds them is UNKNO
 
 - `blocks` maps each CID to its block in base64.
 - `checks` has a question under each name. `contracts` are the contract and then the contracts of its `code:` inputs, in hex. `values` are the rows of values. `proofs` are all proofs, premises first and the proof of the question last, each with the CID of its rule, its own CID, the `contracts` that it is about and the places of its `premises` in this list. `answers` has PASS, FAIL, UNKNOWN or UNCOVERED for each row. UNCOVERED is an UNKNOWN of the claim `IF`. If `answers` is null, a checker must refuse, and `because` says why.
-- `lists` has the blocks of the other kinds: documents, pages and names for a rule, and the indexes, catalogs, lists of notices and roots of version 0.3. `good` says whether a reader accepts the block, and `because` why it does not. A reader gets a catalog or a list of notices only through a root that names it, and a page only through a document.
+- `lists` has the blocks of the other kinds: documents, pages and names for a rule. `good` says whether a reader accepts the block, and `because` why it does not. A reader gets a page only through a document.
 
 The other keys of the file are the CIDs and verdicts of the examples in this repository.
