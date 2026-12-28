@@ -405,13 +405,16 @@ pub fn heard(source: &str, at: u64, now: u64, Document { replaced, places, index
 pub fn remarks(source: &str) -> BTreeMap<String, String> {
     let source = Source::new(source);
     let known = |heard: &Vec<Heard>| heard.iter().rev().find(|heard| heard.source == source).cloned();
-    let Some(Heard { at, said, proved, .. }) = HEARD.with_borrow(known) else { return BTreeMap::new() };
-    let mut published = vec![said];
-    // An answer without a signature takes away nothing that an earlier one with a signature has said.
+    let heard = HEARD.with_borrow(known);
+    let proved = heard.as_ref().is_some_and(|heard| heard.proved);
+    let mut published: Vec<_> = heard.into_iter().map(|heard| heard.said).collect();
+    // An answer without a signature takes away nothing that an earlier one with a signature has said. A root of version
+    // 0.3 has its notices elsewhere, and this command has not read them.
     if let Source::Domain(domain) = &source
         && !proved
     {
-        published.extend(load(domain, at).and_then(|kept| kept.read).map(|read| read.published));
+        // However old it is.
+        published.extend(load(domain, u64::MAX).and_then(|kept| kept.read).map(|read| read.published));
     }
     let voice = |published: &Published| Voice {
         source: source.to_string(),
@@ -3575,6 +3578,13 @@ mod tests {
             assert!(run(&world, &["show", &rule]).1.contains(&wrong));
             assert!(run(&world, &["list", DOMAIN]).2.contains(&line));
             assert_eq!(run(&world, &["check", &rule, &code]).1, "UNKNOWN Unsigned\n");
+            // A root of version 0.3 has no notices in it, so it takes none away either.
+            let (root, document) = (world.root(&catalog(&[("rule", &prop)]), &[]), world.domains[DOMAIN].clone());
+            world.domains.insert(DOMAIN.into(), root);
+            for command in [&["list", DOMAIN][..], &["fetch", "--predicate", &rule]] {
+                assert!(run(&world, command).2.contains(&line), "{command:?}");
+            }
+            world.domains.insert(DOMAIN.into(), document);
             answers(&world, "mine", false);
             // But what it says against a rule is worth reading, and no check uses it.
             world.unsigned.clear();

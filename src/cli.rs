@@ -115,6 +115,8 @@ struct Given<'a> {
     reference: Option<&'a str>,
     /// The domain or the root that a saved choice came from.
     source: Option<&'a str>,
+    /// Whose document the rule was read from: the source of a saved choice, or the one that the user names.
+    publisher: Option<&'a str>,
     wallet: &'a Wallet,
     proof: Option<&'a Proof>,
     /// Whether the block must stay the one that was read: other rules are answered at it, as in a check of a whole
@@ -408,10 +410,9 @@ impl<'a> Question<'a> {
             let listed = "A proof is listed for this contract and rule, but it cannot be used.";
             return Ok(format!("{listed} {why}{unread}"));
         }
-        let publisher = self.given.reference.and_then(origin).or(self.given.source);
         let mut reason = if self.world.indexed()? {
             format!("No published proof found for this contract and rule.{unread}")
-        } else if let Some(source) = publisher.filter(|_| unread.is_empty()) {
+        } else if let Some(source) = self.given.publisher.filter(|_| unread.is_empty()) {
             // It was read, and it is all there was to ask.
             let source = if root::is_key(source) { "The document" } else { source };
             format!("{source} lists no proof for this contract and rule.")
@@ -582,10 +583,10 @@ fn check_all(
             let reference = source.map_or(label.clone(), |source| format!("{source}/{label}"));
             let mut ask = || {
                 let local = terms.as_mut().and_then(|terms| terms.remove(label));
-                let source = sources.get(label).map(String::as_str);
+                let saved = sources.get(label).map(String::as_str);
                 let notices = watch.scope(&named[prop.as_str()]);
-                let reference = Some(&*reference);
-                let given = Given { reference, source, wallet, proof: None, shared: true, notices };
+                let (reference, publisher) = (Some(&*reference), saved.or(source));
+                let given = Given { reference, source: saved, publisher, wallet, proof: None, shared: true, notices };
                 let question = Question::new(world, prop, local, given)?;
                 used.extend(question.labels()?);
                 question.verdict(&snapshot, &mut Record::default(), false)
@@ -1328,13 +1329,14 @@ fn check_command(world: &dyn World, args: &Args) -> Result<i32> {
     let (prop, local) = resolve(world, &reference, false)?;
     let source = saved_source(world, &reference)?;
     let source = source.as_deref();
-    let from: Vec<_> = source.or_else(|| origin(&reference)).into_iter().collect();
+    let publisher = source.or_else(|| origin(&reference));
+    let from: Vec<_> = publisher.into_iter().collect();
     // The lists of notices are read beside the check, which does not wait for them before it has a verdict.
     let watch = Watch::start(world, &from, accepted)?;
     let watch = watch.shown_by_caller(also.is_empty() && (args.has("--json") || world.terminal()));
     let notices = watch.scope(&from);
     let (wallet, proof) = (&wallet, proof.as_ref());
-    let given = Given { reference: Some(&reference), source, wallet, proof, shared: false, notices };
+    let given = Given { reference: Some(&reference), source, publisher, wallet, proof, shared: false, notices };
     if also.is_empty() {
         return check(world, &prop, local, &target, given, args.has("--json"));
     }
@@ -2394,6 +2396,14 @@ mod tests {
         // Other bytes would need another proof.
         contract(&mut world, SECOND, b"\x02");
         assert_eq!(run(&world, &["check", &prop, FIRST, "--also", SECOND]).0, 2);
+        // A publisher without proofs is named here too.
+        let mut world = Fake::new();
+        let prop = world.publish(&term());
+        world.domains.insert(DOMAIN.into(), world.root(&catalog(&[("rule", &prop)]), &[]));
+        contract(&mut world, FIRST, b"\x01");
+        contract(&mut world, SECOND, b"\x01");
+        let (_, out, _) = run(&world, &["check", &format!("{DOMAIN}/rule"), FIRST, "--also", SECOND]);
+        assert_eq!(out.matches(&format!("{DOMAIN} lists no proof for this contract and rule.")).count(), 2, "{out}");
     }
 
     #[test]
