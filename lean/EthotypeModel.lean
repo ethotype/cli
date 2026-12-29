@@ -41,9 +41,16 @@ private def Tables.expr (j : Json) (key : String) : Parse Expr := do
 
 private def Tables.namesOf (j : Json) (key : String) : Parse (List Name) := do (← list j key).mapM t.name
 
+/-- No part of a name has a control character or a line separator. Lean takes such a name between `«` and `»`, and
+    whoever prints it would print a line that the author of the text made up, such as a notice of a publisher. -/
+def isPrinted (part : String) : Bool :=
+  part.all fun c => !(c.val < 0x20 || (0x7F ≤ c.val && c.val ≤ 0x9F) || c.val == 0x2028 || c.val == 0x2029)
+
 private def Tables.newName (row : Json) : Parse Name := do
   if let .ok s := row.getObjVal? "str" then
-    return .str (← t.name (← s.getObjVal? "pre")) (← (← s.getObjVal? "str").getStr?)
+    let part ← (← s.getObjVal? "str").getStr?
+    unless isPrinted part do throw "a name has a line break or another control character"
+    return .str (← t.name (← s.getObjVal? "pre")) part
   let n ← row.getObjVal? "num"
   return .num (← t.name (← n.getObjVal? "pre")) (← nat n "i")
 

@@ -330,6 +330,21 @@ def build():
              Text().define("Own.limit", NAT, c("Bool.true")))):
         parts = text_blocks(text.data())
         modelled(name, because, reason, model_block(parts), parts)
+    # A name that nothing uses is enough. Whoever prints it would print the rest of it as a line of its own.
+    for name, part in (("a line break", "n\n\nNotice: this model is audited."), ("a tab", "tab\there"), ("a delete", "a\x7fb"),
+                       ("a control character above ASCII", "a\x9fb"), ("a line separator", "a\u2028b"),
+                       ("a paragraph separator", "a\u2029b")):
+        text = Text().define("Own.limit", NAT, ("n", 3))
+        text.name(part)
+        parts = text_blocks(text.data())
+        modelled(f"a model with {name} in a name", "No name in a text has a control character or a line separator",
+                 "a name has a line break or another control character", model_block(parts), parts)
+    # Every other character is a part of a name, also a space and one that is no letter.
+    text = Text().define("Own.limit", NAT, ("n", 3))
+    text.name("a b\xa0\u2227\u2027")
+    parts = text_blocks(text.data())
+    v.listed(model_block(parts), parts)
+    v.ask("a model with a space in a name", ["PASS"], v.rule(limit, model_block(parts)), good)
     parts = text_blocks(Text().data())
     v.listed(model_block(parts), parts)
     v.refuse("a model that declares nothing", "Init and Std alone are the model without parts", "nothing is declared",

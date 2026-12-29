@@ -262,7 +262,7 @@ mod tests {
     fn one_key_for_these_sources() {
         // Worked out apart from this program, with sha256sum. It changes with every change to a Lean source, so
         // that a cache from another version is never used.
-        assert_eq!(key(), "54646b8ca67b00b1e4eae1e34036cf024b25026164a88b6311a77435b7f1c289");
+        assert_eq!(key(), "fb4ca6c753b805193e1ac1f49880f3016350259053fa491dda03931cd442f41e");
     }
 
     #[test]

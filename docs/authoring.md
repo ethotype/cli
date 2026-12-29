@@ -125,7 +125,7 @@ Some rules need more than the bytes, for example a list of all instructions, an 
 model = ["Opcodes"]
 ```
 
-Rules, libraries and proofs can then `import Opcodes`. New inductive types, structures and recursive functions are fine. Axioms, `sorry` and unsafe code are not. `build` writes what these modules define into a [model](https://github.com/ethotype/protocol/blob/main/Ethotype/Model.lean), and `publish` sends it with the rules that use it. It leaves out what `Init` and `Std` declare, because every wallet has them with the same Lean. Notation and tactics stay with you.
+Rules, libraries and proofs can then `import Opcodes`. New inductive types, structures and recursive functions are fine. Axioms, `sorry` and unsafe code are not, and no name has a line break or another control character. `build` writes what these modules define into a [model](https://github.com/ethotype/protocol/blob/main/Ethotype/Model.lean), and `publish` sends it with the rules that use it. It leaves out what `Init` and `Std` declare, because every wallet has them with the same Lean. Notation and tactics stay with you.
 
 A rule means what it says on the text of its model, because a wallet has nothing else. So `build` compiles each rule against that text too, and refuses one that your modules read differently, for example through a notation or an instance that the text lacks. The message shows both readings.
 
