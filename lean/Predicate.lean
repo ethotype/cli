@@ -194,6 +194,32 @@ def opens (lean : Kernel.Environment) (rows : Array Expr) : List Name := Id.run 
         if handlesBytes lean name then found := found.push name
   return found.toList
 
+/-- Whether a type ends in a sort after its arrows. A definition with such a type makes a type. -/
+def makesType : Expr → Bool
+  | .forallE _ _ body _ => makesType body
+  | .sort _ => true
+  | _ => false
+
+/-- Whether a name stands for bytes: `ByteArray`, or a definition that makes a type out of it, such as
+    `abbrev Code := ByteArray`, or out of such a definition, and so on. What is found for a name is kept in `known`,
+    so no definition is read twice: a model is the data of its author, and its definitions can use each other in
+    many ways. -/
+partial def findBytes (env : Kernel.Environment) (name : Name) (known : NameMap Bool) : Bool × NameMap Bool :=
+  if name == ``ByteArray then (true, known) else match known.find? name, env.find? name with
+    | some found, _ => (found, known)
+    | none, some (.defnInfo info) =>
+      if !makesType info.type then (false, known) else
+        -- A definition that is not safe can use itself, so it counts as read before its value is.
+        let (found, known) := info.value.getUsedConstants.foldl (init := (false, known.insert name false))
+          fun (found, known) used => if found then (found, known) else findBytes env used known
+        (found, known.insert name found)
+    | none, _ => (false, known)
+
+/-- Whether bytes are anywhere in the type of a name, under whatever name the model has for them. -/
+def hasBytes (env : Kernel.Environment) (name : Name) : Bool :=
+  (env.find? name).any fun info => (info.type.getUsedConstants.foldl (init := (false, ({} : NameMap Bool)))
+    fun (found, known) used => if found then (found, known) else findBytes env used known).1
+
 /-- The name of field `i` of a structure, as the name of that argument of its constructor says. -/
 def fieldName? (env : Kernel.Environment) (type : Name) (i : Nat) : Option Name := do
   let .inductInfo info ← env.find? type | none
@@ -204,9 +230,9 @@ def fieldName? (env : Kernel.Environment) (type : Name) (i : Nat) : Option Name 
   argument (← env.find? (← info.ctors.head?)).type (info.numParams + i)
 
 /-- The names of the model through which the rows of a rule handle code: those that it uses, that Init and Std do
-    not declare and that have `ByteArray` in their type. A field counts by its own name, and by the constructor of
-    its structure if the model has no name for the field. Whoever shows a rule shows these, because no reader can
-    tell from a type what such a name does with the bytes. -/
+    not declare and that have bytes in their type, also where the model has a name of its own for `ByteArray`. A
+    field counts by its own name, and by the constructor of its structure if the model has no name for the field.
+    Whoever shows a rule shows these, because no reader can tell from a type what such a name does with the bytes. -/
 def hands (lean model : Kernel.Environment) (rows : Array Expr) : List Name := Id.run do
   let mut (seen, found) := (({} : NameSet), #[])
   for row in rows do
@@ -218,8 +244,7 @@ def hands (lean model : Kernel.Environment) (rows : Array Expr) : List Name := I
     for name in used do
       unless seen.contains name do
         seen := seen.insert name
-        let bytes := (model.find? name).any fun info => (info.type.find? (·.isConstOf ``ByteArray)).isSome
-        if name != ``ByteArray && (lean.find? name).isNone && bytes then found := found.push name
+        if name != ``ByteArray && (lean.find? name).isNone && hasBytes model name then found := found.push name
   return found.toList
 
 /-- A rule as the kernel has read it. -/
@@ -232,8 +257,8 @@ structure Rule where
   brought : Array (Brought × Array ConstantInfo) := #[]
   /-- The names of Lean itself for bytes that the rule uses, see `opens`. Only a rule on the model without parts has any. -/
   opens : List Name := []
-  /-- The names of its model through which the rule handles code, see `hands`. -/
-  hands : List Name := []
+  /-- The names of its model through which the rule handles code, see `hands`. Only who shows the rule asks for them. -/
+  hands : Thunk (List Name) := Thunk.pure []
 
 /-- The names of the types that a rule brings. Their constructors and recursors are under these names. -/
 def Rule.types (rule : Rule) : List Name := rule.brought.toList.flatMap fun (types, _) => types.types.map (·.name)
@@ -317,7 +342,7 @@ def readRule (lean : Option Kernel.Environment) (model : Kernel.Environment) (pa
     if let some name := opens.head? then
       throw <| IO.userError <| s!"The rule uses {name}, a name of Lean itself for the bytes of code. Its model has " ++
         "parts, so only names of the model read code. The rule can compare code and hand it to a name of its model"
-  return { term := body, inputs, env, brought, opens, hands := hands base model terms }
+  return { term := body, inputs, env, brought, opens, hands := Thunk.mk fun _ => hands base model terms }
 
 /-- Whether two environments have the same declaration under a name that the kernel derived from a type. -/
 private def derivedAlike (a b : ConstantInfo) : Bool :=

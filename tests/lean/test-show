@@ -52,6 +52,8 @@ MODEL = (Text()
          .define("Own.data", fun(BYTES, body=("a", c("List", 0), UINT8), bind="p"),
                  fun(BYTES, body=("a", c("Array.toList", 0), UINT8, ("a", c("ByteArray.data"), B0))))
          .define("Own.selector", ("a", c("List", 0), UINT8), bytes_of(SELECTOR))
+         # A name of the model for the type of bytes, and a definition that takes code under that name.
+         .define("Own.Code", ("s", 1), BYTES).define("Own.length", fun(c("Own.Code"), body=NAT, bind="p"), fun(c("Own.Code"), body=size(B0)))
          # Names that look like the notation of Lean, or like a short name for a type.
          .define("term_\u2227", NAT, ("n", 1)).define("T1.size", NAT, ("n", 1)).define("Own.a=b", NAT, ("n", 1))
          .define("Own.odd", PROP, eq(c("Own.a=b"), c("term_\u2227"))))
@@ -112,6 +114,12 @@ def suite(desk):
     shown("no code on a model", fun(BYTES, body=eq(c("T1.size"), ("n", 1))), [body("T1.size = 1")], model,
           code="the rule reads no bytes of code, and hands code to no name of its model.")
     shown("no code", fun(BYTES, body=c("True")), [body("True")], code="the rule reads no bytes of code.")
+    # A model can have its own name for the type of bytes. What takes code under that name is listed like the rest,
+    # and the name alone is only a type.
+    shown("code under a name of the model for bytes", fun(BYTES, body=eq(("a", c("Own.length"), B0), nat(3))),
+          [body("Own.length code = 3")], model, code=through + "Own.length")
+    shown("a name of the model for bytes alone", fun(BYTES, body=("p", c("Own.Code"), eq(B0, ("b", 1), BYTES))),
+          [body("∀ (a : Own.Code), a = code")], model, code="the rule reads no bytes of code, and hands code to no name of its model.")
     for name, term, found in (("the size", eq(size(B0), nat(3)), "ByteArray.size"), ("the data", begins(SELECTOR), "ByteArray.data")):
         cases.append((f"{name} of the code beside a model", f"The rule uses {found}, a name of Lean itself for the bytes of code",
                       partial(desk.inspect, rule_table(fun(BYTES, body=term)), model=model)))
@@ -188,6 +196,9 @@ def suite(desk):
             "Kinds.ofOwner": "def Kinds.ofOwner : Kinds.Account → Nat → Prop :=\n"
                              "fun (a : Kinds.Account) (n : Nat) => a.owner = n"}.items():
         shown(name, plain, [f"{body('True')}\n\n{expected}"], kinds, [name])
+    # A field out of a structure of the model stands in the line about the code with its own name.
+    shown("a field of a structure of the model", fun(BYTES, body=("p", c("Kinds.Account"), eq(("j", "Kinds.Account", 1, B0), ("b", 1), BYTES))),
+          [body("∀ (a : Kinds.Account), a.2 = code")], kinds, code=through + "Kinds.Account.code")
     return f"{desk.expect(cases)} rules and parts of models were shown as expected"
 
 

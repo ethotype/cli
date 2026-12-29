@@ -363,8 +363,8 @@ private def nameless : Expr → Expr
 private def aboutCode (parts : Bool) (rule : Rule) : String :=
   let list := fun (names : List Name) => ", ".intercalate (names.map toString)
   if parts then
-    if rule.hands.isEmpty then "-- Code: the rule reads no bytes of code, and hands code to no name of its model."
-    else s!"-- Code: the rule reads no bytes of code itself. Its model reads them, through: {list rule.hands}"
+    if rule.hands.get.isEmpty then "-- Code: the rule reads no bytes of code, and hands code to no name of its model."
+    else s!"-- Code: the rule reads no bytes of code itself. Its model reads them, through: {list rule.hands.get}"
   else if rule.opens.isEmpty then "-- Code: the rule reads no bytes of code."
   else s!"-- Code: the rule reads the bytes itself, with: {list rule.opens}\n" ++
     "-- Its model has no parts, so nothing but this rule says what the bytes mean."
