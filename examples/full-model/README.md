@@ -221,7 +221,7 @@ python3 lift.py --write    # NAME/Code.lean, Cert.lean and Check.lean
 python3 lift.py            # the same again, to compare all of them
 ```
 
-Some contracts need an option of the lifter, such as `--fold` for USDT, which goes next to the hash. Then copy `Lifted.lean` from another contract, change the names in it, and write the proof next to it. What a proof needs beside `kit/`:
+Some contracts need an option of the lifter, which goes next to the hash. USDT and SHIB need `--fold`. Without it the lifter stops for SHIB with `Non-const/ret JUMP target`. Then copy `Lifted.lean` from another contract, change the names in it, and write the proof next to it. What a proof needs beside `kit/`:
 
 - For a token and `quiet-transfer`: the walk through its dispatcher to the comparisons, as in `Weth9.dispatch`, and the entries for the two selectors. If the trees behind them have a call instruction, this way ends there.
 - For a token and `exact-transfer`: also the walk through `balanceOf`, as in `Dai.reads`, and one lemma for each tree of `transfer`, as in `Dai.entry5`. `kit/Scratch.lean` knows two ways to put a key and a slot into memory. Another compiler can need a third.

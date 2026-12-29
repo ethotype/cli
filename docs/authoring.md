@@ -186,6 +186,8 @@ ethotype prove size-limit runtime.hex
 
 `init` takes DOMAIN/NAME, CID/NAME with the CID of a document, or the CID of a rule. It fetches the rule, its model and the library that other proofs of this rule share, if the document leads to one, and names all of them in `ethotype.toml` by their CIDs. `ethotype show` prints the rule. `prove` writes a first theorem. If Lean cannot compute the answer, it says which file to edit. In your theorem, `import Ethotype.SizeLimit` gives you the rule, `import Model` its definitions and `import Library` the lemmas. If the publisher has [names](https://github.com/ethotype/protocol/blob/main/Ethotype/Labels.lean) for the rule, the entry in `ethotype.toml` has their CID, and a helper `small` of the author is `SizeLimit.small` in your theorem.
 
+For a rule on a model of the whole EVM, Lean cannot compute the answer, and the proof is more work. [Write another one](../examples/full-model/README.md#write-another-one) says what such a proof consists of for another contract, and how the lifter writes its first files.
+
 A project of your own can have such a rule beside others: `ethotype prove example.org/size-limit runtime.hex` adds it. Its entry in `ethotype.toml` names the domain as its `source`, so [`outdated` and `update`](catalogs.md#inspect-and-adopt) work for it, and the [notices](notices.md#which-documents-are-read) of the domain count.
 
 `ethotype publish` sends your proof and the code of your contract with a document of your own. Whoever wants to check your contract can use that document. So that everybody finds the proof, [send it to an indexer](ipfs.md#list-your-proofs) with `ethotype publish --to ADDRESS`, or ask the author of the rule to add its CID to their `proofs`.
