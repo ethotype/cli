@@ -164,15 +164,15 @@ private def pick {α : Type} (items : Array α) (i : Nat) : IO α := do
   return item
 
 /-- Check the proofs in a folder, and print what the last one says for each row of the file `values`. -/
-private def check (ours : Kernel.Environment) (model : Model.Stack) (libraries : List Model.Layer)
-    (file : String → String) : IO Unit := do
+private def check (ours : Kernel.Environment) (lean : Option Kernel.Environment) (model : Model.Stack)
+    (libraries : List Model.Layer) (file : String → String) : IO Unit := do
   let nodes ← readGraph (file "graph")
   let some root := nodes.getLast? | throw <| IO.userError "empty graph"
   unless root.subjects == List.range root.subjects.length do throw <| IO.userError "expected all subjects at the root"
   let subjects := (← root.subjects.mapM (Subject.read file)).toArray
   let mut tasks : Array Task := #[]
   for node in nodes, i in [0:nodes.length] do
-    let rule ← readRule model.env (file s!"n{i}.expr")
+    let rule ← readRule lean model.env (file s!"n{i}.expr")
     unless node.subjects.length == 1 + rule.inputs.codes do throw <| IO.userError "wrong number of subject codes"
     let subject ← pick subjects (node.subjects.headD 0)
     let proof ← subject.proof rule (file s!"n{i}.proof")
@@ -212,12 +212,12 @@ private def check (ours : Kernel.Environment) (model : Model.Stack) (libraries :
 
 /-- Check one proof without those of its premises, and without knowing any other contract. Prints its claim. An
     author does this before publishing it. -/
-private def validate (ours : Kernel.Environment) (model : Model.Stack) (libraries : List Model.Layer)
-    (file : String → String) : IO Unit := do
-  let rule ← readRule model.env (file "n0.expr")
+private def validate (ours : Kernel.Environment) (lean : Option Kernel.Environment) (model : Model.Stack)
+    (libraries : List Model.Layer) (file : String → String) : IO Unit := do
+  let rule ← readRule lean model.env (file "n0.expr")
   let subject ← Subject.read file 0
   let proof ← subject.proof rule (file "n0.proof")
-  let premises ← proof.premises.zipIdx.mapM fun (_, i) => readRule model.env (file s!"p{i}.expr")
+  let premises ← proof.premises.zipIdx.mapM fun (_, i) => readRule lean model.env (file s!"p{i}.expr")
   discard <| settle ours model libraries [{ rule, contract := subject.term, proof, premises }]
   IO.println proof.claim.name
 
@@ -359,11 +359,21 @@ private def nameless : Expr → Expr
     .forallE n type (nameless body) info
   | e => e
 
+/-- What a rule does with code, for whoever reads it: the lines below a shown rule. -/
+private def aboutCode (parts : Bool) (rule : Rule) : String :=
+  let list := fun (names : List Name) => ", ".intercalate (names.map toString)
+  if parts then
+    if rule.hands.isEmpty then "-- Code: the rule reads no bytes of code, and hands code to no name of its model."
+    else s!"-- Code: the rule reads no bytes of code itself. Its model reads them, through: {list rule.hands}"
+  else if rule.opens.isEmpty then "-- Code: the rule reads no bytes of code."
+  else s!"-- Code: the rule reads the bytes itself, with: {list rule.opens}\n" ++
+    "-- Its model has no parts, so nothing but this rule says what the bytes mean."
+
 /-- Print a rule, and a definition or a type that rules on its model can name, if somebody asks for one. With a block
     of names, print the rule with the definitions of its author, see EthotypeNames.lean. -/
-private def inspect (ours : Environment) (stack : Model.Stack) (path : String) (names : Option String)
-    (requested : Option Name) : IO Unit := do
-  let read ← readRule stack.env path
+private def inspect (ours : Environment) (lean : Option Kernel.Environment) (stack : Model.Stack) (path : String)
+    (names : Option String) (requested : Option Name) : IO Unit := do
+  let read ← readRule lean stack.env path
   let model := stack.own.foldl (·.insert ·.name) ({} : NameSet)
   let names ← names.mapM (Names.read path)
   -- What the rule brings is shown with it, so the printer knows that too.
@@ -441,6 +451,7 @@ private def inspect (ours : Environment) (stack : Model.Stack) (path : String) (
         | none => "A type that the rule brings"
       text := text ++ s!"\n\n-- {title}, with {params} parameters\n"
     text := text ++ piece.text
+  if requested.isNone then text := text ++ "\n\n" ++ aboutCode lean.isSome read
   unless text.utf8ByteSize ≤ 262144 && text.toList.all (fun c =>
       c == '\n' || (32 ≤ c.toNat && c.toNat < 127) || (160 < c.toNat && !invisible c)) do
     throw <| IO.userError "unsafe or oversized display"
@@ -463,17 +474,19 @@ def main (args : List String) : IO Unit := do
   -- The kernel gets the base and the layers, and nothing of what this program has imported beside them.
   let base ← Model.Stack.base (← Model.shareBase env)
   let model ← source.model.toList.foldlM (Model.Stack.add ours) base
+  -- A rule on a model with parts is in the sealed box, see `readRule`.
+  let lean := source.model.map fun _ => base.env
   let file := fun (dir name : String) => (System.FilePath.mk dir / name).toString
   match args with
-  | ["check", dir] => check ours model source.libraries (file dir)
-  | ["validate", dir] => validate ours model source.libraries (file dir)
+  | ["check", dir] => check ours lean model source.libraries (file dir)
+  | ["validate", dir] => validate ours lean model source.libraries (file dir)
   | ["layers"] => survey ours model source.libraries
   | "inspect" :: path :: rest =>
     let (names, name) := match rest with
       | "--names" :: names :: name => (some names, name)
       | name => (none, name)
     unless source.libraries.isEmpty && name.length ≤ 1 do throw <| IO.userError "A rule is shown without a library"
-    inspect env model path names (name.head?.map (·.toName))
+    inspect env lean model path names (name.head?.map (·.toName))
   | _ => throw <| IO.userError "expected check, validate, inspect or layers"
 
 end Ethotype.Checker

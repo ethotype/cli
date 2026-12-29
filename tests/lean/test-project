@@ -89,7 +89,7 @@ def Counted (code : ByteArray) : Prop :=
     "rules/Fits.lean": """
 import Words
 structure InPlace (code : ByteArray) (n : Nat) : Prop where
-  small : code.size ≤ n
+  small : (Words.all code).size ≤ n
   starts : (Words.all code).start = 0
 def Fits (code : ByteArray) : Prop := InPlace code 10
 """,
@@ -513,14 +513,14 @@ def packages(work, home):
                                  "lakefile.toml": 'name = "kit"\nsrcDir = "deep"\n[[lean_lib]]\nname = "Kit"\n'}, home)
     project = Project(work / "packages", {
         "ethotype.toml": 'model = ["Low"]\n[properties]\nshort = "Short.lean"\n[contracts.token]\ncode = "token.hex"\nproofs = ["Token.lean"]\n',
-        "token.hex": "00", "Low.lean": "def Low.limit : Nat := 7\n",
-        "Short.lean": "import Low\ndef Short (code : ByteArray) : Prop := code.size < Low.limit\n",
+        "token.hex": "00", "Low.lean": "def Low.limit : Nat := 7\ndef Low.size (code : ByteArray) : Nat := code.size\n",
+        "Short.lean": "import Low\ndef Short (code : ByteArray) : Prop := Low.size code < Low.limit\n",
         "Token.lean": "import Short\nimport Ethotype.Token\ntheorem Token.short : Short Token.code := by unfold Short; decide +kernel\n"}, home)
     project.run("build")
     old = project.note()
     # With a lakefile, nothing counts that Ethotype has compiled itself. The model is another one in the folder of Lake.
     (project.folder / "Low.lean").unlink()
-    project.write({"src/Low.lean": "def Low.limit : Nat := 5\n", "lean-toolchain": pin,
+    project.write({"src/Low.lean": "def Low.limit : Nat := 5\ndef Low.size (code : ByteArray) : Nat := code.size\n", "lean-toolchain": pin,
                    "Token.lean": "import Short\nimport Kit\nimport Ethotype.Token\n"
                                  "theorem Token.short : Short Token.code := Kit.few _ (by decide +kernel)\n",
                    "lakefile.toml": 'name = "author"\n[[require]]\nname = "kit"\npath = "../kit"\n[[lean_lib]]\nname = "Author"\n'
@@ -646,25 +646,30 @@ def meaning(work, home):
         files = {"ethotype.toml": model + '[properties]\nrule = "Rule.lean"\n', "Rule.lean": rule, "Extra.lean": "def Extra.limit := 9\n"}
         Project(work / name, dict(files, **{"Words.lean": words} if words else {}), home).refused(*reasons)
 
-    limit = "def Words.limit : Nat := 512\n"
-    refuse("notation", limit + 'notation "LIMIT" => Words.limit\n', "import Words\ndef Rule (code : ByteArray) : Prop := code.size < LIMIT\n",
-           "The model has every definition that this rule needs", "LT.lt code.size Words.limit", "On the published model Lean says")
-    refuse("lacking", limit, "import Words\nimport Extra\ndef Rule (code : ByteArray) : Prop := code.size < Words.limit + Extra.limit\n",
+    limit = "def Words.limit : Nat := 512\ndef Words.size (code : ByteArray) : Nat := code.size\n"
+    refuse("notation", limit + 'notation "LIMIT" => Words.limit\n', "import Words\ndef Rule (code : ByteArray) : Prop := Words.size code < LIMIT\n",
+           "The model has every definition that this rule needs", "LT.lt (Words.size code) Words.limit", "On the published model Lean says")
+    refuse("lacking", limit, "import Words\nimport Extra\ndef Rule (code : ByteArray) : Prop := Words.size code < Words.limit + Extra.limit\n",
            "The model in ethotype.toml lacks what this rule uses", "Extra.limit from Extra", "Add these modules to the list")
     # The text of a model has no priorities. So another instance wins there.
     swapped = ("class Words.Size where\n  most : Nat\ninstance (priority := low) Words.small : Words.Size := ⟨1⟩\n"
                "instance (priority := high) Words.large : Words.Size := ⟨512⟩\n"
-               "instance (priority := 10) Words.last : Words.Size := ⟨3⟩\n")
-    refuse("instances", swapped, "import Words\ndef Rule (code : ByteArray) : Prop := code.size < Words.Size.most\n",
+               "instance (priority := 10) Words.last : Words.Size := ⟨3⟩\ndef Words.size (code : ByteArray) : Nat := code.size\n")
+    refuse("instances", swapped, "import Words\ndef Rule (code : ByteArray) : Prop := Words.size code < Words.Size.most\n",
            "Rule means one thing with the modules of your project and another one on the text of the model", "Words.large")
     # The same in a type that the rule brings. Three instances that say the same are no other meaning.
-    typed = ("import Words\nstructure Rule.Small (code : ByteArray) : Prop where\n  small : code.size < Words.Size.most\n"
+    typed = ("import Words\nstructure Rule.Small (code : ByteArray) : Prop where\n  small : Words.size code < Words.Size.most\n"
              "def Rule (code : ByteArray) : Prop := Rule.Small code\n")
     refuse("typed", swapped, typed, "Rule means one thing with the modules of your project and another one on the text of the model")
     alike = swapped.replace("⟨1⟩", "⟨512⟩").replace("⟨3⟩", "⟨512⟩")
     Project(work / "alike", {"ethotype.toml": 'model = ["Words"]\n[properties]\nrule = "Rule.lean"\n', "Rule.lean": typed,
                              "Words.lean": alike}, home).run("build")
-    refuse("no-model", limit, "import Words\ndef Rule (code : ByteArray) : Prop := code.size < Words.limit\n",
+    # Only the model reads code. A rule that uses its model and takes the bytes apart itself is no rule on it.
+    for name, reads, found in (("beside", "code.size < Words.limit", "ByteArray.size"),
+                               ("equal", "code == code ∧ Words.size code < Words.limit", "ByteArray.instBEq")):
+        refuse(name, limit, f"import Words\ndef Rule (code : ByteArray) : Prop := {reads}\n", "Rejected Rule.lean",
+               f"The rule uses {found} of Lean itself for the bytes of code", "Move what reads the bytes into a definition of the model")
+    refuse("no-model", limit, "import Words\ndef Rule (code : ByteArray) : Prop := Words.size code < Words.limit\n",
            "Rule.lean imports Words", 'model = ["Words"]', model="")
     refuse("absent", "", "import Mathlib.Order\ndef Rule (code : ByteArray) : Prop := code.size < 5\n",
            "Rule.lean imports Mathlib.Order, which is neither a file of this project nor a part of Lean", "lakefile.toml",
@@ -673,7 +678,7 @@ def meaning(work, home):
     Project(work / "premise", {
         "ethotype.toml": 'model = ["Words"]\n[properties]\nrule = "Rule.lean"\nplain = "Plain.lean"\n'
                          '[contracts.token]\ncode = "token.hex"\nproofs = ["Token.lean"]\n',
-        "Words.lean": limit, "token.hex": "00", "Rule.lean": "import Words\ndef Rule (code : ByteArray) : Prop := code.size < Words.limit\n",
+        "Words.lean": limit, "token.hex": "00", "Rule.lean": "import Words\ndef Rule (code : ByteArray) : Prop := Words.size code < Words.limit\n",
         "Plain.lean": "def Plain (code : ByteArray) : Prop := code.size < 5\n",
         "Token.lean": "import Rule\nimport Plain\nimport Ethotype.Token\n"
                       "theorem Token.rule (h : Plain Token.code) : Rule Token.code := Nat.lt_trans h (by decide)\n"}, home).refused(
@@ -691,9 +696,9 @@ def listed(work, home):
         "ethotype.toml": head + two + three, "one.hex": "00", "two.hex": "0000", "three.hex": "000000",
         "Three.lean": "import Small\nimport Ethotype.Three\n" + small.replace("Two", "Three"),
         # A model can be about a contract too, and the first build writes the file of that contract.
-        "Words.lean": "import Ethotype.One\nnoncomputable def Words.limit : Nat := One.code.size + 4\n",
-        "Short.lean": "import Words\ndef Short (code : ByteArray) : Prop := code.size < Words.limit\n",
-        "Small.lean": "import Words\ndef Small (code : ByteArray) : Prop := code.size < Words.limit + 4\n",
+        "Words.lean": "import Ethotype.One\nnoncomputable def Words.limit : Nat := One.code.size + 4\ndef Words.size (code : ByteArray) : Nat := code.size\n",
+        "Short.lean": "import Words\ndef Short (code : ByteArray) : Prop := Words.size code < Words.limit\n",
+        "Small.lean": "import Words\ndef Small (code : ByteArray) : Prop := Words.size code < Words.limit + 4\n",
         "Facts.lean": "theorem Nat.few (n : Nat) (h : n < 3) : n < 9 := Nat.lt_trans h (by decide)\n",
         "One.lean": "import Short\nimport Small\nimport Facts\nimport Ethotype.One\nimport Ethotype.Two\n"
                     "theorem One.small : Small One.code := Nat.few _ (by decide +kernel)\n"
@@ -755,16 +760,16 @@ def replaced(work, home):
     toml = ('model = {}\nlibrary = {}\n[properties]\nshort = "Short.lean"\n[contracts.token]\ncode = "token.hex"\n'
             'proofs = ["Token.lean"]\n')
     fact = "import Model\ntheorem Fact.size (n : Nat) (h : n < {0}) : n < Model.limit := h\n"
-    files = {"token.hex": "00", "Short.lean": "import Model\ndef Short (code : ByteArray) : Prop := code.size < Model.limit\n",
+    files = {"token.hex": "00", "Short.lean": "import Model\ndef Short (code : ByteArray) : Prop := Model.size code < Model.limit\n",
              "Token.lean": "import Short\nimport Library\nimport Ethotype.Token\n"
                            "theorem Token.short : Short Token.code := Fact.size _ (by decide +kernel)\n",
              "Use.lean": "import Model\nexample : Model.limit = 7 := rfl\n"}
     own = toml.format('["Model"]', '["Library"]')
-    first = Project(work / "first", dict(files, **{"ethotype.toml": own, "Model.lean": "def Model.limit : Nat := 7\n",
+    first = Project(work / "first", dict(files, **{"ethotype.toml": own, "Model.lean": "def Model.limit : Nat := 7\ndef Model.size (code : ByteArray) : Nat := code.size\n",
                                                    "Library.lean": fact.format(7)}), home)
     first.run("build")
     note = first.note()
-    second = Project(work / "second", dict(files, **{"ethotype.toml": own, "Model.lean": "def Model.limit : Nat := 5\n",
+    second = Project(work / "second", dict(files, **{"ethotype.toml": own, "Model.lean": "def Model.limit : Nat := 5\ndef Model.size (code : ByteArray) : Nat := code.size\n",
                                                      "Library.lean": fact.format(5)}), home)
     second.run("build")
     assert second.note()["properties"] != note["properties"]
@@ -810,7 +815,7 @@ def sides(work, home):
 
 def limits(work, home):
     """A build says which limit a project is above, by how much and for which contract."""
-    words = "def Words.limit : Nat := 9\ndef Words.walk : Nat → Nat → Nat\n  | 0, sum => sum\n  | n + 1, sum => walk n (sum + n % 7)\n"
+    words = "def Words.limit : Nat := 9\ndef Words.size (code : ByteArray) : Nat := code.size\ndef Words.walk : Nat → Nat → Nat\n  | 0, sum => sum\n  | n + 1, sum => walk n (sum + n % 7)\n"
     slow = "theorem {} : Words.walk {} 0 = Words.walk {} 0 + 0 := by decide +kernel\n"
     # What the theorem uses, and a text that no author would write out. The Lean that Ethotype installs has no import Lean.
     head = ("import Rule\nimport Lemmas\nimport Ethotype.Token\n"
@@ -820,7 +825,7 @@ def limits(work, home):
         "ethotype.toml": 'model = ["Words"]\nlibrary = ["Lemmas"]\n[properties]\nrule = "Rule.lean"\n'
                          '[contracts.token]\ncode = "token.hex"\nproofs = ["Token.lean"]\n',
         "token.hex": "60f400", "Words.lean": words, "Lemmas.lean": "import Words\ntheorem Words.low : 1 < Words.limit := by decide\n",
-        "Rule.lean": "import Words\ndef Rule (code : ByteArray) : Prop := code.size < Words.limit\n",
+        "Rule.lean": "import Words\ndef Rule (code : ByteArray) : Prop := Words.size code < Words.limit\n",
         "Token.lean": head + slow.format("Token.slow", 150000, 150000)
                       + theorem.format("Words.walk 150000 0 = Words.walk 150000 0 + 0", "Token.slow"),
     }

@@ -282,7 +282,7 @@ def shared(folder):
     """One file proves three rules whose types have one shape, which Lean takes for different types."""
     reads = "structure {0}.Reads (low high : Nat) : Prop where\n  ordered : low ≤ high\ndef {0} (code : ByteArray) : Prop := {1}\n"
     texts = {"First": reads.format("First", "First.Reads 1 code.size"), "Second": reads.format("Second", "Second.Reads code.size 9"),
-             "Third": "import Plain\n" + reads.format("Third", "Third.Reads 2 code.size ∧ Plain.Close code"),
+             "Third": "import Plain\n" + reads.format("Third", "Third.Reads 2 (Plain.size code) ∧ Plain.Close code"),
              "Plain": typed.SOURCES["Plain"]}
     texts["Token"] = "".join(f"import {name}\n" for name in ("First", "Second", "Third", "Ethotype.Token")) + (
         "theorem Token.first : First Token.code := ⟨by decide⟩\ntheorem Token.second : Second Token.code := ⟨by decide⟩\n"

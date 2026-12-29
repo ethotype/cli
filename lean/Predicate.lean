@@ -159,6 +159,69 @@ def fix (model : Kernel.Environment) (inputs : Inputs) (statement : Expr) : IO U
 
 /- Rules -/
 
+/- The sealed box
+
+   On a model with parts, only names of the model read code. A rule there compares code and hands it to names of its
+   model. It uses none of the names that Lean itself has for bytes, so it cannot take the code apart beside the model.
+   Then everything about how code is read and run is in the model, where a publisher names it and says what it leaves
+   out. This says nothing about the names of the model: one of them can hand out single bytes, and `hands` lists
+   them for whoever shows the rule. -/
+
+/-- Whether a name of Init or Std has `ByteArray` anywhere in its type. Such a name can take bytes apart, or make code
+    out of other data. `ByteArray` itself is only the type. `Eq` has no `ByteArray` in its type, so to compare stays
+    free, and an instance for `ByteArray` has it, so `==` and `if code = x` do not. -/
+def handlesBytes (lean : Kernel.Environment) (name : Name) : Bool :=
+  name != ``ByteArray && (lean.find? name).any fun info => (info.type.find? (·.isConstOf ``ByteArray)).isSome
+
+/-- The names that a row of a table uses. A field out of a structure is a use of its constructor: `String` is a
+    structure over a `ByteArray`, and a field of it gives the bytes without any name. -/
+def usedBy (env : Kernel.Environment) : Expr → List Name
+  | .const name _ => [name]
+  | .proj name _ _ => match env.find? name with
+    | some (.inductInfo type) => type.ctors
+    | _ => []
+  | _ => []
+
+/-- The names of Lean itself for bytes that the rows of a rule use, each once and in the order of the table. `lean`
+    is Init and Std alone. The types that a rule brings are rows too, so their types and those of their constructors
+    are read like its term. -/
+def opens (lean : Kernel.Environment) (rows : Array Expr) : List Name := Id.run do
+  let mut (seen, found) := (({} : NameSet), #[])
+  for row in rows do
+    for name in usedBy lean row do
+      unless seen.contains name do
+        seen := seen.insert name
+        if handlesBytes lean name then found := found.push name
+  return found.toList
+
+/-- The name of field `i` of a structure, as the name of that argument of its constructor says. -/
+def fieldName? (env : Kernel.Environment) (type : Name) (i : Nat) : Option Name := do
+  let .inductInfo info ← env.find? type | none
+  let rec argument : Expr → Nat → Option Name
+    | .forallE name _ _ _, 0 => some (type ++ name)
+    | .forallE _ _ body _, k + 1 => argument body k
+    | _, _ => none
+  argument (← env.find? (← info.ctors.head?)).type (info.numParams + i)
+
+/-- The names of the model through which the rows of a rule handle code: those that it uses, that Init and Std do
+    not declare and that have `ByteArray` in their type. A field counts by its own name, and by the constructor of
+    its structure if the model has no name for the field. Whoever shows a rule shows these, because no reader can
+    tell from a type what such a name does with the bytes. -/
+def hands (lean model : Kernel.Environment) (rows : Array Expr) : List Name := Id.run do
+  let mut (seen, found) := (({} : NameSet), #[])
+  for row in rows do
+    let used := match row with
+      | .proj type i _ => match (fieldName? model type i).filter (model.find? · |>.isSome) with
+        | some field => [field]
+        | none => usedBy model row
+      | row => usedBy model row
+    for name in used do
+      unless seen.contains name do
+        seen := seen.insert name
+        let bytes := (model.find? name).any fun info => (info.type.find? (·.isConstOf ``ByteArray)).isSome
+        if name != ``ByteArray && (lean.find? name).isNone && bytes then found := found.push name
+  return found.toList
+
 /-- A rule as the kernel has read it. -/
 structure Rule where
   term : Expr
@@ -167,6 +230,10 @@ structure Rule where
   env : Kernel.Environment
   /-- For each row `t`, what the kernel added: types, constructors and recursors. -/
   brought : Array (Brought × Array ConstantInfo) := #[]
+  /-- The names of Lean itself for bytes that the rule uses, see `opens`. Only a rule on the model without parts has any. -/
+  opens : List Name := []
+  /-- The names of its model through which the rule handles code, see `hands`. -/
+  hands : List Name := []
 
 /-- The names of the types that a rule brings. Their constructors and recursors are under these names. -/
 def Rule.types (rule : Rule) : List Name := rule.brought.toList.flatMap fun (types, _) => types.types.map (·.name)
@@ -217,8 +284,11 @@ def table (brought : Array Brought) (body : Expr) : Except String (Array String)
   return whole.rows
 
 /-- Read a rule on its model. The kernel checks the types that it brings and then its term. The term may use what
-    the model and its base declare and those types, and nothing else. -/
-def readRule (model : Kernel.Environment) (path : String) : IO Rule := do
+    the model and its base declare and those types, and nothing else.
+
+    `lean` is Init and Std alone if the model has parts. Then the rule is in the sealed box: it uses none of their
+    names for bytes. A rule on the model without parts has nothing but the code, and reads its bytes itself. -/
+def readRule (lean : Option Kernel.Environment) (model : Kernel.Environment) (path : String) : IO Rule := do
   let (header, rows) ← readTable path
   let inputs ← Inputs.read header
   let some (terms, brought) := decode rows | throw <| IO.userError "invalid rule table"
@@ -241,7 +311,13 @@ def readRule (model : Kernel.Environment) (path : String) : IO Rule := do
   match table (brought.map (·.1)) body with
   | .ok only => unless only.toList == rows do throw <| IO.userError "This is not the one table of this rule"
   | .error reason => throw <| IO.userError s!"A rule cannot have this table: {reason}"
-  return { term := body, inputs, env, brought }
+  let base := lean.getD model
+  let opens := opens base terms
+  if lean.isSome then
+    if let some name := opens.head? then
+      throw <| IO.userError <| s!"The rule uses {name}, a name of Lean itself for the bytes of code. Its model has " ++
+        "parts, so only names of the model read code. The rule can compare code and hand it to a name of its model"
+  return { term := body, inputs, env, brought, opens, hands := hands base model terms }
 
 /-- Whether two environments have the same declaration under a name that the kernel derived from a type. -/
 private def derivedAlike (a b : ConstantInfo) : Bool :=

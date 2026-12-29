@@ -54,6 +54,9 @@ from formats import rule_table, save_copy
 example = Path(sys.argv[2])
 save_copy(Path("exit"), "exit", (example / "RightToExit.expr").read_bytes(), [(example / "Exit.zlib").read_bytes()])
 save_copy(Path("bytes"), "bytes", rule_table(("l", ("c", "ByteArray"), ("c", "True"))))
+# A rule on the model of the exit that reads the size of the code itself. Only the model reads code there.
+sized = "a", ("c", "Eq", 1), ("c", "Nat"), ("a", ("c", "ByteArray.size"), ("b", 0)), ("n", 3)
+save_copy(Path("beside"), "beside", rule_table(("l", ("c", "ByteArray"), sized)), [(example / "Exit.zlib").read_bytes()])
 PY
 show() (cd "$1" && "$ethotype" show "$1" --print "$2")
 show exit Exit.ExitWithin > shown
@@ -65,6 +68,12 @@ refuse() {
     ! grep -q '^def' shown
 }
 refuse bytes Exit.ExitWithin 'neither a definition nor a type'
+# Whoever reads such a rule learns which name it was, with and without a name to print.
+if (cd beside && "$ethotype" show beside) > shown 2> diagnostic; then exit 1; fi
+grep -q 'The rule uses ByteArray.size, a name of Lean itself for the bytes of code' diagnostic
+refuse beside Exit.ExitWithin 'The rule uses ByteArray.size, a name of Lean itself for the bytes of code'
+(cd bytes && "$ethotype" show bytes) | grep -qF -- '-- Code: the rule reads no bytes of code.'
+(cd exit && "$ethotype" show exit) | grep -qF -- '-- Code: the rule reads no bytes of code itself. Its model reads them, through: Exit.Policy'
 refuse exit "$(printf 'Exit.Policy\n#eval IO.println 1')" 'Expected the name of a definition'
 printf 'ethotype-rule-v1\nc True\n' > bad.expr
 if "$ethotype" lean-check inspect bad.expr ByteArray.size > shown; then exit 1; fi
@@ -89,6 +98,8 @@ structure Size where
 instance : LT Size := ⟨fun a b => b.bytes < a.bytes⟩
 instance (a b : Size) : Decidable (a < b) := Nat.decLt b.bytes a.bytes
 def holds (p : Prop) (d : Decidable p) : Prop := d.decide = true
+-- A rule that uses this model leaves the bytes of code to it.
+def size (code : ByteArray) : Nat := code.size
 end Own
 LEAN
 cat > Plain.lean <<'LEAN'
@@ -98,13 +109,13 @@ def Plain (code : ByteArray) : Prop :=
 LEAN
 cat > Odd.lean <<'LEAN'
 import Own
-def Odd (code : ByteArray) : Prop := Own.Size.mk code.size < Own.Size.mk 4
+def Odd (code : ByteArray) : Prop := Own.Size.mk (Own.size code) < Own.Size.mk 4
 LEAN
 # A proof of decidability that the notation prints can show the other < to the reader.
 cat > Printed.lean <<'LEAN'
 import Own
 def Printed (code : ByteArray) : Prop :=
-  Own.holds (4 < code.size) (decidable_of_iff (Own.Size.mk code.size < Own.Size.mk 4) Iff.rfl)
+  Own.holds (4 < Own.size code) (decidable_of_iff (Own.Size.mk (Own.size code) < Own.Size.mk 4) Iff.rfl)
 LEAN
 "$ethotype" build 2> diagnostic
 "$ethotype" show plain > plain 2> diagnostic

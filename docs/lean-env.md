@@ -13,7 +13,7 @@ property=bafyreiazgdm32wodvtsgfo3cdne3nzw766paeqzrgqxgvkajjdy2gbbemq
 ethotype show "$property" --print Exit.NoOutsiderWrites
 ```
 
-`show` checks the predicate before displaying it. The name selects a definition or a type from the model of that predicate, or from the modules `Init` and `Std` of Lean on which every model rests. You can also inspect a helper such as `Exit.run` or `ByteArray.size`. A successful lookup means that a rule on this model can use the name. The predicate may use only some of the available definitions.
+`show` checks the predicate before displaying it. Without `--print`, the last lines say what the rule does with code: through which definitions of its model it handles the contract, or with which names of Lean it reads the bytes itself if its model has no parts. The name selects a definition or a type from the model of that predicate, or from the modules `Init` and `Std` of Lean on which every model rests. You can also inspect a helper such as `Exit.run` or `ByteArray.size`. A successful lookup means that a rule on this model can use the name. The predicate may use only some of the available definitions.
 
 ## Reproduce the property ID from source
 

@@ -124,8 +124,20 @@ def build():
     own = Text().define("Own.limit", NAT, ("n", 3)).data()
     model = model_block(text_blocks(own))
     v.listed(model, text_blocks(own))
-    limit = rule_table(fun(BYTES, body=eq(size(CODE), c("Own.limit"))))
+    limit = rule_table(fun(BYTES, body=eq(c("Own.limit"), ("n", 3))))
     v.ask("a model", ["PASS"], v.rule(limit, model), good)
+
+    # On a model with parts only names of the model read code. A rule there compares code and hands it to them.
+    reads = rule_table(fun(BYTES, body=eq(size(CODE), c("Own.limit"))))
+    v.refuse("a rule on a model that reads code with a name of Lean", "On a model with parts only the model reads code",
+             "a name of Lean itself for the bytes of code", v.rule(reads, model), good)
+    measures = Text().define("Own.limit", NAT, ("n", 3))
+    measures = measures.define("Own.size", fun(BYTES, body=NAT, bind="p"), fun(BYTES, body=size(CODE))).data()
+    measuring = model_block(text_blocks(measures))
+    v.listed(measuring, text_blocks(measures))
+    hands = rule_table(fun(BYTES, body=eq(("a", c("Own.size"), CODE), c("Own.limit"))))
+    v.ask("a rule that hands code to its model", ["PASS"], v.rule(hands, measuring), good)
+    # Without parts a model reads nothing, so the rule reads the bytes itself. That is the first rule here.
 
     # A rule with two values, and a proof for each of the claims IFF and IF.
     names = ["wallet:reserve", "wallet:limit"]

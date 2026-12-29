@@ -4,4 +4,4 @@ name = "definition"
 [[require]]
 name = "ethotype"
 git = "https://github.com/ethotype/protocol.git"
-rev = "b089938fbecb7775512e0647a0b9ffb06fca6792"
+rev = "2228e86f3f8c423db531f1b4a536b9b54c967f8b"

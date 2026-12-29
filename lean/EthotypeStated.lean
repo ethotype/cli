@@ -162,14 +162,24 @@ def rule (source : Model.Source) (module name : Name) (header path named : Strin
     | .ok (next, _) => kernel := next
     | .error reason => throw <| IO.userError s!"The checker would refuse a type of this rule: {reason}"
   let rows ← IO.ofExcept <| (table shapes.brought body).mapError IO.userError
-  IO.FS.writeFile path ("\n".intercalate (header :: rows.toList) ++ "\n")
-  if let some rows ← names env base shapes info.value then
-    IO.FS.writeFile named ("\n".intercalate ("ethotype-names-v1" :: rows.toList) ++ "\n")
   -- A rule that needs nothing from the author's model is a rule on the empty one.
   let terms := body :: shapes.brought.toList.flatMap fun row =>
     row.types.flatMap fun type => type.type :: type.ctors.map (·.type)
   let foreign := fun (e : Expr) => (reference? e).any fun n => (shapeType? n).isNone && !plain.contains n
-  if terms.any fun e => (e.find? foreign).isSome then IO.println "MODEL"
+  let modelled := terms.any fun e => (e.find? foreign).isSome
+  -- On a model with parts a rule is in the sealed box, and the checker refuses any other, see `readRule`.
+  if modelled then
+    let some (nodes, _) := decode rows.toList | throw <| IO.userError "The checker would not read the table of this rule"
+    let found := opens plain.toKernelEnv nodes
+    unless found.isEmpty do
+      let these := " and ".intercalate (found.map toString)
+      throw <| IO.userError <| s!"The rule uses {these} of Lean itself for the bytes of code. It also uses its model, " ++
+        "and then only names of the model read code. The rule can compare code with = and hand it to a name of its " ++
+        "model. Move what reads the bytes into a definition of the model"
+  IO.FS.writeFile path ("\n".intercalate (header :: rows.toList) ++ "\n")
+  if let some rows ← names env base shapes info.value then
+    IO.FS.writeFile named ("\n".intercalate ("ethotype-names-v1" :: rows.toList) ++ "\n")
+  if modelled then IO.println "MODEL"
 
 /-- The same term with one name for all bound variables. A table has no names for them. -/
 private def nameless : Expr → Expr
@@ -526,6 +536,7 @@ def count (source : Model.Source) (rule hex digest proof : String) (rest : List 
   let base ← Export.base
   let below ← source.stack base.toKernelEnv base.toKernelEnv (fun _ _ => id) (Export.project [·])
   let model := (below.levels[if source.model.isSome then 1 else 0]?).getD below.top
+  let lean := source.model.map fun _ => base.toKernelEnv
   let steps := fun (env : Kernel.Environment) (decl : Declaration) => alone fun _ => do
     match env.addDeclCore (2 ^ 40) Limits.depth.toUSize decl none with
     | .ok next => return (next, Model.spent next)
@@ -534,11 +545,11 @@ def count (source : Model.Source) (rule hex digest proof : String) (rest : List 
     { name, levelParams := [], type, value, hints := .abbrev, safety := .safe }
   let code ← readContract hex
   let contract := contractTerm code
-  let read ← readRule model rule
+  let read ← readRule lean model rule
   let table ← readProof proof read.inputs code digest contract
   let named := rest.takeWhile (· != "/")
   let premises ← (named.zip table.premises).mapM fun (path, contracts) => do
-    return { rule := (← readRule model path).term, contracts : Premise }
+    return { rule := (← readRule lean model path).term, contracts : Premise }
   let types ← meet model read
   let (_, ruled) ← steps types (define `_ethotype.rule read.inputs.rule read.term)
   let goal := withTest (← statement table.claim read.term contract read.inputs premises) table.evaluator

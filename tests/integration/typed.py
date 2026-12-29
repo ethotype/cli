@@ -51,6 +51,8 @@ def Sized (code : ByteArray) (n : Nat) : Prop := code.size = n
 structure Near (low high : Nat) : Prop where
   ordered : low ≤ high
 def Close (code : ByteArray) : Prop := Near code.size 9
+-- Only the model reads code. A rule that uses it and needs the size of the contract asks it here.
+def size (code : ByteArray) : Nat := code.size
 end Plain
 """,
     # A rule with a structure of its own, and with a definition that only its file has.
@@ -131,7 +133,7 @@ def Path.length : Path → Nat
   | .step _ rest => rest.length + 1
 end Walk
 open Walk in
-def Walk (code : ByteArray) : Prop := ∀ p : Path, p.length ≤ p.length + code.size
+def Walk (code : ByteArray) : Prop := ∀ p : Path, p.length ≤ p.length + Plain.size code
 """,
     # Two types that refer to each other, and one that is inside another type.
     "Mutual": """import Plain
@@ -145,7 +147,7 @@ inductive Odd : Nat → Prop where
 end
 end Mutual
 open Mutual in
-def Mutual (code : ByteArray) : Prop := Even code.size ∨ Odd code.size
+def Mutual (code : ByteArray) : Prop := Even (Plain.size code) ∨ Odd (Plain.size code)
 """,
     "Nested": """import Plain
 namespace Nested
@@ -234,7 +236,7 @@ structure Reads (low high : Nat) : Prop where
   ordered : low ≤ high
 end Reach
 open Reach in
-def Reach (code : ByteArray) : Prop := Reads code.size 9 ∧ Plain.Close code
+def Reach (code : ByteArray) : Prop := Reads (Plain.size code) 9 ∧ Plain.Close code
 """,
     # A type with a field of each of two types with one shape, one of them inside a definition too.
     "Moves": f"""import Plain

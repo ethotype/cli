@@ -9,6 +9,9 @@ cargo test ask the program the same. So if the program and the definition ever d
 proofs of the quickstart are here too, because they are about a model of some size. Then the limits of
 lean/EthotypeLimits.lean that are part of the format: the definition has to take a block that is exactly as large as a
 limit and to refuse the next larger one. The first run gets the definition from GitHub and builds it.
+
+The sealed box is asked the other way round: the definition has rules with what they do with code in tests/seals.json,
+and the program shows each of them.
 """
 from base64 import b64decode
 import json
@@ -21,6 +24,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
+from checker import Desk  # noqa: E402
 from formats import (DAG, Link, cid, dag_cbor, document_block, library_block, model_block, names_block,  # noqa: E402
                      proof_head, property_block, rule_table, shapes, undag, unpack)
 
@@ -99,6 +103,32 @@ def quickstart(blocks):
         node = {"rule": cid(rule, DAG), "proof": cid(proof), "contracts": [0], "premises": []}
         checks[name] = {"contracts": [code], "values": [[]], "proofs": [node], "answers": [answer]}
     return checks
+
+
+def seals(source, desk):
+    """What the program shows of the rules in the definition's test of the sealed box. `opens` are the names of Lean
+    for bytes that a rule uses, and `hands` the names of its model through which it handles code. On a model with
+    parts a rule that opens anything is no rule, and the program says which name it found first."""
+    data = json.loads((source / "tests/seals.json").read_text())
+    blocks = {key: b64decode(text) for key, text in data["blocks"].items()}
+    cases = []
+    for entry in data["rules"]:
+        root = undag(blocks[entry["rule"]])
+        model = b"".join(unpack(blocks[part]) for part in undag(blocks[root["model"]])["parts"])
+        if entry["opens"] is None:
+            wanted = "uncaught exception"
+        elif model and entry["opens"]:
+            wanted = f"The rule uses {entry['opens'][0]}, a name of Lean itself for the bytes of code"
+        elif model:
+            through = f" itself. Its model reads them, through: {', '.join(entry['hands'])}\n"
+            wanted = "-- Code: the rule reads no bytes of code" + (through if entry["hands"] else ", and hands code to no name")
+        else:
+            assert not entry["hands"], entry
+            wanted = "-- Code: the rule reads " + (f"the bytes itself, with: {', '.join(entry['opens'])}\n-- Its model has no"
+                                                   if entry["opens"] else "no bytes of code.\n")
+        cases.append((entry["what"], wanted, lambda table=blocks[root["predicate"]], model=model: desk.inspect(table, model=model or None)))
+    assert len(cases) > 15 and sum("a name of Lean itself" in wanted for _, wanted, _ in cases) == 1, cases
+    return desk.expect(cases)
 
 
 def text(head, rows):
@@ -206,6 +236,7 @@ def limits():
 
 def main():
     definition = Definition(Path(sys.argv[1]).resolve() if sys.argv[1:] else ROOT / "tests/format")
+    source = definition.folder if sys.argv[1:] else definition.folder / ".lake/packages/ethotype"
     golden = json.loads((DATA / "golden.json").read_text())
     blocks = {key: b64decode(text) for key, text in golden["blocks"].items()}
     checks = golden["checks"] | quickstart(blocks)
@@ -222,11 +253,13 @@ def main():
             if text:
                 (Path(folder) / f"{key}.unpacked").write_bytes(text)
         asked = definition.compare("Question", *questions(checks), "check", folder)
+    with tempfile.TemporaryDirectory(prefix="ethotype-definition-") as folder:
+        sealed = seals(source, Desk(Path(folder).resolve()))
     listed = definition.compare("List", *lists(golden["lists"], blocks))
     written = definition.compare("Document", *documents())
     edges = definition.compare("Limit", *limits())
-    print(f"The definition in Lean agrees: {asked} questions, {listed} lists, {written} documents and {edges} blocks "
-          "at a limit")
+    print(f"The definition in Lean agrees: {asked} questions, {listed} lists, {written} documents, {edges} blocks "
+          f"at a limit and {sealed} rules in the sealed box")
 
 
 if __name__ == "__main__":

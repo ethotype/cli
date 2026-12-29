@@ -197,18 +197,29 @@ pub fn inspect(rule: &Rule, name: Option<&str>) -> Result<String> {
     }
     let (mut log, limit) = (Log::quiet(), Limit::seconds(limits::WAIT));
     let result = check::ask(check::Question::Inspect { rule, names: None, name }, &mut log, limit);
+    let said = log.text();
     match (result, name) {
         (Ok(text), _) => Ok(text.trim().to_string()),
         (Err(err), Some(name)) if err.kind == Kind::Timeout => {
             Err(invalid!("Lean timed out after {}s while inspecting {name}", limit.seconds))
         }
         (Err(err), _) if err.kind != Kind::Invalid => Err(err),
+        // A rule that reads the bytes of code beside its model is no rule. Its author has to know which name it was.
+        (Err(_), _) if unsealed(&said).is_some() => Err(invalid!("{}", unsealed(&said).unwrap_or_default())),
         (Err(_), None) => Err(invalid!("Lean rejected this predicate")),
-        (Err(_), Some(name)) if log.text().contains("expected a definition or a type of the model") => Err(invalid!(
+        (Err(_), Some(name)) if said.contains("expected a definition or a type of the model") => Err(invalid!(
             "{name} is neither a definition nor a type of this property's model or of Lean's Init and Std"
         )),
         (Err(_), Some(_)) => Err(invalid!("Lean could not check the predicate and print this part of the model")),
     }
+}
+
+/// What the checker says about a rule on a model with parts that uses a name of Lean for bytes, see `readRule` in
+/// lean/Predicate.lean.
+fn unsealed(said: &str) -> Option<&str> {
+    let line = said.lines().find_map(|line| line.strip_prefix("uncaught exception: "))?;
+    let known = line.starts_with("The rule uses ") && line.contains("a name of Lean itself for the bytes of code");
+    (known && line.len() <= 400 && line.chars().all(content::printable)).then_some(line)
 }
 
 /// The name of a declaration, never other Lean code.
@@ -279,6 +290,25 @@ mod tests {
         assert_eq!(shorten(&format!(" a{long}b {short} é{long}\n")), format!("a…b {short} é…"));
         assert_eq!(shorten(&long), "…");
         assert_eq!(shorten(""), "");
+    }
+
+    #[test]
+    fn a_rule_beside_its_model_is_named() {
+        let why = "The rule uses ByteArray.size, a name of Lean itself for the bytes of code. Its model has parts";
+        let said = format!("Checking the rule with Lean…\nuncaught exception: {why}\nLean did not accept this.");
+        assert_eq!(unsealed(&said), Some(why));
+        for other in [
+            "uncaught exception: kernel rejected rule",
+            "The rule uses a name of Lean itself for the bytes of code",
+            "",
+        ] {
+            assert_eq!(unsealed(other), None);
+        }
+        let long = format!(
+            "uncaught exception: The rule uses {}, a name of Lean itself for the bytes of code",
+            "x".repeat(400)
+        );
+        assert_eq!(unsealed(&long), None);
     }
 
     #[test]
