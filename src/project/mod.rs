@@ -1100,9 +1100,10 @@ impl<'a> Work<'a> {
         let libraries = self.below.libraries.clone();
         let model = if self.below.model.parts().is_empty() { None } else { Some(self.model_text()?) };
         let key = libraries.last().map_or(String::new(), |library| identity::library_cid(library));
+        let rests = Below { model: self.below.model.clone(), libraries: vec![] };
         self.folder(&["library", &tools_key(), &key], |work, folder| {
             let more: Vec<_> = model.into_iter().collect();
-            let below = more.first().map(|_| MODEL_TEXT);
+            let below = more.first().map(|_| (MODEL_TEXT, &rests));
             let texts: Vec<&Text> = libraries.iter().map(|library| &library.text).collect();
             let out = folder.join(format!("{LIBRARY_TEXT}.olean"));
             work.bench()?.module(LIBRARY_TEXT, true, below, &texts, &out, &more)?;

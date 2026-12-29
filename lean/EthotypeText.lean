@@ -108,7 +108,15 @@ where
 private def rebuild (env : Kernel.Environment) (own : NameSet) : MetaM Unit := do
   let infos := ordered env own
   let marks := classes infos
+  -- The text of a type has its `casesOn` only if something there uses it. For the module of that text Lean made the
+  -- missing one. A library whose proofs take such a type apart declares it, and that is the same definition. So the
+  -- module below has it already, with all that Lean needs to know of it.
+  let lean := (← getEnv).toKernelEnv
+  let made : NameSet := infos.foldl (fun made info => if (lean.find? info.name).isSome then made.insert info.name else made) {}
+  if let some n := Model.differs lean env made then
+    throwError "{n} is declared otherwise than Lean makes it for the texts below"
   for info in infos do
+    if made.contains info.name then continue
     let some decl := declaration env info | continue
     addDecl decl
     if let .inductInfo v := info then
@@ -123,6 +131,7 @@ private def rebuild (env : Kernel.Environment) (own : NameSet) : MetaM Unit := d
       if own.contains (mkRecOnName n) then modifyEnv (markAuxRecursor · (mkRecOnName n)) else mkRecOn n
   for info in infos do
     let .defnInfo v := info | continue
+    if made.contains v.name then continue
     -- No file on a text runs a program from it.
     modifyEnv (addNoncomputable · v.name)
     let short := v.hints matches .abbrev
@@ -135,10 +144,15 @@ private def rebuild (env : Kernel.Environment) (own : NameSet) : MetaM Unit := d
       addInstance v.name .global 1000
 
 /-- Write the module `name` with these texts, each resting on the one before, on top of the module `below` or of Lean's
-    own Init and Std. -/
-def write (below : Option Name) (name : Name) (library : Bool) (texts : List String) (out : String) : IO Unit := do
+    own Init and Std. `source` has the layers that the module `below` was written from, as a check gets them.
+
+    A text is read on the texts below it, like in a check. The module below is more than its text, because Lean made
+    definitions for it that a text above can declare itself, see `rebuild`. -/
+def write (source : Model.Source) (below : Option Name) (name : Name) (library : Bool) (texts : List String) (out : String) : IO Unit := do
   let env ← Export.project ((below.map ([·])).getD (Model.baseModules.toList.map (·.module))) true
   let mut (kernel, own) := (env.toKernelEnv, ({} : NameSet))
+  unless source.model.isNone && source.libraries.isEmpty do
+    kernel := (← source.stack (← Export.base).toKernelEnv env.toKernelEnv (fun _ _ => id) (Export.project [·])).top
   for text in texts, i in [0:texts.length] do
     let loaded ← Model.load kernel text (Model.Place.next library i)
     (kernel, own) := (loaded.env, loaded.declared.foldl (·.insert ·) own)

@@ -578,7 +578,8 @@ namespace Ethotype.Checker.Author
 
 /-- The program for the files of an author. After the layers, one of
 
-      text BELOW NAME KIND OUT TEXT…         a module with these texts, on the module BELOW or, for -, on Lean's own
+      text BELOW NAME KIND OUT TEXT…         a module with these texts, on the module BELOW or, for -, on Lean's own.
+                                             The layers are those that BELOW was written from
       model … and library …                  see `Ethotype.Checker.Export.main`
       rule MODULE NAME HEADER OUT NAMES      the table of a rule, and its names
       agrees MODULE NAME TABLE               whether the project reads that rule alike
@@ -593,7 +594,7 @@ unsafe def main (args : List String) : IO Unit := do
   let (source, rest) ← Model.Source.take args
   match rest with
   | "text" :: below :: name :: kind :: out :: texts =>
-    Text.write (if below == "-" then none else some below.toName) name.toName (kind == "library") texts out
+    Text.write source (if below == "-" then none else some below.toName) name.toName (kind == "library") texts out
   | "model" :: _ | "library" :: _ | "--for" :: _ => Export.main args
   | ["rule", module, name, header, out, names] => Stated.rule source module.toName name.toName header out names
   | ["agrees", module, name, path] => Stated.agrees source module.toName name.toName path

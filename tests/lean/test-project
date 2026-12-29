@@ -65,6 +65,9 @@ structure Words.Part where
   size : Nat
 deriving DecidableEq
 def Words.all (code : ByteArray) : Words.Part := ⟨0, code.size⟩
+structure Words.Span where
+  low : Nat
+  high : Nat
 instance : LE Words.Part := ⟨fun a b => a.size ≤ b.size⟩
 macro "compute!" : tactic => `(tactic| decide +kernel)
 """,
@@ -72,6 +75,9 @@ macro "compute!" : tactic => `(tactic| decide +kernel)
 import Words
 theorem Words.all_start (code : ByteArray) : (Words.all code).start = 0 := rfl
 theorem Words.le_of (a b : Words.Part) (h : a.size ≤ b.size) : a ≤ b := h
+-- Nothing in the model takes a span apart, so the text of the model has no casesOn for it, and this library brings it.
+-- Lean makes the same one for whoever imports the model.
+theorem Words.Span.eta (span : Words.Span) : span = ⟨span.low, span.high⟩ := by cases span; rfl
 """,
     "rules/Short.lean": "def Short (code : ByteArray) : Prop := code.size < 5\n",
     # A name of a field, an instance and an argument by its name: all of them come from the text of the model.
@@ -426,6 +432,8 @@ import Ethotype.Counted
 import Ethotype.Small
 -- Lean knows from the text alone which functions are the fields of a structure.
 example (n : Nat) (h : ({ start := n, size := 2 } : Words.Part).start = 1) : n = 1 := by simp at h; exact h
+-- A type of the model is taken apart with the casesOn that Lean made for it, and the library has a theorem with the same.
+example (span : Words.Span) : ⟨span.low, span.high⟩ = span := by cases span; exact (Words.Span.eta _).symm
 theorem Small.counted : Counted Small.code :=
   ⟨by decide +kernel, Words.all_start _, Words.le_of _ _ (by decide +kernel)⟩
 """})

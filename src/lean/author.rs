@@ -157,23 +157,26 @@ impl Bench {
     }
 
     /// Write the module `name` with everything that these texts declare, so that a file can import it. `below` is
-    /// such a module that these texts rest on, in one of the folders `more`.
+    /// such a module that these texts rest on, in one of the folders `more`, with the layers that it was written
+    /// from. Lean reads the texts on those, as a check does.
     pub fn module(
         &mut self,
         name: &str,
         library: bool,
-        below: Option<&str>,
+        below: Option<(&str, &Below)>,
         texts: &[&Text],
         out: &Path,
         more: &[PathBuf],
     ) -> Result {
         let kind = if library { "library" } else { "model" };
-        let mut args: Vec<OsString> = ["text", below.unwrap_or("-"), name, kind].map(Into::into).to_vec();
+        let nothing = Below::default();
+        let (below, rests) = below.unwrap_or(("-", &nothing));
+        let mut args: Vec<OsString> = ["text", below, name, kind].map(Into::into).to_vec();
         args.push(out.into());
         for text in texts {
             args.push(self.file("text.ndjson", &text.unpack()?)?.into());
         }
-        self.run(&Below::default(), more, args).map(drop)
+        self.run(rests, more, args).map(drop)
     }
 
     /// The table of the rule `name` in this compiled module.
