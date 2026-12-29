@@ -1098,11 +1098,25 @@ fn hand_over(world: &dyn World, args: &Args, address: &str) -> Result<String> {
     let names = origins(world, &document.proofs)?;
     let from = if names.is_empty() { String::new() } else { format!(" The rules are from {}.", names.join(", ")) };
     world.progress(&format!("Sending {} to {address}, {} bytes…{from}", count(document.proofs.len()), raw.len()));
-    if !left.is_empty() {
+    // A library that somebody else has made came from IPFS, and a check finds it there as this project did.
+    let mut theirs = vec![];
+    if let Some(library) = parcel.library.as_ref().filter(|_| !left.is_empty()) {
+        property_dag::blocks(&|key, limit| world.get(key, limit), library, &mut theirs)?;
+    }
+    let (theirs, own): (Vec<String>, Vec<String>) = left.into_iter().partition(|key| theirs.contains(key));
+    if let (Some(library), false) = (&parcel.library, theirs.is_empty()) {
+        let (blocks, them) =
+            if theirs.len() == 1 { ("1 block".into(), "it") } else { (format!("{} blocks", theirs.len()), "them") };
+        world.progress(&format!(
+            "There is no room for {blocks} of the library {library}, which somebody else has made. A check gets {them} \
+             from IPFS."
+        ));
+    }
+    if !own.is_empty() {
         world.progress(&format!(
             "WARNING there is no room for {}, so somebody has to keep that online on IPFS, or nobody can check the \
              proofs.",
-            left.join(", ")
+            own.join(", ")
         ));
     }
     let failed = |err: Error| {
@@ -3252,6 +3266,22 @@ mod tests {
             assert_eq!(run(&world, args).0, status, "{args:?}");
         }
         assert!(world.calls.take().is_empty());
+        // A library that is too large to go along. If the author has made it, nobody else has it. If the project
+        // names it by its CID, it is from IPFS, and that is no reason for a warning.
+        let lines: String = (0..40_000u32).map(|n| format!("{}\n", hex(&sha256(&n.to_be_bytes())))).collect();
+        let text = crate::models::Text::cut(lines.as_bytes()).unwrap();
+        let library = crate::models::Library::new(&identity::model_cid(term().model()), text).unwrap();
+        library.text.blocks().iter().for_each(|block| drop(world.block(block, Codec::Raw)));
+        let named = world.block(&identity::library(&library), Codec::Dag);
+        world.parcel.as_mut().unwrap().part.proofs[0].library = Some(named.clone());
+        let err = run(&world, &command).2;
+        assert!(err.contains("WARNING there is no room for bafkrei") && !err.contains("somebody else"), "{err}");
+        world.parcel.as_mut().unwrap().library = Some(named.clone());
+        let err = run(&world, &command).2;
+        let said = format!(
+            "There is no room for 1 block of the library {named}, which somebody else has made. A check gets it from IPFS.\n"
+        );
+        assert!(err.contains(&said) && !err.contains("WARNING"), "{err}");
     }
 
     #[test]

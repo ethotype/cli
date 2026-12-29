@@ -42,6 +42,8 @@ pub struct Parcel {
     pub summary: String,
     /// What the project names by its CID, because somebody else has made it.
     pub foreign: Vec<String>,
+    /// The library among them.
+    pub library: Option<String>,
 }
 
 fn counted(count: usize, one: &str, many: &str) -> Option<String> {
@@ -99,6 +101,10 @@ impl Parcel {
             document: note.document.clone(),
             summary: parts.into_iter().flatten().collect::<Vec<_>>().join(", "),
             foreign: foreign(form),
+            library: match &form.library {
+                Source::Cid(key) => Some(key.clone()),
+                _ => None,
+            },
         })
     }
 }
