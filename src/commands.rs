@@ -198,9 +198,8 @@ pub static COMMANDS: [Command; 15] = [
         about: "Check and print the Lean expression, public inputs and property CID. \
                 Domain names use the network. A built or fetched short name works offline. \
                 A domain or the CID of a document alone lists its rules. Definitions is the CID of the \
-                model of the rule. The lines after Code say whether the rule reads the bytes of a \
-                contract itself, or through which definitions of its model. A line that starts with \
-                Notice is what a publisher says about this rule or its model. See ethotype help check.",
+                model of the rule. A line that starts with Notice is what a publisher says \
+                about this rule or its model. See ethotype help check.",
         args: &[
             PROPERTY,
             option("--print", "NAME", "Show this definition or type too, of the model or of Init and Std"),

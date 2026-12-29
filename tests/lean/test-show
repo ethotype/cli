@@ -5,8 +5,7 @@ Lean's own notation, on every model, with bytes in hex. What the notation leaves
 could mean something else. A definition or a type of the model on request. The types that a rule brings under short
 names, which nothing else in the output has. A model is data: nothing in it changes how a term is shown.
 
-Below a rule is what it does with code. On a model with parts only names of the model read code, so a rule that reads
-the bytes there is not shown at all.
+On a model with parts only names of the model read code, so a rule that reads the bytes there is not shown at all.
 """
 from functools import partial
 from pathlib import Path
@@ -52,8 +51,6 @@ MODEL = (Text()
          .define("Own.data", fun(BYTES, body=("a", c("List", 0), UINT8), bind="p"),
                  fun(BYTES, body=("a", c("Array.toList", 0), UINT8, ("a", c("ByteArray.data"), B0))))
          .define("Own.selector", ("a", c("List", 0), UINT8), bytes_of(SELECTOR))
-         # A name of the model for the type of bytes, and a definition that takes code under that name.
-         .define("Own.Code", ("s", 1), BYTES).define("Own.length", fun(c("Own.Code"), body=NAT, bind="p"), fun(c("Own.Code"), body=size(B0)))
          # Names that look like the notation of Lean, or like a short name for a type.
          .define("term_\u2227", NAT, ("n", 1)).define("T1.size", NAT, ("n", 1)).define("Own.a=b", NAT, ("n", 1))
          .define("Own.odd", PROP, eq(c("Own.a=b"), c("term_\u2227"))))
@@ -81,15 +78,12 @@ def suite(desk):
     cases = []
     model = MODEL.data()
 
-    def shown(name, term, expected, model=None, asked=(), types=(), code=None):
-        """This text in full. A line of `=` stands for the terms written out, which only has to be there. `code` is
-        what the last lines say that the rule does with code. They are there unless a name is asked for."""
+    def shown(name, term, expected, model=None, asked=(), types=()):
+        """This text in full. A line of `=` stands for the terms written out, which only has to be there."""
         def question():
             text = desk.inspect(rule_table(term, types=types), *asked, model=model).strip()
-            text, found, about = text.partition("\n\n-- Code: ")
             first, *more = text.split(AGAIN)
-            right = (first.strip(), bool(more)) == (expected[0], len(expected) > 1) and bool(found) != bool(asked)
-            return "right" if right and code in (None, about) else f"{text}{found}{about}"
+            return "right" if (first.strip(), bool(more)) == (expected[0], len(expected) > 1) else text
         cases.append((name, "right", question))
 
     def body(text):
@@ -98,28 +92,16 @@ def suite(desk):
     # The rule of the report. Without parts in its model the rule reads the bytes itself.
     small = ("a", c("Or"), ("a", c("And"), eq(size(B0), nat(3)), less(size(B0), nat(4))), begins(SELECTOR[:2]))
     text = "fun (code : ByteArray) =>\n  code.size = 3 ∧ code.size < 4 ∨ List.take 2 code.data.toList = [0xa9, 0x05]"
-    alone = "-- Its model has no parts, so nothing but this rule says what the bytes mean."
-    shown("notation", fun(BYTES, body=small), [text], code=f"the rule reads the bytes itself, with: ByteArray.size, ByteArray.data\n{alone}")
+    shown("notation", fun(BYTES, body=small), [text])
     shown("a selector", fun(BYTES, body=begins(SELECTOR)),
-          ["fun (code : ByteArray) => List.take 4 code.data.toList = [0xa9, 0x05, 0x9c, 0xbb]"],
-          code=f"the rule reads the bytes itself, with: ByteArray.data\n{alone}")
+          ["fun (code : ByteArray) => List.take 4 code.data.toList = [0xa9, 0x05, 0x9c, 0xbb]"])
     # On a model that comes as data it is shown alike, and there the names of the model read the code.
     sized, data = ("a", c("Own.size"), B0), ("a", c("Own.data"), B0)
     small = ("a", c("Or"), ("a", c("And"), eq(sized, nat(3)), less(sized, nat(4))), begins(SELECTOR[:2], data))
     text = "fun (code : ByteArray) =>\n  Own.size code = 3 ∧ Own.size code < 4 ∨ List.take 2 (Own.data code) = [0xa9, 0x05]"
-    through = "the rule reads no bytes of code itself. Its model reads them, through: "
-    shown("notation on a model", fun(BYTES, body=small), [text], model, code=through + "Own.size, Own.data")
+    shown("notation on a model", fun(BYTES, body=small), [text], model)
     shown("a selector on a model", fun(BYTES, body=begins(SELECTOR, data)),
-          ["fun (code : ByteArray) => List.take 4 (Own.data code) = [0xa9, 0x05, 0x9c, 0xbb]"], model, code=through + "Own.data")
-    shown("no code on a model", fun(BYTES, body=eq(c("T1.size"), ("n", 1))), [body("T1.size = 1")], model,
-          code="the rule reads no bytes of code, and hands code to no name of its model.")
-    shown("no code", fun(BYTES, body=c("True")), [body("True")], code="the rule reads no bytes of code.")
-    # A model can have its own name for the type of bytes. What takes code under that name is listed like the rest,
-    # and the name alone is only a type.
-    shown("code under a name of the model for bytes", fun(BYTES, body=eq(("a", c("Own.length"), B0), nat(3))),
-          [body("Own.length code = 3")], model, code=through + "Own.length")
-    shown("a name of the model for bytes alone", fun(BYTES, body=("p", c("Own.Code"), eq(B0, ("b", 1), BYTES))),
-          [body("∀ (a : Own.Code), a = code")], model, code="the rule reads no bytes of code, and hands code to no name of its model.")
+          ["fun (code : ByteArray) => List.take 4 (Own.data code) = [0xa9, 0x05, 0x9c, 0xbb]"], model)
     for name, term, found in (("the size", eq(size(B0), nat(3)), "ByteArray.size"), ("the data", begins(SELECTOR), "ByteArray.data")):
         cases.append((f"{name} of the code beside a model", f"The rule uses {found}, a name of Lean itself for the bytes of code",
                       partial(desk.inspect, rule_table(fun(BYTES, body=term)), model=model)))
@@ -146,7 +128,7 @@ def suite(desk):
     # The model. A rule that is one definition of it is unfolded, and others are shown on request.
     of_model = fun(BYTES, body=("a", c("Own.Sized"), B0, ("n", 2)))
     unfolded = body("Own.Sized code 2") + "\n\n-- Unfolding the model definition\n" + body("code.size = 2")
-    shown("a definition", of_model, [unfolded], model, code=through + "Own.Sized")
+    shown("a definition", of_model, [unfolded], model)
     shown("another definition", of_model, [
         unfolded + "\n\ndef Own.selector : List UInt8 :=\n[0xa9, 0x05, 0x9c, 0xbb]"], model, ["Own.selector"])
     # A constant cannot pass for notation: such a name is in guillemets. A rule cannot even spell one.
@@ -180,7 +162,7 @@ def suite(desk):
     long, = shapes(*brings)
     clash = fun(BYTES, body=("a", c("And"), ("a", c(long), B0), eq(c("T1.size"), ("n", 1))))
     shown("a short name that is taken", clash, [typed("Type1", "T1 code ∧ T1.size = 1").replace("a.size = 1", "Own.Sized a 1")],
-          model, types=[brings], code=through + "Own.Sized")
+          model, types=[brings])
 
     # The types of a model with their constructors, from the source of an author.
     kinds = desk.build("kinds", {"Kinds": KINDS}, ["Kinds"]).model
@@ -196,9 +178,6 @@ def suite(desk):
             "Kinds.ofOwner": "def Kinds.ofOwner : Kinds.Account → Nat → Prop :=\n"
                              "fun (a : Kinds.Account) (n : Nat) => a.owner = n"}.items():
         shown(name, plain, [f"{body('True')}\n\n{expected}"], kinds, [name])
-    # A field out of a structure of the model stands in the line about the code with its own name.
-    shown("a field of a structure of the model", fun(BYTES, body=("p", c("Kinds.Account"), eq(("j", "Kinds.Account", 1, B0), ("b", 1), BYTES))),
-          [body("∀ (a : Kinds.Account), a.2 = code")], kinds, code=through + "Kinds.Account.code")
     return f"{desk.expect(cases)} rules and parts of models were shown as expected"
 
 

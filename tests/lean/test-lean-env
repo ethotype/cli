@@ -72,8 +72,6 @@ refuse bytes Exit.ExitWithin 'neither a definition nor a type'
 if (cd beside && "$ethotype" show beside) > shown 2> diagnostic; then exit 1; fi
 grep -q 'The rule uses ByteArray.size, a name of Lean itself for the bytes of code' diagnostic
 refuse beside Exit.ExitWithin 'The rule uses ByteArray.size, a name of Lean itself for the bytes of code'
-(cd bytes && "$ethotype" show bytes) | grep -qF -- '-- Code: the rule reads no bytes of code.'
-(cd exit && "$ethotype" show exit) | grep -qF -- '-- Code: the rule reads no bytes of code itself. Its model reads them, through: Exit.Policy'
 refuse exit "$(printf 'Exit.Policy\n#eval IO.println 1')" 'Expected the name of a definition'
 printf 'ethotype-rule-v1\nc True\n' > bad.expr
 if "$ethotype" lean-check inspect bad.expr ByteArray.size > shown; then exit 1; fi

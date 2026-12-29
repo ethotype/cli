@@ -11,7 +11,7 @@ lean/EthotypeLimits.lean that are part of the format: the definition has to take
 limit and to refuse the next larger one. The first run gets the definition from GitHub and builds it.
 
 The sealed box is asked the other way round: the definition has rules with what they do with code in tests/seals.json,
-and the program shows each of them.
+and the program takes or refuses each of them.
 """
 from base64 import b64decode
 import json
@@ -106,9 +106,10 @@ def quickstart(blocks):
 
 
 def seals(source, desk):
-    """What the program shows of the rules in the definition's test of the sealed box. `opens` are the names of Lean
-    for bytes that a rule uses, and `hands` the names of its model through which it handles code. On a model with
-    parts a rule that opens anything is no rule, and the program says which name it found first."""
+    """Whether the program takes the rules in the definition's test of the sealed box. `opens` are the names of Lean
+    for bytes that a rule uses. On a model with parts a rule that opens anything is no rule, and the program says
+    which name it found first. Every other rule that the definition takes is shown. What a rule hands to its model
+    is for tools, and the program has no use for it."""
     data = json.loads((source / "tests/seals.json").read_text())
     blocks = {key: b64decode(text) for key, text in data["blocks"].items()}
     cases = []
@@ -119,13 +120,8 @@ def seals(source, desk):
             wanted = "uncaught exception"
         elif model and entry["opens"]:
             wanted = f"The rule uses {entry['opens'][0]}, a name of Lean itself for the bytes of code"
-        elif model:
-            through = f" itself. Its model reads them, through: {', '.join(entry['hands'])}\n"
-            wanted = "-- Code: the rule reads no bytes of code" + (through if entry["hands"] else ", and hands code to no name")
         else:
-            assert not entry["hands"], entry
-            wanted = "-- Code: the rule reads " + (f"the bytes itself, with: {', '.join(entry['opens'])}\n-- Its model has no"
-                                                   if entry["opens"] else "no bytes of code.\n")
+            wanted = "fun (code : ByteArray)"
         cases.append((entry["what"], wanted, lambda table=blocks[root["predicate"]], model=model: desk.inspect(table, model=model or None)))
     assert len(cases) > 15 and sum("a name of Lean itself" in wanted for _, wanted, _ in cases) == 1, cases
     return desk.expect(cases)

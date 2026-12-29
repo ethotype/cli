@@ -359,16 +359,6 @@ private def nameless : Expr → Expr
     .forallE n type (nameless body) info
   | e => e
 
-/-- What a rule does with code, for whoever reads it: the lines below a shown rule. -/
-private def aboutCode (parts : Bool) (rule : Rule) : String :=
-  let list := fun (names : List Name) => ", ".intercalate (names.map toString)
-  if parts then
-    if rule.hands.get.isEmpty then "-- Code: the rule reads no bytes of code, and hands code to no name of its model."
-    else s!"-- Code: the rule reads no bytes of code itself. Its model reads them, through: {list rule.hands.get}"
-  else if rule.opens.isEmpty then "-- Code: the rule reads no bytes of code."
-  else s!"-- Code: the rule reads the bytes itself, with: {list rule.opens}\n" ++
-    "-- Its model has no parts, so nothing but this rule says what the bytes mean."
-
 /-- Print a rule, and a definition or a type that rules on its model can name, if somebody asks for one. With a block
     of names, print the rule with the definitions of its author, see EthotypeNames.lean. -/
 private def inspect (ours : Environment) (lean : Option Kernel.Environment) (stack : Model.Stack) (path : String)
@@ -451,7 +441,6 @@ private def inspect (ours : Environment) (lean : Option Kernel.Environment) (sta
         | none => "A type that the rule brings"
       text := text ++ s!"\n\n-- {title}, with {params} parameters\n"
     text := text ++ piece.text
-  if requested.isNone then text := text ++ "\n\n" ++ aboutCode lean.isSome read
   unless text.utf8ByteSize ≤ 262144 && text.toList.all (fun c =>
       c == '\n' || (32 ≤ c.toNat && c.toNat < 127) || (160 < c.toNat && !invisible c)) do
     throw <| IO.userError "unsafe or oversized display"

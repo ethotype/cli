@@ -146,7 +146,7 @@ def Small (code : ByteArray) : Prop := Opcodes.size code < 512 ∧ 0x54 ∉ Opco
 
 So everything that a rule assumes about how code is read and run is in its model, and nothing of it hides in the rule. A model is what a publisher names, and where a notice says for which fork it holds. The types that a rule brings are read like the rule. A proof and a library can use every name of Lean.
 
-A rule without definitions of your own is the other case. Its model has no parts, so it has nothing but the bytes and reads them itself. `ethotype show` says below each rule which of the two it is, and through which definitions of its model it handles code. The check asks only for the names of Lean. A definition of the model can still hand out single bytes, so look at the ones that `show` lists.
+A rule without definitions of your own is the other case. Its model has no parts, so it has nothing but the bytes and reads them itself. The check asks only for the names of Lean. A definition of the model can still hand out single bytes.
 
 Wallets need no update. They fetch the definitions with the rule and check them with Lean's kernel. The CID of the rule covers them and the version of Lean, so any change to a definition gives the rule a new CID. Rules that use none of your definitions keep the CID that they have without a model. A model has at most 64 MiB of text in sixteen compressed blocks of 1 MiB. `build` cuts it for you.
 
