@@ -85,12 +85,12 @@ fn pinned() -> Result<Option<PathBuf>> {
 pub fn command(name: &str) -> Result<Command> {
     let folder = pinned()?.ok_or_else(|| invalid!("Lean {VERSION} is missing. Run ethotype setup"))?;
     let mut command = Command::new(folder.join(name));
-    environment(&mut command)?;
+    environment(&mut command, &folder)?;
     Ok(command)
 }
 
-/// Lean starts itself again to find its library. So the pinned one also comes first on PATH.
-fn environment(command: &mut Command) -> Result {
+/// A program that builds proofs asks where the library of Lean is. `lean` is the folder with the pinned Lean.
+fn environment(command: &mut Command, lean: &Path) -> Result {
     let mut path = places()?.to_vec();
     let known = env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
     path.extend(env::split_paths(&known));
@@ -99,9 +99,12 @@ fn environment(command: &mut Command) -> Result {
     // Lean asks Linux for huge pages. Once memory is fragmented, the kernel spends
     // seconds of every start looking for them.
     command.env("PATH", path).env("ELAN_TOOLCHAIN", pin()).env("MIMALLOC_ALLOW_THP", "0");
-    // Lake sets this for the Lean of another project. The programs that build proofs would take
-    // the library from there.
-    command.env_remove("LEAN_SYSROOT");
+    // Lake sets this for the Lean of another project, and the programs that build proofs take the library from there.
+    // Without it they start the first lean on PATH to ask, which is the pinned one. Naming its place saves that start.
+    match lean.parent() {
+        Some(root) => command.env("LEAN_SYSROOT", root),
+        None => command.env_remove("LEAN_SYSROOT"),
+    };
     Ok(())
 }
 
@@ -493,8 +496,9 @@ mod tests {
     #[test]
     fn the_library_of_another_lean_is_not_used() {
         let mut command = Command::new("lean");
-        environment(&mut command).unwrap();
-        assert!(command.get_envs().any(|(name, value)| name == "LEAN_SYSROOT" && value.is_none()));
+        environment(&mut command, Path::new("/pinned/bin")).unwrap();
+        let root = command.get_envs().find(|(name, _)| *name == "LEAN_SYSROOT").unwrap().1;
+        assert_eq!(root, Some("/pinned".as_ref()));
         let path = command.get_envs().find(|(name, _)| *name == "PATH").unwrap().1.unwrap();
         assert_eq!(env::split_paths(path).take(2).collect::<Vec<_>>(), places().unwrap());
     }
