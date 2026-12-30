@@ -290,8 +290,6 @@ pub mod fake {
         pub terms: Option<Terms>,
         /// What the last build has made, if all of it passed.
         pub parcel: Option<Parcel>,
-        /// The name of the user's own index.
-        pub name: Option<String>,
         /// What the record of a domain names, by domain.
         pub domains: BTreeMap<String, String>,
         /// Domains whose record has no signature.

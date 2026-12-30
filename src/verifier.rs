@@ -25,6 +25,7 @@ pub struct Evidence {
     pub libraries: Vec<Arc<Library>>,
 }
 
+#[cfg(test)]
 impl Evidence {
     /// With a proof that names no library.
     pub fn new(positions: Vec<usize>, rule: Rule, proof: Vec<u8>) -> Self {
