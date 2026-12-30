@@ -39,6 +39,9 @@ mod shared;
 pub mod sys;
 mod toolchain;
 mod uint;
+// Evidence::new serves the tests alone. Saying so in the file would give the checker a new ID, so that waits for the
+// next change to the checker. This line then says that it is no longer needed.
+#[cfg_attr(not(test), expect(dead_code))]
 mod verifier;
 mod world;
 
