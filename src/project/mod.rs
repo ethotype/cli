@@ -156,20 +156,26 @@ pub fn entries(terms: &Terms) -> Result<BTreeMap<String, String>> {
 
 /// The rules with their descriptions from ethotype.toml. The names are only in the note.
 pub fn described(terms: &Terms) -> Result<Catalog> {
-    let (result, said) = catalog_in(Path::new(HERE), terms, &BTreeMap::new())?;
+    let here = Path::new(HERE);
+    let own = Store::new(here).note().and_then(|raw| Note::parse(&raw)).and_then(|note| note.model);
+    let (result, said) = catalog_in(here, terms, &BTreeMap::new(), own.as_deref())?;
     library::saw(catalog::FILE, Some(&result), &said.proofs);
     Ok(result)
 }
 
-/// The catalog of a project, and what ethotype.toml says beside the rules.
-fn catalog_in(here: &Path, terms: &Terms, names: &BTreeMap<String, String>) -> Result<(Catalog, Said)> {
+/// The catalog of a project, and what ethotype.toml says beside the rules. `own` is the model that the file names.
+fn catalog_in(
+    here: &Path,
+    terms: &Terms,
+    names: &BTreeMap<String, String>,
+    own: Option<&str>,
+) -> Result<(Catalog, Said)> {
     let (notes, mut said) = catalog::extras(&here.join(catalog::FILE))?;
     let mut catalog = Catalog::new(entries(terms)?, notes, names.clone())?;
-    // A table [[models]] that names no model is about the model with the definitions of this project. A rule that uses
-    // none of them is on the model without parts, which has a name for every reader.
-    let own = terms.values().map(Rule::model).find(|model| !model.parts().is_empty());
-    let own = own.map(|model| identity::model_cid(model));
-    said.models = catalog::models(said.models.take(), own.as_deref())?;
+    // A table [[models]] that names no model is about the model of this project, if a rule here is on it. A rule that
+    // uses none of its definitions is on the model without parts, and a published rule can be on any model.
+    let own = own.filter(|own| terms.values().any(|rule| identity::model_cid(rule.model()) == *own));
+    said.models = catalog::models(said.models.take(), own)?;
     catalog.models = catalog::noted(said.models.as_deref().unwrap_or_default());
     Ok((catalog, said))
 }
@@ -182,8 +188,9 @@ fn part_in(
     names: &BTreeMap<String, String>,
     proofs: &[Proved],
     store: &Store,
+    own: Option<&str>,
 ) -> Result<(Part, Vec<String>)> {
-    let (catalog, said) = catalog_in(here, terms, names)?;
+    let (catalog, said) = catalog_in(here, terms, names, own)?;
     let model = |label: &str| Ok(identity::model_cid(terms[label].model()));
     let row = |proof: &&Proved| {
         let row = Proof::of(&store.get(&proof.proof, limits::BLOCK)?)?;
@@ -369,8 +376,10 @@ fn last(here: &Path, root: Option<&Path>) -> Result<(Form, Note, Terms)> {
         terms.insert(label.clone(), rule);
     }
     // A proof that somebody removed is built again too. What is wrong in ethotype.toml is not a change of the project.
-    catalog_in(here, &terms, &note.names)?;
-    let whole = part_in(here, &terms, &note.names, &note.proofs, &store).and_then(|(part, _)| whole_in(&part, &store));
+    let own = note.model.as_deref();
+    catalog_in(here, &terms, &note.names, own)?;
+    let whole =
+        part_in(here, &terms, &note.names, &note.proofs, &store, own).and_then(|(part, _)| whole_in(&part, &store));
     if whole.and_then(|whole| whole.key()).ok().as_ref() != Some(&note.document) {
         return Err(changed());
     }
@@ -394,7 +403,7 @@ fn parcel_in(here: &Path, root: Option<&Path>) -> Result<Parcel> {
         return Err(outdated(CHANGED));
     }
     let store = Store::new(here);
-    let (part, others) = part_in(here, &terms, &note.names, &note.proofs, &store)?;
+    let (part, others) = part_in(here, &terms, &note.names, &note.proofs, &store, note.model.as_deref())?;
     Parcel::new(here, &form, &note, part, others, &|key, limit| store.get(key, limit))
 }
 
@@ -857,7 +866,8 @@ impl<'a> Work<'a> {
             }
         }
         let library = self.below.libraries.last().map(|library| identity::library_cid(library));
-        let (part, _) = part_in(self.here, &self.terms, &self.names, &proofs, &self.store)?;
+        let own = (self.form.model != Source::None).then(|| self.model.clone());
+        let (part, _) = part_in(self.here, &self.terms, &self.names, &proofs, &self.store, own.as_deref())?;
         let whole = whole_in(&part, &self.store)?;
         for page in &whole.pages {
             self.store.put(&page.raw()?, Codec::Dag)?;
@@ -865,7 +875,7 @@ impl<'a> Work<'a> {
         let key = self.store.put(&whole.raw()?, Codec::Dag)?;
         let note = Note {
             document: key.clone(),
-            model: (self.form.model != Source::None).then(|| self.model.clone()),
+            model: own,
             library: library.or(old.library.filter(|key| match &self.form.library {
                 Source::None => false,
                 Source::Cid(named) => named == key,
@@ -1850,10 +1860,11 @@ mod tests {
         let build = || {
             let form = Form::read(here).unwrap();
             let store = Store::new(here);
-            let (part, _) = part_in(here, &terms, &BTreeMap::new(), &proofs, &store).unwrap();
+            let own = identity::model_cid(terms["own"].model());
+            let (part, _) = part_in(here, &terms, &BTreeMap::new(), &proofs, &store, Some(&own)).unwrap();
             let note = Note {
                 document: whole_in(&part, &store).unwrap().key().unwrap(),
-                model: Some(identity::model_cid(terms["own"].model())),
+                model: Some(own),
                 passed: steps(here, &[], &form).unwrap().into_iter().map(|step| step.digest).collect(),
                 proofs: proofs.clone(),
                 rules: entries(&terms).unwrap(),
@@ -1933,13 +1944,15 @@ mod tests {
         // Two rules with the same names have one block of them.
         let words = store.put(b"names", Codec::Raw).unwrap();
         let names: BTreeMap<_, _> = terms.keys().map(|label| (label.clone(), words.clone())).collect();
-        let (part, others) = part_in(here, &terms, &names, &proofs, &store).unwrap();
+        let model = identity::model_cid(terms["own"].model());
+        let named = Some(model.as_str());
+        let (part, others) = part_in(here, &terms, &names, &proofs, &store, named).unwrap();
         let code = cid(&[0, 1], Codec::Raw);
         // Names, rules and models are in one row, and so are a proof and the code that it is about.
         let rows = part.rules.as_ref().unwrap();
         assert_eq!(rows.iter().map(|rule| &*rule.name).collect::<Vec<_>>(), ["own", "plain"]);
         assert_eq!(rows[0].rule, identity::property_id(&terms["own"]).unwrap());
-        assert_eq!((&rows[0].model, &rows[0].names), (&identity::model_cid(terms["own"].model()), &Some(words)));
+        assert_eq!((&rows[0].model, &rows[0].names), (&model, &Some(words)));
         assert_eq!((part.proofs.len(), &part.proofs[0].proof), (1, &proofs[0].proof));
         assert_eq!((&part.proofs[0].contract, &part.proofs[0].code), (&proofs[0].digest, &Some(code.clone())));
         assert_eq!((part.whole, part.places.is_none(), others.len()), (false, true, 0));
@@ -1948,7 +1961,7 @@ mod tests {
         let key = store.put(&whole.raw().unwrap(), Codec::Dag).unwrap();
         let note = Note {
             document: key.clone(),
-            model: Some(identity::model_cid(terms["own"].model())),
+            model: Some(model.clone()),
             names: names.clone(),
             passed: steps(here, &[], &form).unwrap().into_iter().map(|step| step.digest).collect(),
             proofs: proofs.clone(),
@@ -2015,22 +2028,35 @@ mod tests {
         );
         fs::write(here.join("ethotype.toml"), more).unwrap();
         assert_eq!(parcel_in(here, root).unwrap_err().text, "Project changed. Run ethotype build again");
-        let (part, others) = part_in(here, &terms, &names, &proofs, &store).unwrap();
+        let (part, others) = part_in(here, &terms, &names, &proofs, &store, named).unwrap();
         assert_eq!((part.proofs.len(), others), (1, vec![foreign]));
         assert_eq!((part.places.unwrap()[0].from, part.indexers.unwrap().len()), (7, 1));
-        // A table about a model that names none is about the model of the rules here, whatever its CID is by now.
+        // A table about a model that names none is about the model of this project, whatever its CID is by now.
         let text = fs::read_to_string(here.join("ethotype.toml")).unwrap();
         let table = "[[models]]\nname = \"own-evm\"\ngaps = \"It has no gas.\"\n";
         fs::write(here.join("ethotype.toml"), format!("{text}{table}")).unwrap();
-        let (part, _) = part_in(here, &terms, &names, &proofs, &store).unwrap();
+        let (part, _) = part_in(here, &terms, &names, &proofs, &store, named).unwrap();
         let said = part.models.clone().unwrap();
         assert_eq!((said.len(), &said[0].model, &*said[0].name), (1, own, "own-evm"));
         assert_eq!(whole_in(&part, &store).unwrap().document.models, said);
-        assert_eq!(catalog_in(here, &terms, &names).unwrap().0.models[own]["gaps"], "It has no gas.");
+        assert_eq!(catalog_in(here, &terms, &names, named).unwrap().0.models[own]["gaps"], "It has no gas.");
+        // A published rule can be on the model of somebody else, also one whose name comes first.
+        let other = Arc::new(Text::cut(b"another model\n").unwrap());
+        let mut more = terms.clone();
+        more.insert("a-first".into(), Rule::new(OWN, other.clone()));
+        let described = |terms: &Terms, own| catalog_in(here, terms, &BTreeMap::new(), own).map(|(catalog, _)| catalog);
+        assert_eq!(described(&more, named).unwrap().models.keys().collect::<Vec<_>>(), [own]);
+        // Without a model of its own, or with one that no rule here is on, the table is about nothing.
+        let lacks = "The table [[models]] for own-evm lacks model. It can only be left out in a project, where a rule \
+                     uses the definitions of the project's own model";
+        let unused = identity::model_cid(&Text::cut(b"a third model\n").unwrap());
+        for own in [None, Some(unused.as_str())] {
+            assert_eq!(described(&more, own).unwrap_err().text, lacks);
+        }
         // The same model once more by its CID would be two words about one thing.
         fs::write(here.join("ethotype.toml"), format!("{text}{table}[[models]]\nmodel = \"{own}\"\nname = \"x\"\n"))
             .unwrap();
-        let twice = part_in(here, &terms, &names, &proofs, &store).unwrap_err().text;
+        let twice = part_in(here, &terms, &names, &proofs, &store, named).unwrap_err().text;
         assert_eq!(twice, "There are two tables [[models]] for the model of this project");
     }
 

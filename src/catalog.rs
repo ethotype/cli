@@ -277,6 +277,9 @@ fn listed(whole: &toml::Table) -> Result<Option<Vec<Place>>> {
 }
 
 /// The tables [[models]] of a local file, in the order of the file. None if there is no such list.
+/// What every reader calls the model without parts. Whoever gave this name to a model would say that it has none.
+pub const CODE_ALONE: &str = "code-alone";
+
 fn named(whole: &toml::Table) -> Result<Option<Vec<Model>>> {
     const LIST: &str = "models";
     let mut found: Vec<Model> = vec![];
@@ -295,6 +298,10 @@ fn named(whole: &toml::Table) -> Result<Option<Vec<Model>>> {
             others: document::Others::new(),
         };
         row.check_words().map_err(|err| invalid!("In [[{LIST}]] for {}: {}", row.name, err.text))?;
+        need!(
+            row.name != CODE_ALONE,
+            "In [[{LIST}]]: {CODE_ALONE} is what every reader calls the model without definitions. Choose another name"
+        );
         let twice = found.iter().any(|known| known.model == row.model);
         let which = if row.model.is_empty() { "without model" } else { &format!("for {}", row.model) };
         need!(!twice, "There are two tables [[{LIST}]] {which}");
@@ -303,8 +310,8 @@ fn named(whole: &toml::Table) -> Result<Option<Vec<Model>>> {
     Ok(whole.contains_key(LIST).then_some(found))
 }
 
-/// The rows about models as a document has them. A row without a model is about `own`, the model with the definitions
-/// of the project. There is none if no rule uses them, and a file without a project has none either.
+/// The rows about models as a document has them. A row without a model is about `own`, the model of the project. There
+/// is none if no rule there is on it, and a file without a project has none either.
 pub fn models(rows: Option<Vec<Model>>, own: Option<&str>) -> Result<Option<Vec<Model>>> {
     let Some(mut rows) = rows else { return Ok(None) };
     for row in rows.iter_mut().filter(|row| row.model.is_empty()) {
@@ -845,6 +852,10 @@ mod tests {
             ("[[models]]\nmodel = 1\nname = \"a\"", "a text as model"),
             ("[[models]]\nmodel = \"\"\nname = \"a\"", "must be the CID of a model"),
             ("[[models]]\nname = \"Upper\"", "In [[models]] for Upper: name must be a lowercase name"),
+            (
+                "[[models]]\nname = \"code-alone\"",
+                "code-alone is what every reader calls the model without definitions",
+            ),
             ("[[models]]\nname = \"a\"\ngaps = \"\"", "In [[models]] for a: gaps must be one line of 1 to 160"),
             ("[[models]]\nname = \"a\"\nsummary = \"a\\nb\"", "summary must be one line"),
             ("[[models]]\nname = \"a\"\nfail = \"x\"", "with model, name, summary, gaps, details"),

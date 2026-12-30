@@ -195,7 +195,7 @@ Model        evm-osaka, in the words of example.org
 
 Nobody verifies these words, and they change no verdict. For a verdict it counts [which chain the model describes](#say-which-model-describes-a-chain) and whether somebody [calls it wrong](#say-what-is-replaced).
 
-A model without definitions describes no machine, so a rule on it reads the code alone. Every reader calls that one `code-alone`, whatever a document says about it.
+A model without definitions describes no machine, so a rule on it reads the code alone. Every reader calls that one `code-alone`, whatever a document says about it. No document can give that name to a model: `publish` refuses it, and `ethotype show` leaves out the words of a document that uses it.
 
 ## Use a short name
 
