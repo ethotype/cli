@@ -241,14 +241,6 @@ class Table:
         row = " ".join(map(str, [kind, *fields]))
         return self.rows.index(row) if row in self.rows else self.add(row)
 
-    def paste(self, table):
-        """Add all rows of a rule or a proof. Returns what to add to a row number of that table."""
-        start = len(self.rows)
-        for row in table.decode().split("\n")[1:-1]:
-            kind, *fields = row.split(" ")
-            self.add(kind, *(int(field) + start if i in REFERENCES[kind] else field for i, field in enumerate(fields)))
-        return start
-
     def apply(self, term, *args):
         for arg in args:
             term = self.add("a", term, arg)

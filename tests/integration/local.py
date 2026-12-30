@@ -150,7 +150,7 @@ def announce(env, rule, digest, proof):
     env.says(*documents, put_document(env, proofs=[row]))
 
 
-def put_document(env, format=None, **lists):
+def put_document(env, **lists):
     """Publish a document with these lists, as somebody would who has another program."""
     block = document_block(**lists)
     key = put(env, block, "dag-cbor")

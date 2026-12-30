@@ -19,7 +19,7 @@ The [Lean Account demo](../examples/lean-account/) checks the implementation add
 
 [Composition](../src/composition.rs) works with every model, and all rules of one graph have the same one. Only the wallet's chosen property can authorize code reads. Each pointer must be a nonzero 20-byte address distinct from its immediate parent, without packed high bits. A batch supports at most 100 targets at one block with identical ordered runtimes.
 
-The [offline verifier](../src/verifier.rs) checks an acyclic graph of up to 32 claims with up to eight premises each. Each premise is a positive claim with no scalar inputs. Only the final claim may use scalar observations. The [resolver](../src/resolver.rs) bounds each graph search to four offers per lookup, 256 candidate expansions and four complete kernel replays. If the wallet finds no valid proof within the budget, it returns UNKNOWN. A failed premise alone cannot refute the final rule.
+The [offline verifier](../src/verifier.rs) checks an acyclic graph of up to 32 claims with up to eight premises each. Each premise is a positive claim with no scalar inputs. Only the final claim may use scalar observations. The [resolver](../src/resolver.rs) takes up to 16 proofs of a question and four proofs of each premise from each source, and bounds each graph search to 256 candidate expansions and four complete kernel replays. If the wallet finds no valid proof within the budget, it returns UNKNOWN. A failed premise alone cannot refute the final rule.
 
 ## What the tools assume
 

@@ -457,7 +457,7 @@ fn selector(hash: Option<&str>) -> Result<Value> {
 }
 
 /// 0x and exactly this many hex digits.
-fn digits(text: &str, count: usize) -> bool {
+pub fn digits(text: &str, count: usize) -> bool {
     text.strip_prefix("0x").is_some_and(|hex| hex.len() == count && hex.bytes().all(|c| c.is_ascii_hexdigit()))
 }
 

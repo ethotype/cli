@@ -15,7 +15,7 @@ To choose a different directory, use `ethotype fetch wallet.winterlock.app/sole-
 
 ## Find saved copies and domains
 
-Run `ethotype list` outside a project, or `ethotype list --all` anywhere. The overview includes a command to reopen each fetched directory. If you move a directory or have a copy from an earlier release, run `ethotype list` inside it once to remember its location. Missing copies disappear from the overview. Ethotype only looks at recorded paths.
+Run `ethotype list` outside a project, or `ethotype list --all` anywhere. The overview includes a command to reopen each fetched directory. If you move a directory, run `ethotype list` inside it once to remember its location. Missing copies disappear from the overview. Ethotype only looks at recorded paths.
 
 No list of rules comes with the CLI. Until you read one, the overview only says how: `ethotype list DOMAIN`, for example `ethotype list wallet.winterlock.app`. After a successful lookup, Ethotype remembers the latest list of names and CIDs it saw for that domain, and [where its proofs are](ipfs.md#where-a-check-looks-for-proofs). Use `ethotype list DOMAIN` to refresh it. The offline overview is for discovery. A full reference such as `wallet.winterlock.app/sole-exit-permission-48h` still resolves online and checks never fall back to a cached selection. Use `ethotype add` to pin a choice or `ethotype fetch` to keep the rule itself.
 

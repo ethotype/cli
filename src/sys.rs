@@ -3,7 +3,7 @@
 use crate::{
     display::harmless,
     error::{Error, Kind, Result},
-    invalid, need,
+    need,
 };
 use std::{
     ffi::{CString, OsStr, OsString},
@@ -408,11 +408,6 @@ pub fn progress(text: &str) {
 #[macro_export]
 macro_rules! say {
     ($($arg:tt)*) => { $crate::sys::out(&format!("{}\n", format_args!($($arg)*)))? };
-}
-
-/// A path argument as UTF-8, for tools that need text.
-pub fn utf8(path: &OsStr) -> Result<&str> {
-    path.to_str().ok_or_else(|| invalid!("{} is no valid UTF-8", path.to_string_lossy()))
 }
 
 #[cfg(test)]

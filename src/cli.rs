@@ -8,7 +8,7 @@ use crate::{
     document::{self, Document},
     domains::{self, Record as Named},
     error::{Error, Kind, Result},
-    ethereum::{Snapshot, Target},
+    ethereum::{self, Snapshot, Target},
     http, identity,
     inputs::{self, Wallet},
     invalid, json, lean, library, limits,
@@ -86,7 +86,7 @@ fn proof_source(args: &Args) -> Result<Option<Proof>> {
 }
 
 fn is_address(text: &str) -> bool {
-    text.strip_prefix("0x").is_some_and(|hex| hex.len() == 40 && hex.bytes().all(|c| c.is_ascii_hexdigit()))
+    ethereum::digits(text, 40)
 }
 
 /// An address on the chain, or a file with runtime bytecode.

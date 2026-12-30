@@ -7,7 +7,6 @@ description = "Check a rule about a smart contract's bytecode with a published p
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/ethotype/cli"
 publish = false
-include = ["src/**/*.rs", "lean/**", "catalogs/*.toml", "LICENSE", "README.md"]
 
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["zlib"] }  # zlib itself. The CID of a rule with its own model depends on the exact bytes.

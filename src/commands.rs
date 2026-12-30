@@ -171,7 +171,7 @@ pub static COMMANDS: [Command; 15] = [
         summary: "Install Lean now instead of at the first check",
         usage: &["[-h]"],
         about: "The first command that needs Lean does this by itself. Download the pinned Lean toolchain (about \
-                700 MB), compile the models used by every check and add the manual page. Safe to run again.",
+                700 MB), compile the Lean files of the checker and add the manual page. Safe to run again.",
         examples: "ethotype setup",
         ..EMPTY
     },
@@ -551,7 +551,7 @@ impl Command {
         section("positional arguments:", if self.name.is_empty() { nested.clone() } else { list(&mut shown(true)) });
         section("options:", help + &list(&mut shown(false)));
         if !self.name.is_empty() && !names.is_empty() {
-            section("Publish one item:", nested);
+            section("Without a project:", nested);
         }
         section("Examples", self.examples.lines().map(|line| format!("  {line}\n")).collect());
         sections.retain(|section| !section.is_empty());

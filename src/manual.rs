@@ -250,8 +250,8 @@ If a check has several rules or addresses, FAIL takes precedence over UNKNOWN, t
     );
     page.paragraph(
         "statement.txt",
-        "Readable preview in a fetched directory. Keep ethotype.toml, property.cbor, \
-         predicate.expr and definitions.ndjson together. Use ethotype show to regenerate the expression.",
+        "Readable preview in a fetched directory. Keep all files of the directory together. Use ethotype show to \
+         regenerate the expression.",
     );
     page.paragraph(
         "$XDG_CACHE_HOME/ethotype/library",
