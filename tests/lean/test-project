@@ -664,6 +664,21 @@ def meaning(work, home):
     alike = swapped.replace("⟨1⟩", "⟨512⟩").replace("⟨3⟩", "⟨512⟩")
     Project(work / "alike", {"ethotype.toml": 'model = ["Words"]\n[properties]\nrule = "Rule.lean"\n', "Rule.lean": typed,
                              "Words.lean": alike}, home).run("build")
+    # A model in several modules with the same first part of their names. A rule can name each of them, and a second
+    # build after a change reads the names that the first one has kept.
+    several = Project(work / "several", {
+        "ethotype.toml": 'model = ["Words.Size", "Words.Limit", "Words"]\n[properties]\nrule = "Rule.lean"\nother = "Other.lean"\n',
+        "Words/Size.lean": "def Words.size (code : ByteArray) : Nat := code.size\n",
+        "Words/Limit.lean": "import Words.Size\ndef Words.limit : Nat := 512\n",
+        "Words.lean": "import Words.Limit\ndef Words.small (code : ByteArray) : Prop := Words.size code < Words.limit\n",
+        "Other.lean": "import Words.Size\ndef Other (code : ByteArray) : Prop := Words.size code < 9\n",
+        "Rule.lean": "import Words.Size\nimport Words.Limit\nimport Words\n"
+                     "def Rule (code : ByteArray) : Prop := Words.small code ∧ Words.size code < Words.limit\n"}, home)
+    several.run("build")
+    first = several.note()["properties"]
+    several.write({"Rule.lean": "import Words\nimport Words.Limit\ndef Rule (code : ByteArray) : Prop := Words.small code ∨ Words.limit < 9\n"})
+    several.run("build")
+    assert several.note()["properties"]["other"] == first["other"] and several.note()["properties"]["rule"] != first["rule"], first
     # Only the model reads code. A rule that uses its model and takes the bytes apart itself is no rule on it.
     for name, reads, found in (("beside", "code.size < Words.limit", "ByteArray.size"),
                                ("equal", "code == code ∧ Words.size code < Words.limit", "ByteArray.instBEq")):

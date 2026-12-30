@@ -1288,15 +1288,17 @@ impl<'a> Work<'a> {
         let mut folders = vec![work.path().to_path_buf()];
         if self.form.model != Source::None {
             let (texts, key) = (self.model_text()?, self.model.clone());
-            folders.push(texts.clone());
             // A rule names its model by the modules of the project. Each of these names is the text of the model, and
-            // stays that for the next build.
-            for import in &imports {
-                let parts = ["alias", &tools_key(), &key, import];
-                let fill =
-                    |_: &mut Self, folder: &Path| alias(folder, import, MODEL_TEXT, &[folder.into(), texts.clone()]);
-                folders.push(self.folder(&parts, fill)?);
+            // stays that for the next build. They are in one folder that comes before the text, because Lean looks for
+            // all modules with the same first part in the first folder that has one of them.
+            if !imports.is_empty() {
+                let named = self.folder(&["alias", &tools_key(), &key, &imports.join(" ")], |_, folder| {
+                    let folders = [folder.into(), texts.clone()];
+                    imports.iter().try_for_each(|import| alias(folder, import, MODEL_TEXT, &folders))
+                })?;
+                folders.push(named);
             }
+            folders.push(texts);
         }
         // The text of a model has no programs, so nothing on it can be compiled into one.
         let changed = format!("{} noncomputable section{}", &source[..end], &source[end..]);
