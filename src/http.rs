@@ -31,6 +31,8 @@ use ureq::{
 const REDIRECTS: u32 = 10;
 /// A server that never stops sending must not hold a command, or keep a forgotten thread busy.
 const TOTAL: Duration = Duration::from_secs(75);
+/// A server may close a connection that waits. One that has waited longer than this is not used again.
+const IDLE: Duration = Duration::from_secs(2);
 
 /// GET without redirects. Returns the body and the value of one response header.
 pub fn get(url: &str, headers: &[(&str, &str)], header: &str, limit: usize) -> Result<(Vec<u8>, String)> {
@@ -265,10 +267,13 @@ fn build(extra: Option<&Path>, proxy: Option<Proxy>) -> Result<Agent> {
             .chain(ConnectProxyConnector::default())
             .chain(TcpConnector::default())
             .chain(Tls(Arc::new(config)));
-    // Every request opens its own connection. An idle one may be gone after minutes of Lean.
+    // A connection serves the requests that follow at once, such as those for the parts of one model. Lean can run for
+    // minutes between two requests, and a connection that has waited may be gone by then.
     let config = Agent::config_builder()
         .http_status_as_error(false)
-        .max_idle_connections(0)
+        .max_idle_connections(4)
+        .max_idle_connections_per_host(2)
+        .max_idle_age(IDLE)
         .user_agent(format!("ethotype/{VERSION}"))
         .proxy(proxy)
         .build();
@@ -378,8 +383,14 @@ pub mod testing {
         text
     }
 
+    /// An answer of serve, which closes the connection after it.
     pub fn answer(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
-        [format!("HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\n\r\n", body.len()).as_bytes(), body].concat()
+        [kept(status, &format!("{headers}Connection: close\r\n"), body.len()).as_bytes(), body].concat()
+    }
+
+    /// The head of an answer after which the connection stays open.
+    pub fn kept(status: &str, headers: &str, length: usize) -> String {
+        format!("HTTP/1.1 {status}\r\n{headers}Content-Length: {length}\r\n\r\n")
     }
 }
 
@@ -389,7 +400,7 @@ mod tests {
     use crate::sys::{self, TempDir};
     use rustls::{ServerConfig, ServerConnection, pki_types::PrivateKeyDer};
     use serde_json::json;
-    use std::{net::TcpListener, process::Command, thread};
+    use std::{net::TcpListener, process::Command, sync::mpsc, thread};
 
     fn plain() -> Agent {
         build(None, None).unwrap()
@@ -458,6 +469,32 @@ mod tests {
             assert_eq!(first.matches(&format!("{line}\r\n")).count(), 1, "{first}");
         }
         assert_eq!(first.matches("accept").count(), 1, "{first}");
+    }
+
+    /// Requests that follow each other use one connection, until the server closes it.
+    #[test]
+    fn a_connection_serves_the_requests_that_follow() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, counted) = mpsc::channel();
+        thread::spawn(move || {
+            for requests in [2, 1] {
+                let (mut stream, _) = listener.accept().unwrap();
+                for _ in 0..requests {
+                    request(&mut stream);
+                    stream.write_all(format!("{}x", kept("200 OK", "", 1)).as_bytes()).unwrap();
+                }
+                sender.send(()).unwrap();
+            }
+        });
+        let agent = plain();
+        let read = || get_with(&agent, TOTAL, &format!("http://{address}/"), &[], "X", 9).unwrap().0;
+        assert_eq!((read(), read()), (b"x".to_vec(), b"x".to_vec()));
+        // The server has closed the first connection. The agent notices that before it asks again.
+        counted.recv().unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(read(), b"x");
+        counted.recv().unwrap();
     }
 
     #[test]
