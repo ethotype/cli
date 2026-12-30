@@ -108,17 +108,22 @@ impl Note {
     }
 }
 
-/// The proofs that a document lists: one for each rule and contract.
+/// The proofs that a document lists, each once for its rule and contract. Two of them can answer different questions:
+/// a rule can also read the code of another contract, and then each proof is about one such code. A document has room
+/// for a few about the same rule and contract and takes the first ones, so one that helps with some values only comes
+/// last.
 pub fn listed(proofs: &[Proved]) -> Vec<&Proved> {
-    let mut found: BTreeMap<(&str, &str), &Proved> = BTreeMap::new();
+    let mut found: BTreeMap<(&str, &str), Vec<&Proved>> = BTreeMap::new();
     for proof in proofs {
-        let chosen = found.entry((&proof.property, &proof.digest)).or_insert(proof);
-        // One that helps with some values only is the last choice.
-        if chosen.claim == Claim::If && proof.claim != Claim::If {
-            *chosen = proof;
+        let same = found.entry((&proof.property, &proof.digest)).or_default();
+        if same.iter().all(|known| known.proof != proof.proof) {
+            same.push(proof);
         }
     }
-    found.into_values().collect()
+    for same in found.values_mut() {
+        same.sort_by_key(|proof| proof.claim == Claim::If);
+    }
+    found.into_values().flatten().collect()
 }
 
 #[cfg(test)]
@@ -160,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn one_proof_for_each_rule_and_contract() {
+    fn each_proof_once_for_its_rule_and_contract() {
         let some = proved("a", Claim::If, "some");
         let (all, other) = (proved("b", Claim::Iff, "all"), proved("c", Claim::Pass, "other"));
         let keys = |proofs: &[&Proved]| -> Vec<String> {
@@ -168,8 +173,13 @@ mod tests {
             listed(&proofs).into_iter().map(|proof| proof.proof.clone()).collect()
         };
         assert_eq!(keys(&[&some]), ["some"]);
-        assert_eq!(keys(&[&some, &all, &other]), ["all"]);
-        assert_eq!(keys(&[&other, &some]), ["other"]);
+        // Two proofs about one rule and contract can be about different other code, so both count. The one that helps
+        // with some values only comes last.
+        assert_eq!(keys(&[&some, &all, &other]), ["all", "other", "some"]);
+        assert_eq!(keys(&[&other, &some, &all]), ["other", "all", "some"]);
+        // The same proof for two contracts with the same code is one proof.
+        let twin = Proved { contract: "twin".into(), ..other.clone() };
+        assert_eq!(keys(&[&other, &twin, &some]), ["other", "some"]);
         let elsewhere = Proved { digest: "01".into(), ..some.clone() };
         assert_eq!(keys(&[&elsewhere, &all]), ["all", "some"]);
     }
