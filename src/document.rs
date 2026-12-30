@@ -35,6 +35,8 @@ const FULL: usize = 262_144;
 pub const OUTDATED: &str = "outdated";
 /// A chain whose forks are named as EIP-2124 does it. The number of the chain follows.
 pub const ETHEREUM: &str = "eip155:";
+/// What every reader calls the model without parts. No document gives this name to a model.
+pub const CODE_ALONE: &str = "code-alone";
 /// What a publisher says about a model, in characters: what it describes, what it leaves out, and more about it.
 pub const ABOUT: [(&str, usize); 3] = [("summary", 160), ("gaps", 160), ("details", 1200)];
 
@@ -477,6 +479,11 @@ impl Model {
     /// Check the name and the texts. A row in a local file can do without the CID of its model.
     pub fn check_words(&self) -> Result {
         need!(content::validate_name(&self.name).is_ok(), "name must be a lowercase name like evm-osaka");
+        // Otherwise somebody could give that name to a model with a machine.
+        need!(
+            self.name != CODE_ALONE,
+            "name must not be {CODE_ALONE}, which every reader calls the model without parts"
+        );
         self.texts().try_for_each(|(name, most, text)| check_line(name, text, most))
     }
 
@@ -1670,6 +1677,14 @@ mod tests {
                 document.models[1].name = name.into();
             });
         }
+        // The readers have a name of their own for the model without parts, and only that exact one.
+        refused(
+            "Row 2 of models: name must not be code-alone, which every reader calls the model without parts",
+            |document| {
+                document.models[1].name = CODE_ALONE.into();
+            },
+        );
+        accepted(|document| document.models[1].name = format!("{CODE_ALONE}-2"));
         refused("Row 1 of models: model must link a dag-cbor block", |document| {
             document.models[0].model = raw("model");
         });

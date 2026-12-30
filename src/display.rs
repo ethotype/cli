@@ -1,8 +1,9 @@
 //! Presentation of public observations. No text here participates in verification.
 use crate::{
     VERSION,
-    catalog::{CODE_ALONE, Catalog, Note},
+    catalog::{Catalog, Note},
     content::{hex, printable, sha256},
+    document::CODE_ALONE,
     error::Result,
     ethereum::Snapshot,
     inputs, json, lean_source,
@@ -167,9 +168,6 @@ pub fn overview(rule: &Rule, reference: &str, about: Option<&(String, Note)>) ->
 /// are the words of the publisher that the rule came from, and nobody verifies them. Each is one printable line, because
 /// whoever reads a document or a file refuses any other.
 pub fn model(bare: bool, said: Option<&(String, Note)>) -> String {
-    // The format lets a document use the name of the model without parts for any model. A reader would take a model
-    // with a machine for one without.
-    let said = said.filter(|(_, note)| note.get("name").is_none_or(|name| name != CODE_ALONE));
     let mut lines = vec![];
     if bare {
         lines.push(format!("{CODE_ALONE}. It describes no machine, so the rule reads the code alone."));
@@ -457,9 +455,6 @@ mod tests {
         // The words of a publisher stand below the name that every reader uses.
         let both = model(true, Some(&said(&[("name", "bytes"), ("gaps", "None.")])));
         assert_eq!(both, format!("{bare}\n             bytes, in the words of example.org\n             Gaps: None."));
-        // Nobody else gives a model that name.
-        let taken = said(&[("name", "code-alone"), ("summary", "It describes no machine.")]);
-        assert_eq!((model(false, Some(&taken)), model(true, Some(&taken))), (String::new(), bare.to_string()));
     }
 
     #[test]
