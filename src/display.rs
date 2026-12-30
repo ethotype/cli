@@ -34,26 +34,31 @@ fn checker() -> &'static str {
     CHECKER.get_or_init(digest)
 }
 
+/// The SHA-256 of each Rust file that decides about a verdict. build.rs hashes them and names them in this order, so
+/// the program does not carry their text.
+const SOURCES: [[u8; 32]; 8] = include!(concat!(env!("OUT_DIR"), "/sources.rs"));
+
 fn digest() -> String {
-    let pin = lean_source!("lean-toolchain");
-    let files: [&[u8]; 15] = [
-        include_bytes!("verifier.rs"),
-        include_bytes!("lean/check.rs"),
-        include_bytes!("models.rs"),
-        include_bytes!("identity.rs"),
-        include_bytes!("composition.rs"),
-        include_bytes!("inputs.rs"),
-        pin,
-        include_bytes!("limits.rs"),
-        include_bytes!("lean/layers.rs"),
-        lean_source!("EthotypeLimits.lean"),
-        lean_source!("Verify.lean"),
-        lean_source!("EthotypeNames.lean"),
-        lean_source!("EthotypeCodec.lean"),
-        lean_source!("EthotypeModel.lean"),
-        lean_source!("Predicate.lean"),
+    let lean = |source: &[u8]| sha256(source);
+    let [verifier, check, models, identity, composition, inputs, limits, layers] = SOURCES;
+    let files: [[u8; 32]; 15] = [
+        verifier,
+        check,
+        models,
+        identity,
+        composition,
+        inputs,
+        lean(lean_source!("lean-toolchain")),
+        limits,
+        layers,
+        lean(lean_source!("EthotypeLimits.lean")),
+        lean(lean_source!("Verify.lean")),
+        lean(lean_source!("EthotypeNames.lean")),
+        lean(lean_source!("EthotypeCodec.lean")),
+        lean(lean_source!("EthotypeModel.lean")),
+        lean(lean_source!("Predicate.lean")),
     ];
-    hex(&sha256(&files.map(sha256).concat()))[..12].into()
+    hex(&sha256(&files.concat()))[..12].into()
 }
 
 /// Text from a catalog, a file or a service must never look like a verdict. Move such a line by a space.
@@ -399,6 +404,33 @@ mod tests {
             "\n\nArguments    runtime, storage:0, wallet:owner\nCheck        ethotype check exit \
                                ADDRESS --input owner=VALUE\n"
         ));
+    }
+
+    /// The build script, which hashes the sources of the checker.
+    #[allow(dead_code)]
+    mod build {
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/build.rs"));
+    }
+
+    #[test]
+    fn the_build_hashes_the_sources_of_the_checker() {
+        // Every length around the end of a block, where the padding of SHA-256 changes.
+        for size in (0..200).chain([4095, 4096, 4097]) {
+            let data: Vec<u8> = (0..size).map(|at| (at * 31 % 251) as u8).collect();
+            assert_eq!(build::sha256(&data), sha256(&data), "{size} bytes");
+        }
+        let sources: [&[u8]; 8] = [
+            include_bytes!("verifier.rs"),
+            include_bytes!("lean/check.rs"),
+            include_bytes!("models.rs"),
+            include_bytes!("identity.rs"),
+            include_bytes!("composition.rs"),
+            include_bytes!("inputs.rs"),
+            include_bytes!("limits.rs"),
+            include_bytes!("lean/layers.rs"),
+        ];
+        assert_eq!(sources.map(sha256), SOURCES);
+        assert_eq!(checker().len(), 12);
     }
 
     #[test]
