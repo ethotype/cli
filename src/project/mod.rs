@@ -1277,10 +1277,15 @@ impl<'a> Work<'a> {
         let work = TempDir::new()?;
         let mut folders = vec![work.path().to_path_buf()];
         if self.form.model != Source::None {
-            let texts = self.model_text()?;
-            folders.push(texts);
+            let (texts, key) = (self.model_text()?, self.model.clone());
+            folders.push(texts.clone());
+            // A rule names its model by the modules of the project. Each of these names is the text of the model, and
+            // stays that for the next build.
             for import in &imports {
-                alias(work.path(), import, MODEL_TEXT, &folders)?;
+                let parts = ["alias", &tools_key(), &key, import];
+                let fill =
+                    |_: &mut Self, folder: &Path| alias(folder, import, MODEL_TEXT, &[folder.into(), texts.clone()]);
+                folders.push(self.folder(&parts, fill)?);
             }
         }
         // The text of a model has no programs, so nothing on it can be compiled into one.
