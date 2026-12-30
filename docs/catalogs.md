@@ -67,6 +67,7 @@ First each command reads the document that the domain names now. Then it changes
 | Proofs | Are added | Are added |
 | `[[replaced]]` | Is added. A row goes only if you write it with the kind `withdrawn`. | The same |
 | `[[places]]` | Take the place of the rows about the same model | Are the whole list, if the file has any |
+| `[[models]]` | Take the place of the words about the same model | Are the whole list, if the file has any |
 | `indexers` | Is the whole list, if the file has one | The same |
 
 What a later version has added stays as it is. The message names each change:
@@ -167,6 +168,34 @@ reason = "Amsterdam changes the EVM."
 A row is a statement about one fork, and it stays true for good. The next fork has a row of its own, which takes its place for blocks from that time on. So write a fork down as soon as its date is known, also without a model. Checks of later blocks then answer UNKNOWN until a model describes that fork. `publish` names each model that a later row leaves out, and warns if the ID of a fork does not follow from the one before it.
 
 A rule that uses nothing but the bytes needs no place, and neither does a check of a file.
+
+## Say what a model is called
+
+A model has no name of its own, only its CID. A document can say what its publisher calls it, what it describes and what it leaves out.
+
+```toml
+[[models]]
+model = "<MODEL_CID>"         # a project can leave it out for its own model
+name = "evm-osaka"
+summary = "The EVM as Osaka runs it."
+gaps = "It leaves out the precompiles."
+details = "More about it, in up to 1,200 characters."
+```
+
+Only `name` is needed, and it is formed like the name of a rule. `summary` and `gaps` are one line of up to 160 characters each.
+
+**Each publisher speaks for itself.** Anybody can describe any model, also one that somebody else has made, and two publishers can call the same model differently. So `ethotype show` prints the words of the document that the rule came from, and says whose they are:
+
+```
+Definitions  bafyrei…
+Model        evm-osaka, in the words of example.org
+             The EVM as Osaka runs it.
+             Gaps: It leaves out the precompiles.
+```
+
+Nobody verifies these words, and they change no verdict. For a verdict it counts [which chain the model describes](#say-which-model-describes-a-chain) and whether somebody [calls it wrong](#say-what-is-replaced).
+
+A model without definitions describes no machine, so a rule on it reads the code alone. Every reader calls that one `code-alone`, whatever a document says about it.
 
 ## Use a short name
 

@@ -6,6 +6,11 @@ summary = "Is this contract free of instructions that run another contract's cod
 fail = "It has such an instruction, or data that looks like one, or it is an account that delegates with EIP-7702."
 details = "PASS means that no other contract's code can ever use this contract's storage and balance. So it is no proxy. Ordinary calls to other contracts are allowed. The rule covers all bytecode, not only known contracts. It is strict and also reads the data that compilers append to the code."
 
+[[models]]
+name = "opcodes"
+summary = "The instructions of a contract, without the data that a PUSH carries."
+gaps = "It runs nothing, so it says nothing about what the instructions do."
+
 [contracts.data]
 code = "data.hex"
 proofs = ["Data.lean"]

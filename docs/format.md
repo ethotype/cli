@@ -88,6 +88,8 @@ Two checkers can also differ about a model that repeats a name of Lean outside o
 
 **Unknown keys are ignored,** and whoever writes a new document for the same name keeps them. So a later version can add something, on one condition: it may only add places to look. An old reader has the same verdicts then, or UNKNOWN because it finds less. Whatever can take a verdict away needs `ethotype-document-v2`, which an old reader refuses.
 
+**What a document calls a model is only words.** `models` has what a publisher calls a model, what the model describes and what it leaves out. No check reads this list. `ethotype show` prints the words of the document that the rule came from, and for a model without parts the name `code-alone`, which every reader uses.
+
 **Names count only on the model of the rule.** The definition says whether a block of names is written correctly and belongs to the rule. Whoever shows them needs the model for three more questions: `Init`, `Std` and the model declare none of these names, no definition is called `x.size` beside a definition `x` that is a value, and no variable is called like the first part of a name that they declare. If any of this is not so, no name of the block is used.
 
 ## Indexers

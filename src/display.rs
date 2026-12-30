@@ -158,6 +158,28 @@ pub fn overview(rule: &Rule, reference: &str, about: Option<&(String, Note)>) ->
     Ok(lines.join("\n"))
 }
 
+/// What every reader calls the model without parts.
+const CODE_ALONE: &str = "code-alone";
+
+/// What the model of a rule is called, as lines below its CID. A model without parts has a name for every reader. `said`
+/// are the words of the publisher that the rule came from, and nobody verifies them. Each is one printable line, because
+/// whoever reads a document or a file refuses any other.
+pub fn model(bare: bool, said: Option<&(String, Note)>) -> String {
+    let mut lines = vec![];
+    if bare {
+        lines.push(format!("{CODE_ALONE}. It describes no machine, so the rule reads the code alone."));
+    }
+    if let Some((source, note)) = said {
+        let text = |part: &str| note.get(part).map(String::as_str);
+        lines.push(format!("{}, in the words of {source}", text("name").unwrap_or_default()));
+        lines.extend(text("summary").map(String::from));
+        lines.extend(text("gaps").map(|gaps| format!("Gaps: {gaps}")));
+        lines.extend(text("details").map(String::from));
+    }
+    let labels = ["\nModel        "].into_iter().chain(std::iter::repeat("\n             "));
+    labels.zip(lines).map(|(label, line)| format!("{label}{line}")).collect()
+}
+
 /// Everything that one check has found out.
 #[derive(Debug, Default)]
 pub struct Record {
@@ -377,6 +399,32 @@ mod tests {
             "\n\nArguments    runtime, storage:0, wallet:owner\nCheck        ethotype check exit \
                                ADDRESS --input owner=VALUE\n"
         ));
+    }
+
+    #[test]
+    fn what_a_model_is_called() {
+        let said = |pairs: &[(&str, &str)]| {
+            let note: Note = pairs.iter().map(|(name, text)| (name.to_string(), text.to_string())).collect();
+            ("example.org".to_string(), note)
+        };
+        assert_eq!(model(false, None), "");
+        let bare = "\nModel        code-alone. It describes no machine, so the rule reads the code alone.";
+        assert_eq!(model(true, None), bare);
+        assert_eq!(model(false, Some(&said(&[("name", "evm")]))), "\nModel        evm, in the words of example.org");
+        let all = said(&[
+            ("name", "evm"),
+            ("summary", "The EVM of Osaka."),
+            ("gaps", "It has no gas."),
+            ("details", "More."),
+        ]);
+        assert_eq!(
+            model(false, Some(&all)),
+            "\nModel        evm, in the words of example.org\n             The EVM of Osaka.\n             \
+             Gaps: It has no gas.\n             More."
+        );
+        // The words of a publisher stand below the name that every reader uses.
+        let both = model(true, Some(&said(&[("name", "bytes"), ("gaps", "None.")])));
+        assert_eq!(both, format!("{bare}\n             bytes, in the words of example.org\n             Gaps: None."));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use crate::{
     catalog::Catalog,
     composition,
     content::{Codec, cid},
-    document::{self, Document, Others, Page, Place, Proof, Replaced, Row, Rule},
+    document::{self, Document, Model, Others, Page, Place, Proof, Replaced, Row, Rule},
     error::Result,
     limits, need,
     notices::utc,
@@ -27,6 +27,8 @@ pub struct Part {
     /// What is no longer replaced, each by its ID.
     pub withdrawn: Vec<String>,
     pub places: Option<Vec<Place>>,
+    /// None says nothing about what a model is called.
+    pub models: Option<Vec<Model>>,
     /// They are added to those that are there.
     pub proofs: Vec<Proof>,
     pub indexers: Option<Vec<String>>,
@@ -80,6 +82,7 @@ pub fn make(old: Document, part: &Part, get: Get) -> Result<Whole> {
     replace(&mut new, part, &mut said)?;
     name(&mut new, &before, part, &mut said)?;
     place(&mut new, &before, part, &mut said)?;
+    describe(&mut new, &before, part, &mut said);
     prove(&mut new, part, &mut said);
     said.extend(lacking(&new, part, get));
     if let Some(indexers) = &part.indexers
@@ -254,6 +257,26 @@ fn place(new: &mut Document, before: &Document, part: &Part, said: &mut Vec<Stri
     Ok(())
 }
 
+/// What the models are called. The whole list of a publisher takes the place of the one before. A project speaks about the
+/// models that it names, and the words about the others stay.
+fn describe(new: &mut Document, before: &Document, part: &Part, said: &mut Vec<String>) {
+    let Some(models) = &part.models else { return };
+    new.models.retain(|known| !part.whole && !models.iter().any(|row| row.model == known.model));
+    for row in models {
+        let (mut row, known) = (row.clone(), before.models.iter().find(|known| known.model == row.model));
+        inherit(&mut row.others, known.map(|known| &known.others));
+        match known {
+            None => said.push(format!("model {}: {}", row.name, row.model)),
+            Some(known) if *known == row => {}
+            Some(known) if known.name == row.name => said.push(format!("model {}: described in another way", row.name)),
+            Some(known) => said.push(format!("model {}: it was {}", row.name, known.name)),
+        }
+        new.models.push(row);
+    }
+    let kept = |known: &&Model| !new.models.iter().any(|row| row.model == known.model);
+    said.extend(before.models.iter().filter(kept).map(|gone| format!("model {}: no longer described", gone.name)));
+}
+
 /// Forks of Ethereum chains that do not follow from the one before. Then a row lacks, or a time is wrong.
 fn gaps(places: &[Place]) -> Vec<String> {
     let mut forks: BTreeMap<(&str, u64), &str> = BTreeMap::new();
@@ -416,6 +439,10 @@ mod tests {
         }
     }
 
+    fn model(of: &str, name: &str) -> Model {
+        Model { model: key(of), name: name.into(), ..Model::default() }
+    }
+
     fn nothing(_: &str, _: usize) -> Result<Vec<u8>> {
         Err(crate::invalid!("offline"))
     }
@@ -511,6 +538,35 @@ mod tests {
         assert_eq!(put(&later, &say(true, &[place(10, None, Some("m"))])).document.places.len(), 1);
     }
 
+    #[test]
+    fn names_of_models_of_a_project_and_of_a_whole_list() {
+        let say = |whole: bool, rows: &[Model]| Part { whole, models: Some(rows.to_vec()), ..Part::default() };
+        let first = put(&Document::default(), &say(true, &[model("m", "evm"), model("n", "tiny")]));
+        assert_eq!(first.said, [format!("model evm: {}", key("m")), format!("model tiny: {}", key("n"))]);
+        let old = first.document;
+        // A project speaks about the models that it names. The words about the others stay.
+        let gaps = Model { gaps: Some("It has no gas.".into()), ..model("n", "tiny") };
+        let own = put(&old, &say(false, std::slice::from_ref(&gaps)));
+        assert_eq!(own.said, ["model tiny: described in another way"]);
+        assert!(own.document.models.contains(&gaps) && own.document.models.contains(&model("m", "evm")));
+        assert_eq!(put(&old, &say(false, &[model("n", "small")])).said, ["model small: it was tiny"]);
+        // The same again changes nothing, and neither does a command that says nothing about models.
+        assert!(put(&own.document, &say(false, &[gaps])).said.is_empty());
+        for part in [Part { whole: true, ..Part::default() }, named(&[rule("a", "1")])] {
+            assert_eq!(put(&old, &part).document.models, old.models);
+        }
+        // Only a whole list takes words away.
+        let whole = put(&old, &say(true, &[model("m", "evm")]));
+        assert_eq!(
+            (whole.document.models.len(), &whole.said[..]),
+            (1, &["model tiny: no longer described".to_string()][..])
+        );
+        assert!(put(&old, &say(true, &[])).document.models.is_empty());
+        // The rows are in the order of a document, whatever the order here.
+        let turned = put(&Document::default(), &say(false, &[model("n", "tiny"), model("m", "evm")])).document;
+        assert_eq!(turned.models, old.models);
+    }
+
     /// A later version can add keys to a row. Whoever publishes the row again with this version keeps them.
     #[test]
     fn keys_of_a_later_version_stay() {
@@ -519,10 +575,12 @@ mod tests {
             rules: Some(vec![rule("a", "1")]),
             replaced: vec![replaced("2", "wrong")],
             places: Some(vec![place(10, None, Some("m"))]),
+            models: Some(vec![model("m", "evm")]),
             proofs: vec![proof("3")],
             ..Part::default()
         };
         let mut old = put(&Document::default(), &part).document;
+        old.models[0].others = later();
         old.rules[0].others = later();
         old.replaced[0].others = later();
         old.places[0].others = later();

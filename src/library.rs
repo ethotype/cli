@@ -77,21 +77,31 @@ pub fn saw(source: &str, catalog: Option<&Catalog>, proofs: &[String]) {
 
 /// Who describes this rule, and how. The words come from a catalog and nobody verifies them.
 pub fn about(key: &str) -> Option<(String, Note)> {
-    let (source, note) = said(key, |known| &known.notes)?;
-    Some((if publisher::is_key(&source) { "the document".into() } else { source }, note))
+    said(key, |known, label| known.notes.get(label).cloned()).map(by_name)
+}
+
+/// What a catalog with this rule calls the model of the rule, and what it says about it. Whoever names the rule speaks,
+/// and nobody else: anybody can write something about the model of others.
+pub fn model(key: &str, model: &str) -> Option<(String, Note)> {
+    said(key, |known, _| known.models.get(model).cloned()).map(by_name)
+}
+
+/// A document without a domain has no name that a user would know.
+fn by_name((source, note): (String, Note)) -> (String, Note) {
+    (if publisher::is_key(&source) { "the document".into() } else { source }, note)
 }
 
 /// The CID of the names that a catalog has for this rule.
 pub fn names(key: &str) -> Option<String> {
-    said(key, |known| &known.names).map(|(_, names)| names)
+    said(key, |known, label| known.names.get(label).cloned()).map(|(_, names)| names)
 }
 
-/// What the last catalog with a word about this rule says there, and which one that is.
-fn said<T: Clone>(key: &str, part: impl Fn(&Catalog) -> &BTreeMap<String, T>) -> Option<(String, T)> {
+/// What the last catalog with a word about this rule says, and which one that is. `part` reads it for a name that the
+/// catalog gives to the rule.
+fn said<T>(key: &str, part: impl Fn(&Catalog, &str) -> Option<T>) -> Option<(String, T)> {
     let find = |source: &String, known: &Catalog| {
-        let (_, found) =
-            part(known).iter().find(|(label, _)| known.entries.get(*label).is_some_and(|cid| cid == key))?;
-        Some((source.clone(), found.clone()))
+        let mut labels = known.entries.iter().filter(|(_, cid)| *cid == key);
+        labels.find_map(|(label, _)| Some((source.clone(), part(known, label)?)))
     };
     let seen = SEEN.with_borrow(|seen| seen.iter().rev().find_map(|(source, (known, _))| find(source, known)));
     seen.or_else(|| remembered().iter().find_map(|(source, (known, _))| find(source, known)))
@@ -379,6 +389,29 @@ mod tests {
         assert_eq!((sources().named, sources().known), (vec![], vec![cid(&raw, Codec::Dag)]));
         ask_too(vec!["https://index.example.org".into()]);
         assert_eq!(sources().indexers, ["https://index.example.org"]);
+    }
+
+    #[test]
+    fn only_who_names_a_rule_speaks_about_its_model() {
+        let (_folder, root) = cache();
+        let machine = cid(b"model", Codec::Dag);
+        let words = |name: &str| Note::from([("name".to_string(), name.to_string())]);
+        let mut known = plain("exit");
+        known.models.insert(machine.clone(), words("small-evm"));
+        saw("example.org", Some(&known), &[]);
+        // Somebody else describes the model too and has another rule. Its words are not about this rule.
+        let mut other = Catalog { entries: [("other".into(), cid(b"other", Codec::Dag))].into(), ..Catalog::default() };
+        other.models.insert(machine.clone(), words("their-evm"));
+        saw("other.org", Some(&other), &[]);
+        assert_eq!(model(&key(), &machine), Some(("example.org".into(), words("small-evm"))));
+        assert_eq!(model(&cid(b"other", Codec::Dag), &machine).unwrap().0, "other.org");
+        assert_eq!((model(&key(), &cid(b"unknown", Codec::Dag)), model("unknown", &machine)), (None, None));
+        // A document without a domain has no name, and a later command finds the remembered copy.
+        saw(&cid(b"document", Codec::Dag), Some(&known), &[]);
+        assert_eq!(model(&key(), &machine).unwrap().0, "the document");
+        remember("example.org", &document(&known, &[])).unwrap();
+        start(Some(root));
+        assert_eq!(model(&key(), &machine), Some(("example.org".into(), words("small-evm"))));
     }
 
     #[test]

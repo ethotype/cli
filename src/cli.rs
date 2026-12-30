@@ -998,7 +998,8 @@ fn adopted(world: &dyn World, keys: &[String], code: bool) -> Result<(Vec<docume
 /// A row about something that nobody has published would be about nothing, and nobody would see the mistake.
 fn known(world: &dyn World, part: &Part) -> Result {
     let get = |key: &str, limit: usize| world.get(key, limit);
-    for model in part.places.iter().flatten().filter_map(|place| place.model.as_ref()) {
+    let places = part.places.iter().flatten().filter_map(|place| place.model.as_ref());
+    for model in places.chain(part.models.iter().flatten().map(|row| &row.model)) {
         need!(
             property_dag::is_model(&get, model)?,
             "{model} is not the CID of a published model. ethotype show prints it as Definitions"
@@ -1155,6 +1156,7 @@ fn publish_file(world: &dyn World, args: &Args) -> Result<String> {
         replaced: said.replaced,
         withdrawn: said.withdrawn,
         places: said.places,
+        models: catalog::models(said.models, None)?,
         proofs,
         indexers: said.indexers,
     };
@@ -1206,7 +1208,9 @@ fn render(world: &dyn World, key: &str, rule: &Rule, definition: Option<&str>) -
     };
     // The author chooses the names in a rule, even PASS.
     let text = quoted(&named.map_or_else(|| world.inspect(rule, definition), Ok)?);
-    Ok(format!("{text}\n\nProperty     {key}\nDefinitions  {}", identity::model_cid(rule.model())))
+    let model = identity::model_cid(rule.model());
+    let called = display::model(rule.model().parts().is_empty(), library::model(key, &model).as_ref());
+    Ok(format!("{text}\n\nProperty     {key}\nDefinitions  {model}{called}"))
 }
 
 fn show(world: &dyn World, reference: &str, definition: Option<&str>) -> Result {
@@ -2930,6 +2934,65 @@ mod tests {
         world.noticed.clear();
         world.notices = Some("none".into());
         assert!(!publish(&world, &rules, "").contains("WARNING"));
+    }
+
+    /// A list says what a model is called, and whoever reads a rule of the list reads that below the CID of the model.
+    #[test]
+    fn what_a_publisher_calls_a_model() {
+        let mut world = Fake::new();
+        let text = crate::models::Text::cut(b"def two := 2\n").unwrap();
+        let rule = Rule::new(TERM, std::sync::Arc::new(text));
+        let (prop, model) = (world.publish(&rule), identity::model_cid(rule.model()));
+        let (plain, bare) = (world.publish(&term()), identity::model_cid(term().model()));
+        let rules = format!("[properties]\nrule = \"{prop}\"\nplain = \"{plain}\"\n");
+        let words = "name = \"two-evm\"\nsummary = \"A machine that knows two.\"\ngaps = \"It has no gas.\"\n";
+        world.file("list.toml", format!("{rules}[[models]]\nmodel = \"{model}\"\n{words}"));
+        let (status, out, err) = run(&world, &["publish", "catalog", "list.toml"]);
+        assert!(status == 0 && err.contains(&format!("\n  model two-evm: {model}\n")), "{err}");
+        let document = sent(&world, &out);
+        assert_eq!(
+            document.models.iter().map(|row| (&*row.model, &*row.name)).collect::<Vec<_>>(),
+            [(&*model, "two-evm")]
+        );
+        // The words stand with the name of who said them, and every reader has a name for a model without parts.
+        world.domains.insert(DOMAIN.into(), out.trim().into());
+        library::start(None);
+        let (_, shown, _) = run(&world, &["show", "example.org/rule"]);
+        let said = format!(
+            "\nDefinitions  {model}\nModel        two-evm, in the words of example.org\n             A machine that \
+             knows two.\n             Gaps: It has no gas.\n"
+        );
+        assert!(shown.contains(&said), "{shown}");
+        let (_, shown, _) = run(&world, &["show", "example.org/plain"]);
+        assert!(
+            shown.contains(&format!("\nDefinitions  {bare}\nModel        code-alone. It describes no machine")),
+            "{shown}"
+        );
+        assert!(!shown.contains("two-evm"), "{shown}");
+        // Other words for the same model take the place of the first ones, and a list without any takes them away.
+        world.file("list.toml", format!("{rules}[[models]]\nmodel = \"{model}\"\nname = \"small-evm\"\n"));
+        let (_, next, err) = run(&world, &["publish", "catalog", "list.toml", "--on", out.trim()]);
+        assert!(err.contains("  model small-evm: it was two-evm\n"), "{err}");
+        world.file("list.toml", format!("models = []\n{rules}"));
+        let (_, last, err) = run(&world, &["publish", "catalog", "list.toml", "--on", next.trim()]);
+        assert!(
+            err.contains("  model small-evm: no longer described\n") && sent(&world, &last).models.is_empty(),
+            "{err}"
+        );
+        // A file that says nothing about models leaves them as they are.
+        world.file("list.toml", &rules);
+        let (_, kept, _) = run(&world, &["publish", "catalog", "list.toml", "--on", next.trim()]);
+        assert_eq!(sent(&world, &kept).models, sent(&world, &next).models);
+        // Only a model can have a name, and only a project has a model that a table can be about without its CID.
+        for (table, why) in [
+            (format!("model = \"{prop}\"\nname = \"x\"\n"), format!("{prop} is not the CID of a published model")),
+            ("name = \"x\"\n".into(), "The table [[models]] for x lacks model.".into()),
+        ] {
+            world.calls.take();
+            world.file("list.toml", format!("{rules}[[models]]\n{table}"));
+            let (status, _, err) = run(&world, &["publish", "catalog", "list.toml"]);
+            assert!(status != 0 && err.contains(&why) && world.called("put") == 0, "{err}");
+        }
     }
 
     /// Proofs that others have published go into the document with everything that a reader needs for them.

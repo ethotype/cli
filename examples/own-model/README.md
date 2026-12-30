@@ -8,7 +8,8 @@ that delegate with EIP-7702. It covers all bytecode, not a list of known contrac
 The rule needs a list of all instructions, which Lean's own library doesn't offer.
 So it brings [its own](Opcodes.lean), and [ethotype.toml](ethotype.toml) names that file as
 the `model`. The definitions are published with the rule and are part of its CID. A wallet
-needs no update to check it.
+needs no update to check it. The table `[[models]]` says what the author calls the model and
+what it leaves out, and `ethotype show` prints that for whoever reads the published rule.
 
 ```sh
 cd examples/own-model

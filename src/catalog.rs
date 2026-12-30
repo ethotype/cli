@@ -2,7 +2,7 @@
 //! they came from, and what somebody wants to publish.
 use crate::{
     content::{self, Codec, suggestion, valid, validate_name},
-    document::{self, Document, Place, Replaced, Row},
+    document::{self, Document, Model, Place, Replaced, Row},
     domains,
     error::{Error, Result},
     invalid, library, limits, need,
@@ -31,6 +31,8 @@ pub struct Catalog {
     /// The CIDs of the names of definitions, types and variables, for the rules that have them. They change how
     /// ethotype show prints a rule, and nothing else.
     pub names: BTreeMap<String, String>,
+    /// What the publisher calls a model and says about it, by the CID of the model.
+    pub models: BTreeMap<String, Note>,
 }
 
 fn validate_names<'a>(names: impl Iterator<Item = &'a String>) -> Result {
@@ -86,12 +88,12 @@ impl Catalog {
                 );
             }
         }
-        Ok(Self { entries, notes, names })
+        Ok(Self { entries, notes, names, models: BTreeMap::new() })
     }
 
     /// The rules of a document. It has been checked as a whole.
     pub fn of(document: &Document) -> Self {
-        let mut found = Self::default();
+        let mut found = Self { models: noted(&document.models), ..Self::default() };
         for rule in &document.rules {
             let texts = [("summary", &rule.summary), ("fail", &rule.fail), ("details", &rule.details)];
             let note: Note = texts.into_iter().filter_map(|(name, text)| Some((name.into(), text.clone()?))).collect();
@@ -208,7 +210,7 @@ pub fn document(text: &str) -> Result<toml::Table> {
     let Some(rules) = whole.get("properties").and_then(toml::Value::as_table).filter(|_| known && lists) else {
         return Err(invalid!(
             "Expected a single [properties] table, with optional lists of proofs and indexers above it and optional \
-             tables [[replaced]] and [[places]] below it"
+             tables [[replaced]], [[places]] and [[models]] below it"
         ));
     };
     // A project can begin without a rule. What needs one says so.
@@ -219,7 +221,7 @@ pub fn document(text: &str) -> Result<toml::Table> {
 }
 
 /// What a local file can have for a document beside the rules.
-const LISTS: [&str; 4] = ["indexers", "places", "proofs", "replaced"];
+const LISTS: [&str; 5] = ["indexers", "models", "places", "proofs", "replaced"];
 /// The kind that takes a replacement back.
 const WITHDRAWN: &str = "withdrawn";
 
@@ -228,6 +230,8 @@ const WITHDRAWN: &str = "withdrawn";
 pub struct Said {
     pub indexers: Option<Vec<String>>,
     pub places: Option<Vec<Place>>,
+    /// What the file calls models. A row whose model is empty is about the model of the project, see `models`.
+    pub models: Option<Vec<Model>>,
     /// The CIDs of proofs that somebody has published.
     pub proofs: Vec<String>,
     pub replaced: Vec<Replaced>,
@@ -272,6 +276,58 @@ fn listed(whole: &toml::Table) -> Result<Option<Vec<Place>>> {
     Place::sorted(places.collect::<Result<_>>().map_err(wrong)?).map(Some).map_err(wrong)
 }
 
+/// The tables [[models]] of a local file, in the order of the file. None if there is no such list.
+fn named(whole: &toml::Table) -> Result<Option<Vec<Model>>> {
+    const LIST: &str = "models";
+    let mut found: Vec<Model> = vec![];
+    for row in rows(whole, LIST, &["model", "name", "summary", "gaps", "details"])? {
+        let model = field(row, LIST, "model")?;
+        need!(
+            model.as_deref().is_none_or(|key| valid(key, Codec::Dag)),
+            "model in [[{LIST}]] must be the CID of a model, which ethotype show prints as Definitions"
+        );
+        let row = Model {
+            model: model.unwrap_or_default(),
+            name: needed(row, LIST, "name")?,
+            summary: field(row, LIST, "summary")?,
+            gaps: field(row, LIST, "gaps")?,
+            details: field(row, LIST, "details")?,
+            others: document::Others::new(),
+        };
+        row.check_words().map_err(|err| invalid!("In [[{LIST}]] for {}: {}", row.name, err.text))?;
+        let twice = found.iter().any(|known| known.model == row.model);
+        let which = if row.model.is_empty() { "without model" } else { &format!("for {}", row.model) };
+        need!(!twice, "There are two tables [[{LIST}]] {which}");
+        found.push(row);
+    }
+    Ok(whole.contains_key(LIST).then_some(found))
+}
+
+/// The rows about models as a document has them. A row without a model is about `own`, the model with the definitions
+/// of the project. There is none if no rule uses them, and a file without a project has none either.
+pub fn models(rows: Option<Vec<Model>>, own: Option<&str>) -> Result<Option<Vec<Model>>> {
+    let Some(mut rows) = rows else { return Ok(None) };
+    for row in rows.iter_mut().filter(|row| row.model.is_empty()) {
+        let Some(own) = own else {
+            return Err(invalid!(
+                "The table [[models]] for {} lacks model. It can only be left out in a project, where a rule uses the \
+                 definitions of the project's own model",
+                row.name
+            ));
+        };
+        row.model = own.into();
+    }
+    rows.sort_by_cached_key(Row::order);
+    let twice = rows.windows(2).find(|pair| pair[0].model == pair[1].model);
+    need!(twice.is_none(), "There are two tables [[models]] for the model of this project");
+    Ok(Some(rows))
+}
+
+/// What a catalog keeps of the rows about models.
+pub fn noted(rows: &[Model]) -> BTreeMap<String, Note> {
+    rows.iter().map(|row| (row.model.clone(), row.note())).collect()
+}
+
 /// Everything that a local file says for a document beside the rules.
 fn said(whole: &toml::Table) -> Result<Said> {
     const LIST: &str = "replaced";
@@ -287,7 +343,7 @@ fn said(whole: &toml::Table) -> Result<Said> {
         indexers.iter().flatten().all(|address| document::is_address(address)),
         "Expected HTTPS addresses in small letters without a path in indexers, like https://index.example.org"
     );
-    let mut result = Said { indexers, places: listed(whole)?, proofs, ..Said::default() };
+    let mut result = Said { indexers, places: listed(whole)?, models: named(whole)?, proofs, ..Said::default() };
     for row in rows(whole, LIST, &["old", "by", "kind", "reason"])? {
         let (old, kind) = (needed(row, LIST, "old")?, needed(row, LIST, "kind")?);
         let known = result.replaced.iter().any(|row| row.old == old) || result.withdrawn.contains(&old);
@@ -461,11 +517,13 @@ pub fn described(path: &Path) -> Result<Catalog> {
 }
 
 fn describe(path: &Path, entries: BTreeMap<String, String>) -> Result<Catalog> {
-    let (mut notes, _) = extras(path)?;
+    let (mut notes, said) = extras(path)?;
     notes.retain(|label, _| entries.contains_key(label));
     let names = table(&read_text(path)?)?.into_iter().filter_map(|(label, value)| Some((label, names(&value)?)));
     let names = names.filter(|(label, _)| entries.contains_key(label)).collect();
-    Catalog::new(entries, notes, names)
+    // A row without a model is about the rules of a project, and these here are published ones.
+    let models: Vec<_> = said.models.into_iter().flatten().filter(|row| !row.model.is_empty()).collect();
+    Ok(Catalog { models: noted(&models), ..Catalog::new(entries, notes, names)? })
 }
 
 /// The CID of the published rule with this name in a local file, if there is one. What the file says about it and where
@@ -653,7 +711,7 @@ mod tests {
         fs::write(&path, &text).unwrap();
         let notes = BTreeMap::from([("exit".to_string(), map([("summary", "Leave?")]))]);
         let entries = map([("plain", &next()), ("exit", &key)]);
-        let known = Catalog { entries, notes, names: map([("exit", &names)]) };
+        let known = Catalog { entries, notes, names: map([("exit", &names)]), ..Catalog::default() };
         assert_eq!(described(&path).unwrap(), known);
         assert_eq!(extras(&path).unwrap().1, Said { proofs: vec![proof], ..Said::default() });
         // The new CID keeps the rest of the file. Only the names of the old rule do not fit it.
@@ -743,6 +801,61 @@ mod tests {
         assert!(read(&twice.repeat(2)).unwrap_err().text.contains("There are two tables [[replaced]]"));
         let twice = "[[places]]\nchain = \"eip155:1\"\nfrom = 1\nmodel = \"MODEL\"\n";
         assert!(read(&twice.repeat(2)).is_err());
+    }
+
+    #[test]
+    fn what_a_file_calls_a_model() {
+        let world = Fake::new();
+        let path = world.folder.path().join(FILE);
+        let (key, model, other, proof) = (first(), cid(b"model", Codec::Dag), next(), cid(b"proof", Codec::Raw));
+        let read = |text: &str| {
+            let text = text.replace("KEY", &key).replace("MODEL", &model).replace("PROOF", &proof);
+            fs::write(&path, text).unwrap();
+            whole(&path)
+        };
+        let (rules, said) = read(
+            "[properties]\na = \"KEY\"\n\
+             [[models]]\nname = \"own-evm\"\ngaps = \"It has no gas.\"\n\
+             [[models]]\nmodel = \"MODEL\"\nname = \"evm-osaka\"\nsummary = \"The EVM of Osaka.\"\ndetails = \"More.\"\n",
+        )
+        .unwrap();
+        let rows = said.models.unwrap();
+        assert_eq!(
+            rows.iter().map(|row| (&*row.model, &*row.name)).collect::<Vec<_>>(),
+            [("", "own-evm"), (&*model, "evm-osaka")]
+        );
+        // A list of published rules knows the rows that name their model.
+        let words = map([("name", "evm-osaka"), ("summary", "The EVM of Osaka."), ("details", "More.")]);
+        assert_eq!(rules.unwrap().models, BTreeMap::from([(model.clone(), words)]));
+        // In a project the other row is about the model of its rules. Elsewhere it is about nothing.
+        let own = models(Some(rows.clone()), Some(&other)).unwrap().unwrap();
+        assert!(own.iter().any(|row| row.model == other && row.gaps.as_deref() == Some("It has no gas.")));
+        assert!(own.windows(2).all(|pair| pair[0].order() < pair[1].order()) && own.len() == 2);
+        let lacks = models(Some(rows.clone()), None).unwrap_err().text;
+        assert!(lacks.starts_with("The table [[models]] for own-evm lacks model."), "{lacks}");
+        let twice = models(Some(rows), Some(&model)).unwrap_err().text;
+        assert_eq!(twice, "There are two tables [[models]] for the model of this project");
+        // Nothing about models is not the same as an empty list of them.
+        assert_eq!(models(None, None).unwrap(), None);
+        assert_eq!(read("[properties]\na = \"KEY\"\n").unwrap().1.models, None);
+        assert_eq!(read("models = []\n").unwrap().1.models, Some(vec![]));
+        for (bad, why) in [
+            ("[[models]]\nmodel = \"MODEL\"", "A table [[models]] lacks name"),
+            ("[[models]]\nmodel = \"PROOF\"\nname = \"a\"", "must be the CID of a model"),
+            ("[[models]]\nmodel = 1\nname = \"a\"", "a text as model"),
+            ("[[models]]\nmodel = \"\"\nname = \"a\"", "must be the CID of a model"),
+            ("[[models]]\nname = \"Upper\"", "In [[models]] for Upper: name must be a lowercase name"),
+            ("[[models]]\nname = \"a\"\ngaps = \"\"", "In [[models]] for a: gaps must be one line of 1 to 160"),
+            ("[[models]]\nname = \"a\"\nsummary = \"a\\nb\"", "summary must be one line"),
+            ("[[models]]\nname = \"a\"\nfail = \"x\"", "with model, name, summary, gaps, details"),
+            ("[[models]]\nname = \"a\"\n[[models]]\nname = \"b\"", "two tables [[models]] without model"),
+            ("models = \"MODEL\"", "[[replaced]], [[places]] and [[models]] below it"),
+        ] {
+            let err = read(bad).unwrap_err().text;
+            assert!(err.contains(why), "{bad}: {err}");
+        }
+        let twice = "[[models]]\nmodel = \"MODEL\"\nname = \"a\"\n".repeat(2);
+        assert_eq!(read(&twice).unwrap_err().text, format!("There are two tables [[models]] for {model}"));
     }
 
     #[test]

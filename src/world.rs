@@ -394,8 +394,17 @@ pub mod fake {
                     ..document::Rule::default()
                 }
             };
-            let rules = rules.entries.iter().map(row).collect();
-            let document = Document { rules, older: older.to_vec(), ..Document::default() };
+            let word = |(model, note): (&String, &crate::catalog::Note)| document::Model {
+                model: model.clone(),
+                name: note["name"].clone(),
+                summary: note.get("summary").cloned(),
+                gaps: note.get("gaps").cloned(),
+                details: note.get("details").cloned(),
+                ..document::Model::default()
+            };
+            let (models, rules) = (rules.models.iter().map(word).collect(), rules.entries.iter().map(row).collect());
+            let mut document = Document { rules, models, older: older.to_vec(), ..Document::default() };
+            document.sort();
             self.block(&document.raw().unwrap(), Codec::Dag)
         }
 

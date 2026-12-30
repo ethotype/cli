@@ -1,5 +1,5 @@
 //! The document of a publisher, `ethotype-document-v1`: one block with everything that a publisher can change. It says which rules
-//! there are, what replaces a rule, which chain a model describes and where proofs are. Everything that it links is fixed.
+//! there are, what replaces a rule, which chain a model describes, what a model is called and where proofs are. Everything that it links is fixed.
 //!
 //! A document is read as a whole or not at all, so that nobody acts on half of what a publisher says. What it repeats of
 //! a rule or a proof is only a copy, and whoever has the block compares the two. Nothing here reads from a network.
@@ -35,6 +35,8 @@ const FULL: usize = 262_144;
 pub const OUTDATED: &str = "outdated";
 /// A chain whose forks are named as EIP-2124 does it. The number of the chain follows.
 pub const ETHEREUM: &str = "eip155:";
+/// What a publisher says about a model, in characters: what it describes, what it leaves out, and more about it.
+pub const ABOUT: [(&str, usize); 3] = [("summary", 160), ("gaps", 160), ("details", 1200)];
 
 /// The entries that this version does not know. A reader ignores them. Whoever publishes a new document for the same name
 /// keeps them.
@@ -46,6 +48,7 @@ pub struct Document {
     pub rules: Vec<Rule>,
     pub replaced: Vec<Replaced>,
     pub places: Vec<Place>,
+    pub models: Vec<Model>,
     pub proofs: Vec<Proof>,
     /// The CIDs of pages, in the order in which they are read.
     pub older: Vec<String>,
@@ -104,6 +107,21 @@ pub struct Place {
     /// None if nobody has described the chain from then on.
     pub model: Option<String>,
     pub reason: Option<String>,
+    pub others: Others,
+}
+
+/// What a publisher calls a model and says about it. Each publisher speaks for itself, and nobody verifies the words.
+/// They never change a verdict.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Model {
+    /// The CID of the model.
+    pub model: String,
+    pub name: String,
+    /// What the model describes.
+    pub summary: Option<String>,
+    /// What it leaves out.
+    pub gaps: Option<String>,
+    pub details: Option<String>,
     pub others: Others,
 }
 
@@ -449,6 +467,62 @@ pub fn check_places(places: &[Place]) -> Result {
     Ok(())
 }
 
+impl Model {
+    /// The texts by their keys, with the most characters that each can have.
+    pub fn texts(&self) -> impl Iterator<Item = (&'static str, usize, Option<&str>)> {
+        let texts = [&self.summary, &self.gaps, &self.details];
+        ABOUT.into_iter().zip(texts).map(|((name, most), text)| (name, most, text.as_deref()))
+    }
+
+    /// Check the name and the texts. A row in a local file can do without the CID of its model.
+    pub fn check_words(&self) -> Result {
+        need!(content::validate_name(&self.name).is_ok(), "name must be a lowercase name like evm-osaka");
+        self.texts().try_for_each(|(name, most, text)| check_line(name, text, most))
+    }
+
+    /// The name and the texts as a catalog keeps them.
+    pub fn note(&self) -> catalog::Note {
+        let texts = self.texts().filter_map(|(name, _, text)| Some((name.to_string(), text?.to_string())));
+        texts.chain([("name".to_string(), self.name.clone())]).collect()
+    }
+}
+
+impl Row for Model {
+    const LIST: &'static str = "models";
+
+    fn read(mut entries: Entries) -> Result<Self> {
+        Ok(Self {
+            model: entries.take("model", link)?,
+            name: entries.take("name", text)?,
+            summary: entries.maybe("summary", text)?,
+            gaps: entries.maybe("gaps", text)?,
+            details: entries.maybe("details", text)?,
+            others: entries.0,
+        })
+    }
+
+    fn value(&self) -> Result<Value> {
+        let known = [
+            ("model", Some(to_link(&self.model))),
+            ("name", Some(to_text(&self.name))),
+            ("summary", self.summary.as_deref().map(to_text)),
+            ("gaps", self.gaps.as_deref().map(to_text)),
+            ("details", self.details.as_deref().map(to_text)),
+        ];
+        map(known, &self.others)
+    }
+
+    fn check(&self) -> Result {
+        check_link("model", Some(&self.model), Codec::Dag)?;
+        self.check_words()
+    }
+
+    /// A document has one row for a model, so it cannot say two things about it.
+    fn order(&self) -> [Vec<u8>; 3] {
+        [binary(&self.model).unwrap_or_default(), vec![], vec![]]
+    }
+}
+
 impl Row for Proof {
     const LIST: &'static str = "proofs";
 
@@ -557,6 +631,7 @@ impl Document {
             rules: entries.rows()?,
             replaced: entries.rows()?,
             places: entries.rows()?,
+            models: entries.rows()?,
             proofs: entries.rows()?,
             older: entries.list("older", link)?,
             indexers: entries.list("indexers", text)?,
@@ -571,6 +646,7 @@ impl Document {
             (Rule::LIST, values(&self.rules)?),
             (Replaced::LIST, values(&self.replaced)?),
             (Place::LIST, values(&self.places)?),
+            (Model::LIST, values(&self.models)?),
             (Proof::LIST, values(&self.proofs)?),
             ("older", to_list(self.older.iter().map(|page| to_link(page)))),
             ("indexers", to_list(self.indexers.iter().map(|address| to_text(address)))),
@@ -583,6 +659,7 @@ impl Document {
         check_rows(&self.rules)?;
         check_rows(&self.replaced)?;
         check_places(&self.places)?;
+        check_rows(&self.models)?;
         check_proofs(&self.proofs)?;
         few("older", self.older.len(), PAGES, "pages")?;
         self.older.iter().try_for_each(|page| check_link("older", Some(page), Codec::Dag))?;
@@ -603,6 +680,7 @@ impl Document {
         self.rules.sort_by_cached_key(Row::order);
         self.replaced.sort_by_cached_key(Row::order);
         self.places.sort_by_cached_key(Row::order);
+        self.models.sort_by_cached_key(Row::order);
         self.proofs.sort_by_cached_key(Row::order);
     }
 
@@ -1043,6 +1121,10 @@ mod tests {
         Place { chain: chain.into(), from, model: model.map(dag), ..Place::default() }
     }
 
+    fn model(of: &str, name: &str) -> Model {
+        Model { model: dag(of), name: name.into(), ..Model::default() }
+    }
+
     fn replacement(old: &str, by: Option<&str>, kind: &str) -> Replaced {
         Replaced {
             old: old.into(),
@@ -1075,6 +1157,16 @@ mod tests {
             places: vec![
                 Place { fork: Some(BEFORE.into()), others: unknown(), ..place(CHAIN, 7, Some("model")) },
                 Place { fork: Some(AFTER.into()), reason: Some("A fork.".into()), ..place(CHAIN, 8, None) },
+            ],
+            models: vec![
+                Model {
+                    summary: Some("A machine with two instructions.".into()),
+                    gaps: Some("It has no gas.".into()),
+                    details: Some("It is about …".into()),
+                    others: unknown(),
+                    ..model("model", "small-evm")
+                },
+                model("other", "other-evm"),
             ],
             proofs: vec![
                 Proof {
@@ -1204,7 +1296,7 @@ mod tests {
             add("blocks", document.blocks.iter().map(|block| hex(&content::sha256(block)).into()).collect());
             // None of the five has these.
             assert!(document.replaced.is_empty() && document.older.is_empty() && document.indexers.is_empty());
-            assert!(document.others.is_empty());
+            assert!(document.models.is_empty() && document.others.is_empty());
             serde_json::Value::Object(all)
         };
         let expected = fs::read(format!("{}/read.json", folder())).unwrap();
@@ -1348,7 +1440,7 @@ mod tests {
 
     #[test]
     fn a_field_with_another_type_refuses_the_document() {
-        for name in ["rules", "replaced", "places", "proofs", "older", "indexers", "blocks"] {
+        for name in ["rules", "replaced", "places", "models", "proofs", "older", "indexers", "blocks"] {
             let set = |value: Value| misread(|entries| drop(entries.insert(name.into(), value)));
             assert!(set(Value::List(vec![])).contains(&format!("{name} is empty")));
             assert!(set(Value::Null).contains(&format!("{name} has a value of the wrong type")));
@@ -1360,6 +1452,7 @@ mod tests {
             ("rules", &["name", "rule", "model"][..], &["summary", "fail", "details", "names"][..]),
             ("replaced", &["old", "kind", "reason"], &["by"]),
             ("places", &["chain", "from"], &["fork", "model", "reason"]),
+            ("models", &["model", "name"], &["summary", "gaps", "details"]),
             ("proofs", &["rule", "contract", "proof"], &["library", "code"]),
         ] {
             let edit = |name: &str, value: Option<Value>| {
@@ -1428,6 +1521,11 @@ mod tests {
         refused(&format!("Row 2 of proofs: {order}"), |document| {
             document.proofs[1] = Proof { library: None, ..document.proofs[0].clone() };
         });
+        refused(&format!("Row 2 of models: {order}"), |document| document.models.reverse());
+        refused(&format!("Row 2 of models: {order}"), |document| {
+            document.models[1] = model("x", "twice");
+            document.models[0] = model("x", "once");
+        });
         refused(&format!("Row 2 of places: {order}"), |document| document.places.reverse());
         refused(&format!("Row 3 of places: {order}"), |document| {
             document.places = vec![place(CHAIN, 7, None), place(CHAIN, 7, Some("a")), place(CHAIN, 7, Some("a"))];
@@ -1487,8 +1585,15 @@ mod tests {
         let place = |at: usize| place(CHAIN, at as u64, None);
         let block = |at: usize| (at as u32).to_be_bytes().to_vec();
         let old = |at: usize| replacement(&format!("a:{at:04}"), None, "wrong");
+        let models = |count: usize| {
+            let mut document =
+                Document { models: (0..count).map(|at| model(&at.to_string(), "m")).collect(), ..Document::default() };
+            document.sort();
+            document
+        };
         let documents = |count: usize| {
             [
+                ("models", models(count)),
                 ("rules", Document { rules: (0..count).map(rule).collect(), ..Document::default() }),
                 ("replaced", Document { replaced: (0..count).map(old).collect(), ..Document::default() }),
                 ("places", Document { places: (0..count).map(place).collect(), ..Document::default() }),
@@ -1555,6 +1660,41 @@ mod tests {
     }
 
     /// Links with another codec, another hash or another version, which a CID as a text cannot have by accident.
+    #[test]
+    fn the_form_of_a_model() {
+        accepted(|document| document.models[1].name = "x".repeat(63));
+        // A name is a word of the publisher and no ID, so two models can have the same one.
+        accepted(|document| document.models[1].name = document.models[0].name.clone());
+        for name in ["", "Upper", "a--b", "a b", "1a", &"x".repeat(64), &dag("model")] {
+            refused("Row 2 of models: name must be a lowercase name like evm-osaka", |document| {
+                document.models[1].name = name.into();
+            });
+        }
+        refused("Row 1 of models: model must link a dag-cbor block", |document| {
+            document.models[0].model = raw("model");
+        });
+        type Field = fn(&mut Model) -> &mut Option<String>;
+        let fields: [(&str, usize, Field); 3] = [
+            ("summary", 160, |model| &mut model.summary),
+            ("gaps", 160, |model| &mut model.gaps),
+            ("details", 1200, |model| &mut model.details),
+        ];
+        for (name, most, field) in fields {
+            for good in ["x".repeat(most), "é".repeat(most), "x".into()] {
+                accepted(|document| *field(&mut document.models[0]) = Some(good));
+            }
+            let text = format!("Row 1 of models: {name} must be one line of 1 to {most} printable characters");
+            for bad in ["x".repeat(most + 1), String::new(), "a\nb".into(), "a\u{1b}[2J".into()] {
+                refused(&text, |document| *field(&mut document.models[0]) = Some(bad));
+            }
+        }
+        // A catalog keeps the name beside the texts that the row has.
+        let said = whole().models.iter().find(|row| row.name == "small-evm").unwrap().note();
+        assert_eq!(said.len(), 4);
+        assert_eq!((&*said["name"], &*said["gaps"]), ("small-evm", "It has no gas."));
+        assert_eq!(model("other", "other-evm").note(), [("name".to_string(), "other-evm".to_string())].into());
+    }
+
     #[test]
     fn a_known_link_has_version_1_and_sha_256() {
         let digest = [7; 32];

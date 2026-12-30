@@ -198,8 +198,9 @@ pub static COMMANDS: [Command; 15] = [
         about: "Check and print the Lean expression, public inputs and property CID. \
                 Domain names use the network. A built or fetched short name works offline. \
                 A domain or the CID of a document alone lists its rules. Definitions is the CID of the \
-                model of the rule. A line that starts with Notice is what a publisher says \
-                about this rule or its model. See ethotype help check.",
+                model of the rule. Model is what the publisher of the rule calls that model and says about it. \
+                Every reader calls a model without definitions code-alone. A line that starts with Notice is \
+                what a publisher says about this rule or its model. See ethotype help check.",
         args: &[
             PROPERTY,
             option("--print", "NAME", "Show this definition or type too, of the model or of Init and Std"),
@@ -414,8 +415,16 @@ pub static COMMANDS: [Command; 15] = [
             "  fork = \"0x07c9462e\"         # its ID from eth_config, optional\n",
             "  model = \"bafy...\"           # leave it out if nobody has described the fork\n",
             "\n",
+            "  [[models]]                  # what a model is called\n",
+            "  name = \"evm-osaka\"\n",
+            "  summary = \"Osaka's EVM.\"    # what it describes, optional\n",
+            "  gaps = \"No precompiles.\"    # what it leaves out, optional\n",
+            "  details = \"More of it.\"     # optional\n",
+            "  model = \"bafy...\"           # leave it out for the model of this project\n",
+            "\n",
             "With such a document, a check answers UNKNOWN for a wrong rule, for a wrong\n",
-            "model, and on a chain that no list says the model describes.",
+            "model, and on a chain that no list says the model describes. What a model is\n",
+            "called changes no verdict. ethotype show prints it with each rule of yours.",
         ),
         args: &[
             DOMAIN,
@@ -436,8 +445,9 @@ pub static COMMANDS: [Command; 15] = [
         about: concat!(
             "For a collection of what others have published, or for notices alone. Read a TOML file with rules, \
              fetch and check them, pin them with one document on IPFS and print its CID. It needs no project and no \
-             build. The file can also have proofs, [[replaced]], [[places]] and indexers, see ethotype help publish. \
-             Its rules and its places are the whole list, so what is no longer in the file is gone. A row of \
+             build. The file can also have proofs, [[replaced]], [[places]], [[models]] and indexers, see ethotype \
+             help publish. Its rules, its places and its models are the whole list, so what is no longer in the \
+             file is gone. A table of [[models]] here names its model by CID. A row of \
              [[replaced]] stays until you write it with the kind withdrawn. ",
             domain!(),
             publisher!()

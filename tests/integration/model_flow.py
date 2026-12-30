@@ -49,6 +49,12 @@ def run_flow():
         shown = lab.wallet("show", ref, "--print", "Opcodes.length")
         print(shown)
         assert "def Opcodes.length" in shown and prop in shown
+        # What the author calls the model stands below its CID, with whose words these are.
+        model = author.note()["model"]
+        named = (f"Definitions  {model}\nModel        opcodes, in the words of the document\n"
+                 "             The instructions of a contract, without the data that a PUSH carries.\n"
+                 "             Gaps: It runs nothing, so it says nothing about what the instructions do.\n")
+        assert named in lab.wallet("show", ref) + "\n", shown
 
         # A minimal proxy (EIP-1167) hands every call to another contract.
         lab.addresses["Proxy"] = "0x" + "11" * 20

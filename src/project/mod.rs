@@ -163,8 +163,15 @@ pub fn described(terms: &Terms) -> Result<Catalog> {
 
 /// The catalog of a project, and what ethotype.toml says beside the rules.
 fn catalog_in(here: &Path, terms: &Terms, names: &BTreeMap<String, String>) -> Result<(Catalog, Said)> {
-    let (notes, said) = catalog::extras(&here.join(catalog::FILE))?;
-    Ok((Catalog::new(entries(terms)?, notes, names.clone())?, said))
+    let (notes, mut said) = catalog::extras(&here.join(catalog::FILE))?;
+    let mut catalog = Catalog::new(entries(terms)?, notes, names.clone())?;
+    // A table [[models]] that names no model is about the model with the definitions of this project. A rule that uses
+    // none of them is on the model without parts, which has a name for every reader.
+    let own = terms.values().map(Rule::model).find(|model| !model.parts().is_empty());
+    let own = own.map(|model| identity::model_cid(model));
+    said.models = catalog::models(said.models.take(), own.as_deref())?;
+    catalog.models = catalog::noted(said.models.as_deref().unwrap_or_default());
+    Ok((catalog, said))
 }
 
 /// What a project says in a document: its rules, its proofs with the code that they are about, and what ethotype.toml has
@@ -188,6 +195,7 @@ fn part_in(
         replaced: said.replaced,
         withdrawn: said.withdrawn,
         places: said.places,
+        models: said.models,
         proofs: listed(proofs).iter().map(row).collect::<Result<_>>()?,
         indexers: said.indexers,
     };
@@ -2005,6 +2013,20 @@ mod tests {
         let (part, others) = part_in(here, &terms, &names, &proofs, &store).unwrap();
         assert_eq!((part.proofs.len(), others), (1, vec![foreign]));
         assert_eq!((part.places.unwrap()[0].from, part.indexers.unwrap().len()), (7, 1));
+        // A table about a model that names none is about the model of the rules here, whatever its CID is by now.
+        let text = fs::read_to_string(here.join("ethotype.toml")).unwrap();
+        let table = "[[models]]\nname = \"own-evm\"\ngaps = \"It has no gas.\"\n";
+        fs::write(here.join("ethotype.toml"), format!("{text}{table}")).unwrap();
+        let (part, _) = part_in(here, &terms, &names, &proofs, &store).unwrap();
+        let said = part.models.clone().unwrap();
+        assert_eq!((said.len(), &said[0].model, &*said[0].name), (1, own, "own-evm"));
+        assert_eq!(whole_in(&part, &store).unwrap().document.models, said);
+        assert_eq!(catalog_in(here, &terms, &names).unwrap().0.models[own]["gaps"], "It has no gas.");
+        // The same model once more by its CID would be two words about one thing.
+        fs::write(here.join("ethotype.toml"), format!("{text}{table}[[models]]\nmodel = \"{own}\"\nname = \"x\"\n"))
+            .unwrap();
+        let twice = part_in(here, &terms, &names, &proofs, &store).unwrap_err().text;
+        assert_eq!(twice, "There are two tables [[models]] for the model of this project");
     }
 
     #[test]

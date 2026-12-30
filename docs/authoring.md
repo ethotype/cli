@@ -152,6 +152,19 @@ Wallets need no update. They fetch the definitions with the rule and check them 
 
 [This example](../examples/own-model/) asks whether a contract is free of instructions that run foreign code. The [exit model](../examples/wallet-rules/Exit.lean) is a small interpreter for a wallet that can change its implementation.
 
+### Give the model a name
+
+A model has no name of its own, only its CID, and the CID changes with every change to your modules. Say in `ethotype.toml` what you call the model, what it describes and what it leaves out:
+
+```toml
+[[models]]
+name = "opcodes"
+summary = "The length of every instruction of Osaka."
+gaps = "It has no interpreter, so it says nothing about what the code does."
+```
+
+`build` puts these words into the document, for the model as it is in this build, and `publish` sends them. `ethotype show` then prints them below the CID of the model, for each rule of your document and with your domain. They are [your words](catalogs.md#say-what-a-model-is-called): nobody verifies them, and they change no verdict. Write `gaps` for somebody who has to decide whether a PASS on this model is enough.
+
 ### Use Lake and other packages
 
 Definitions and proofs can come from Mathlib or any other package. If the folder has a `lakefile.toml` or a `lakefile.lean`, `build` lets Lake compile the modules that `ethotype.toml` names. Lake comes with a [full installation of Lean](https://lean-lang.org/install). The wallet of a reader needs neither Lake nor your packages: model, library and proofs have everything that they use in them. `publish` also notices a change in a library with a folder of its own and in a package that the lakefile names by a path. For a package from Git, the revision in `lake-manifest.json` counts. [The full EVM examples](../examples/full-model/) are such a project.

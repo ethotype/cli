@@ -32,7 +32,7 @@ code = "token.hex"
 proofs = ["TokenSizeLimit.lean"]
 ```
 
-`[[replaced]]`, `[[places]]` and `indexers` say more in the document that you publish. [Publish under a domain](catalogs.md#say-what-is-replaced) explains them. The places also count for every check in this folder, so a project can have a model of its own for a local chain.
+`[[replaced]]`, `[[places]]`, `[[models]]` and `indexers` say more in the document that you publish. [Publish under a domain](catalogs.md#say-what-is-replaced) explains them. The places also count for every check in this folder, so a project can have a model of its own for a local chain.
 
 ## What Ethotype writes
 
